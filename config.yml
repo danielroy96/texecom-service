@@ -20,7 +20,7 @@ areas:
 
 # Zone names and HA device classes (motion, door, window, smoke, ...). Zones not listed still
 # appear, as "Zone NNN" motion sensors, the first time they change. entity_id only applies when
-# HA first creates the entity. Mapped by a walk test on 2026-12-02; these are all the zones.
+# HA first creates the entity. Mapped by a walk test on 2026-12-02 (zone 12 found later that day).
 zones:
   9:
     name: Front door
@@ -34,3 +34,7 @@ zones:
     name: Bedroom motion
     device_class: motion
     entity_id: binary_sensor.alarm_bedroom_motion
+  12:
+    name: Bathroom motion
+    device_class: motion
+    entity_id: binary_sensor.alarm_bathroom_motion
