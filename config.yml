@@ -1,0 +1,27 @@
+# texecom-mqtt settings. Secrets come from /etc/komodo/secrets/texecom.env (Ansible, from SOPS).
+bridge:
+  host: 192.168.0.20 # ESP32 bridge (docs/network.md)
+  port: 10001
+
+mqtt:
+  host: 192.168.0.12 # mosquitto on the lab VM
+  port: 1883
+  username: texecom
+  topic: texecom # the ACL limits this user to texecom/# and homeassistant/#
+  discovery_prefix: homeassistant
+
+panel_name: Texecom alarm
+panel_model: Premier Elite (V6.06.02)
+
+# ASTATUS reports 4 areas on this panel; only area 1 is used.
+areas:
+  - number: 1
+    entity_id: alarm_control_panel.house_alarm # homeassistant/packages/alarm.yaml uses this
+
+# Zone names and HA device classes (motion, door, window, smoke, ...). Zones not listed still
+# appear, as "Zone NNN" motion sensors, the first time they change.
+# VERIFY: zones 9, 10 and 11 reported on 2026-12-02; name them once you know which is which.
+zones: {}
+#  9:
+#    name: Hallway PIR
+#    device_class: motion
