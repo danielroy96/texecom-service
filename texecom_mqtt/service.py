@@ -31,6 +31,19 @@ QUIET_AFTER_SESSION_S = 40.0  # the panel holds the text feed back for ~30 s aft
 LOGIN_REPLY_S = 3.0
 COMMAND_REPLY_S = 5.0
 RECONNECT_MAX_S = 60.0
+# A repeat of the command that last succeeded for an area, within this window, is dropped (a double
+# tap, or the dashboard resending). Each extra session silences the panel's event feed for ~30 s.
+DUPLICATE_WINDOW_S = 60.0
+
+
+def is_duplicate(last: tuple[str, float] | None, action: str, now: float) -> bool:
+    """True if `action` is what last succeeded for the area, and recently.
+
+    Only the most recent success counts, so disarm, arm, disarm within the window all run.
+    It never looks at the area's state: that can be stale, and skipping a real disarm is worse
+    than running a duplicate.
+    """
+    return last is not None and last[0] == action and now - last[1] < DUPLICATE_WINDOW_S
 
 
 @dataclass
@@ -58,6 +71,8 @@ class Service:
         self.writer: asyncio.StreamWriter | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.commands: asyncio.Queue[Command] = asyncio.Queue()
+        self.queued: set[tuple[int, str]] = set()  # (area, action) waiting in self.commands
+        self.last_done: dict[int, tuple[str, float]] = {}  # area -> (action, when it succeeded)
         self.session_msgs: asyncio.Queue[p.Message] = asyncio.Queue()
         self.mqtt = self._make_mqtt(cfg["mqtt"], env["MQTT_PASSWORD"])
 
@@ -160,9 +175,17 @@ class Service:
             if not self.alarm_code or not hmac.compare_digest(code, self.alarm_code):
                 log.warning("disarm of area %s refused: wrong or missing code", area)
                 return
-        log.info("queued %s for area %s", action, area)
         assert self.loop is not None
-        self.loop.call_soon_threadsafe(self.commands.put_nowait, Command(area, action))
+        self.loop.call_soon_threadsafe(self._enqueue, Command(area, action))
+
+    def _enqueue(self, cmd: Command) -> None:
+        key = (cmd.area, cmd.action)
+        if key in self.queued:
+            log.info("%s for area %s already queued: dropping the repeat", cmd.action, cmd.area)
+            return
+        self.queued.add(key)
+        log.info("queued %s for area %s", cmd.action, cmd.area)
+        self.commands.put_nowait(cmd)
 
     # ---------------------------------------------------------------- panel
     def _heard(self) -> None:
@@ -221,6 +244,12 @@ class Service:
             return None
 
     async def _run_command(self, cmd: Command) -> None:
+        self.queued.discard((cmd.area, cmd.action))
+        last = self.last_done.get(cmd.area)
+        if is_duplicate(last, cmd.action, time.monotonic()):
+            log.info("%s area %s: dropped, it already succeeded %.0fs ago",
+                     cmd.action, cmd.area, time.monotonic() - last[1])
+            return
         wait = self.last_logout + QUIET_AFTER_SESSION_S - time.monotonic()
         if wait > 0:
             log.info("waiting %.0fs for the panel's post-session quiet time", wait)
@@ -243,6 +272,7 @@ class Service:
             reply = await self._expect(COMMAND_REPLY_S)
             if isinstance(reply, p.Reply) and reply.ok:
                 log.info("%s area %s: OK", cmd.action, cmd.area)
+                self.last_done[cmd.area] = (cmd.action, time.monotonic())
                 area = self.areas[cmd.area]
                 if area.on_own_command(cmd.action, time.monotonic()):
                     self._pub(f"{self.base}/area/{cmd.area}/state", area.state)
