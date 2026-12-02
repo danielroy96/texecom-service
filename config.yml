@@ -19,9 +19,18 @@ areas:
     entity_id: alarm_control_panel.house_alarm # homeassistant/packages/alarm.yaml uses this
 
 # Zone names and HA device classes (motion, door, window, smoke, ...). Zones not listed still
-# appear, as "Zone NNN" motion sensors, the first time they change.
-# VERIFY: zones 9, 10 and 11 reported on 2026-12-02; name them once you know which is which.
-zones: {}
-#  9:
-#    name: Hallway PIR
-#    device_class: motion
+# appear, as "Zone NNN" motion sensors, the first time they change. entity_id only applies when
+# HA first creates the entity. Mapped by a walk test on 2026-12-02; these are all the zones.
+zones:
+  9:
+    name: Front door
+    device_class: door
+    entity_id: binary_sensor.alarm_front_door
+  10:
+    name: Living room motion
+    device_class: motion
+    entity_id: binary_sensor.alarm_living_room_motion
+  11:
+    name: Bedroom motion
+    device_class: motion
+    entity_id: binary_sensor.alarm_bedroom_motion

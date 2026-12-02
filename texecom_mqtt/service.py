@@ -135,6 +135,8 @@ class Service:
             "payload_off": "OFF",
             "device_class": zc.get("device_class", "motion"),
         }
+        if zc.get("entity_id"):
+            config["default_entity_id"] = zc["entity_id"]  # only applies when HA first creates it
         self._pub(f"{self.disco}/binary_sensor/texecom/zone_{z:03d}/config", config)
         self.announced_zones.add(z)
 
