@@ -7,7 +7,7 @@ an idle session after 60 s. Those idle commands also re-read zone states and the
 missed event corrects itself.
 
 Home Assistant gets, all on one "Texecom alarm" device:
-- an alarm panel per configured area (with changed_by), and a "ready to arm" sensor;
+- an alarm panel per configured area, with "ready to arm" and "last changed by" sensors;
 - per used zone: a binary sensor, plus tamper and fault binary sensors;
 - panel conditions: mains power, battery low, panel tamper and panel fault binary sensors (kept
   across restarts in a retained topic), power readings, and an event entity for the panel's log.
@@ -46,6 +46,8 @@ DUPLICATE_WINDOW_S = 60.0
 # A flag read doesn't override an area event this recent: a full arm sets its flags ~1.5 s after
 # the "in exit" event.
 EVENT_PRIORITY_S = 5.0
+# After a zone or area event, re-read the area flags this soon (for "ready to arm").
+FLAGS_AFTER_EVENT_S = 1.0
 # Who changed an area: our own command, or the user whose code/tag the panel reported, this recently.
 CHANGED_BY_WINDOW_S = 30.0
 # Mains from the power readings (the panel logs mains failing, not coming back). With mains about
@@ -154,6 +156,7 @@ class Service:
         self.area_attrs: dict[int, dict] = {n: {"changed_by": None} for n in self.area_cfg}
         self.area_ready: dict[int, bool] = {}
         self.area_flags: c.AreaFlags | None = None
+        self.flags_due: float | None = None  # when to re-read the area flags, after an event
         self.zone_cfg: dict[int, dict] = {int(k): v or {} for k, v in (cfg.get("zones") or {}).items()}
         self.zone_details: dict[int, c.ZoneDetails] = {}
         self.zone_state: dict[int, c.ZoneState] = {}
@@ -171,7 +174,7 @@ class Service:
         self.alive = False
         self.session: Session | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
-        self.commands: asyncio.Queue[Command] = asyncio.Queue()
+        self.commands: asyncio.Queue[Command | None] = asyncio.Queue()  # None: just wake the driver
         self.queued: set[tuple[int, str]] = set()  # (area, action) waiting in self.commands
         self.last_done: dict[int, tuple[str, float]] = {}  # area -> (action, when it succeeded)
         self.mqtt = self._make_mqtt(cfg["mqtt"], env["MQTT_PASSWORD"])
@@ -235,7 +238,6 @@ class Service:
             "name": None,  # the entity takes the device's name
             "unique_id": f"texecom_area_{n}",
             "state_topic": f"{self.base}/area/{n}/state",
-            "json_attributes_topic": f"{self.base}/area/{n}/attributes",
             "command_topic": f"{self.base}/area/{n}/set",
             "command_template": '{"action": "{{ action }}", "code": "{{ code }}"}',
             "supported_features": ["arm_away"],
@@ -261,6 +263,18 @@ class Service:
         if ac.get("entity_id"):
             ready["default_entity_id"] = "binary_sensor." + ac["entity_id"].split(".", 1)[1] + "_ready"
         self._entity("binary_sensor", f"area_{n}_ready", ready)
+        # HA's MQTT alarm panel won't take changed_by as an attribute (it's on a block list), so
+        # who armed or disarmed is its own sensor.
+        who = {
+            "name": f"{label} last changed by".strip().capitalize(),
+            "unique_id": f"texecom_area_{n}_changed_by",
+            "state_topic": f"{self.base}/area/{n}/attributes",
+            "value_template": "{{ value_json.changed_by or 'Unknown' }}",
+            "icon": "mdi:account-lock",
+        }
+        if ac.get("entity_id"):
+            who["default_entity_id"] = "sensor." + ac["entity_id"].split(".", 1)[1] + "_changed_by"
+        self._entity("sensor", f"area_{n}_changed_by", who)
 
     def _zone_name(self, z: int) -> str:
         if self.zone_cfg.get(z, {}).get("name"):
@@ -482,6 +496,9 @@ class Service:
         self._pub(f"{topic}/fault", "ON" if a["fault"] or a["masked"] or a["failed_test"] else "OFF")
 
     def _on_message(self, m: c.Message) -> None:
+        if isinstance(m, (c.ZoneEvent, c.AreaEvent)) and self.flags_due is None:
+            self.flags_due = time.monotonic() + FLAGS_AFTER_EVENT_S
+            self.commands.put_nowait(None)  # wake the driver so it sees the new deadline
         if isinstance(m, c.ZoneEvent):
             self._set_zone(m.zone, m.state)
         elif isinstance(m, c.AreaEvent):
@@ -607,24 +624,30 @@ class Service:
                       cmd.action, cmd.area)
 
     async def _driver(self, s: Session) -> None:
-        """Run queued commands; otherwise keep the session alive and re-check state."""
+        """Run queued commands, re-read the flags after events, and otherwise keep the session
+        alive and re-check state every IDLE_INTERVAL_S."""
         next_idle = time.monotonic() + IDLE_INTERVAL_S
         next_power = time.monotonic() + POWER_INTERVAL_S
         zones_next = True
         while True:
+            wake = min(next_idle, self.flags_due or next_idle)
             try:
-                cmd = await asyncio.wait_for(self.commands.get(), max(next_idle - time.monotonic(), 0))
+                cmd = await asyncio.wait_for(self.commands.get(), max(wake - time.monotonic(), 0))
             except asyncio.TimeoutError:
                 cmd = None
             if cmd:
                 await self._run_command(s, cmd)
-            else:
+                next_idle = time.monotonic() + IDLE_INTERVAL_S
+            elif self.flags_due and time.monotonic() >= self.flags_due:
+                self.flags_due = None
+                await self._refresh_areas(s)
+            elif time.monotonic() >= next_idle:
                 await (self._refresh_zones(s) if zones_next else self._refresh_areas(s))
                 zones_next = not zones_next
                 if time.monotonic() >= next_power:
                     await self._refresh_power(s)
                     next_power = time.monotonic() + POWER_INTERVAL_S
-            next_idle = time.monotonic() + IDLE_INTERVAL_S
+                next_idle = time.monotonic() + IDLE_INTERVAL_S
 
     async def _session(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Set up a session and run it until something fails. Always raises."""

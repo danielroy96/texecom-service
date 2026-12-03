@@ -19,6 +19,7 @@ class FakePanel:
         self.msg_seq = 0
         self.armed = False
         self.alarm = False
+        self.open_zones: set[int] = set()
         self.power = bytes.fromhex("b0 ae ad 1c 01")  # 13.56 V, 252 mA: mains on
 
     def reply(self, seq: int, payload: bytes) -> None:
@@ -52,7 +53,7 @@ class FakePanel:
                 elif cmd == c.Cmd.GET_AREA_FLAGS:
                     flags = bytearray(c.AREA_FLAG_COUNT)
                     flags[c.FLAG_ARMED] = flags[c.FLAG_FULL_ARMED] = 1 if self.armed else 0
-                    flags[c.FLAG_READY] = 0 if self.armed else 1
+                    flags[c.FLAG_READY] = 0 if self.armed or self.open_zones else 1
                     flags[c.FLAG_ALARM] = flags[c.FLAG_RESET_REQUIRED] = 1 if self.alarm else 0
                     self.reply(f.seq, r + bytes(flags[body[0]:body[0] + body[1]]))
                 elif cmd == c.Cmd.GET_SYSTEM_POWER:
@@ -218,6 +219,9 @@ def test_zone_tamper_fault_and_ready(setup):
         assert cfg["default_entity_id"] == "binary_sensor.alarm_front_door_tamper"
         assert (cfg["device_class"], cfg["entity_category"]) == ("tamper", "diagnostic")
         assert pub["texecom/area/1/ready"] == "ON"
+        who = json.loads(pub["homeassistant/sensor/texecom/area_1_changed_by/config"])
+        assert who["default_entity_id"] == "sensor.house_alarm_changed_by"
+        assert "json_attributes_topic" not in json.loads(pub["homeassistant/alarm_control_panel/texecom/area_1/config"])
         ready = json.loads(pub["homeassistant/binary_sensor/texecom/area_1_ready/config"])
         assert ready["default_entity_id"] == "binary_sensor.house_alarm_ready"
         panel.push(bytes([c.Msg.ZONE, 10, 0x02 | 0x04]))  # tamper + fault
@@ -306,6 +310,27 @@ def test_disarm_after_alarm_resets_first(setup):
         s._enqueue(svc.Command(1, "disarm"))
         await until(lambda: pub["texecom/area/1/state"] == "disarmed")
         assert panel.received.index(c.Cmd.RESET_AREAS) < panel.received.index(c.Cmd.DISARM_AREAS)
+        task.cancel()
+        server.close()
+    asyncio.run(run())
+
+
+def test_ready_follows_zone_events_quickly(setup, monkeypatch):
+    async def run():
+        panel, server, s, task = await setup()
+        monkeypatch.setattr(svc, "IDLE_INTERVAL_S", 30.0)  # only the post-event read can update it
+        pub = s.mqtt.published
+        await until(lambda: pub.get("texecom/status") == "online")
+        await until(lambda: pub.get("texecom/area/1/ready") == "ON")
+        await asyncio.sleep(0.3)  # let the driver settle into its long idle wait
+        panel.open_zones.add(11)
+        panel.push(bytes([c.Msg.ZONE, 11, 0x01]))
+        await panel.writer.drain()
+        await until(lambda: pub["texecom/area/1/ready"] == "OFF", timeout=2.5)
+        panel.open_zones.clear()
+        panel.push(bytes([c.Msg.ZONE, 11, 0x00]))
+        await panel.writer.drain()
+        await until(lambda: pub["texecom/area/1/ready"] == "ON", timeout=2.5)
         task.cancel()
         server.close()
     asyncio.run(run())
