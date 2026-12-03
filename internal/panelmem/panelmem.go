@@ -1,8 +1,8 @@
 // Package panelmem reads and writes the panel's memory over UDL, on the service's panel link.
 //
 // It logs in to UDL when first needed and keeps the login alive with heartbeats while it's in
-// use: each login adds a "Download Start" entry to the panel's log, so it doesn't log in per
-// request. Config memory reads are cached in 256-byte blocks.
+// use: a login can add a "Download Start" entry to the panel's log (not always), so it doesn't
+// log in per request. Config memory reads are cached in 256-byte blocks.
 package panelmem
 
 import (

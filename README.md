@@ -31,7 +31,7 @@ Tested on an Elite 64, firmware V6.06.02, on 2026-12-03:
 
 - UDL reads take up to 248 bytes at a time; we use 240.
 - Config memory is 32 KB and repeats above 0x8000.
-- Each UDL login adds a "Download Start" entry to the panel's log.
+- A UDL login can add a "Download Start" entry to the panel's log, though not every time: 3 of 7 test logins did, and the first live one from the gateway didn't. Why isn't known.
 
 ## The memory map (`internal/memmap`)
 
