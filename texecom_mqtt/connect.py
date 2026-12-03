@@ -12,7 +12,10 @@ A response payload starts with the command byte; then the data, or ACK 06 / NAK 
 
 Command and message numbers, zone types and log event names follow the protocol decoder by
 Joseph Heenan and Charly Anderson (github.com/mpredfearn/texecom-connect, texecomDefines.py,
-Apache License 2.0). The code here is our own.
+Apache License 2.0). Area flag numbers, the fault/tamper log tables and groups, the user-name
+layout and "reset before disarm after an alarm" follow metaljay/ha-texecom (MIT), which took the
+flags from the Texecom Connect specification as published with texecom-connect. The code here is
+our own.
 """
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ class Cmd(IntEnum):
     GET_SYSTEM_FLAGS = 10
     GET_AREA_FLAGS = 11
     GET_LCD_DISPLAY = 13
+    GET_USER = 27  # the reply holds the user's code after the name: only the name is ever read
     GET_PANEL_IDENTIFICATION = 22
     GET_DATE_TIME = 23
     GET_SYSTEM_POWER = 25
@@ -57,8 +61,39 @@ EVENTS_OUTPUT = 1 << 3
 EVENTS_USER = 1 << 4
 EVENTS_LOG = 1 << 5
 
-AREA_FLAG_ARMED = 21  # GET_AREA_FLAGS index whose bitmap says which areas are armed
 ARM_FULL = 0
+
+# GET_AREA_FLAGS: one area bitmap per flag. Read 0..AREA_FLAG_COUNT-1 in one request.
+AREA_FLAG_COUNT = 72
+FLAG_ALARM = 0
+FLAG_READY = 16  # ready to arm: no zone open
+FLAG_ENTRY = 17
+FLAG_SECOND_ENTRY = 18
+FLAG_EXIT = 19
+FLAG_ARMED = 21
+FLAG_FULL_ARMED = 22
+FLAG_PART_ARMED = 23
+FLAG_PART_ARMING = 24
+FLAG_FORCE_ARMED = 26
+FLAG_BELL_SAB = 28
+FLAG_BELL_SCB = 29
+FLAG_STROBE = 30
+FLAG_RESET_REQUIRED = 36
+
+USER_NAME_LENGTH = 8
+
+# Log event groups: whether an entry starts or ends a condition.
+GROUPS_STARTING = {1, 3, 9, 11, 20}  # priority alarm, alarm, maintenance alarm, tamper, fault
+GROUPS_RESTORING = {2, 4, 10, 12}
+# Tampers that aren't zones, and faults, by log event type.
+TAMPER_LOGS = {60: "Panel Box Tamper", 61: "Bell Tamper", 62: "Auxiliary Tamper",
+               63: "Expander Tamper", 64: "Keypad Tamper", 110: "PSU Tamper", 121: "GSM Tamper"}
+FAULT_LOGS = {47: "AC Fail", 48: "Low Battery", 50: "Mains Over Voltage", 51: "Telephone Line Fault",
+              52: "Fail to Communicate", 65: "Expander Trouble", 66: "Remote Keypad Trouble",
+              96: "Expander Low Voltage", 97: "Supervision Fault", 99: "RF Device Low Battery",
+              101: "Radio Jamming", 104: "Zone Fault", 105: "Zone Masked", 107: "PSU AC Fail",
+              109: "PSU Low Output Fail"}
+ZONE_FAULT_LOGS = {97, 99, 104, 105}  # the parameter is the zone
 
 # Area states in AREA messages -> Home Assistant alarm_control_panel states.
 AREA_STATES = {
@@ -108,7 +143,9 @@ LOG_EVENTS = {
     91: "TAG System Entry (Batt. OK)", 92: "TAG System Entry (Batt. LOW)",
     93: "Microphone Activated", 94: "AV Cleared Down", 95: "Monitored Alarm",
     96: "Expander Low Voltage", 97: "Supervision Fault", 98: "PA from Remote FOB",
-    99: "RF Device Low Battery", 100: "Site Data Changed",
+    99: "RF Device Low Battery", 100: "Site Data Changed", 101: "Radio Jamming",
+    104: "Zone Fault", 105: "Zone Masked", 107: "PSU AC Fail", 109: "PSU Low Output Fail",
+    110: "PSU Tamper", 121: "GSM Tamper",
 }
 
 
@@ -320,3 +357,44 @@ def parse_power(data: bytes) -> Power:
 
 def area_bitmap(area: int, size: int = 1) -> bytes:
     return (1 << (area - 1)).to_bytes(size, "little")
+
+
+@dataclass(frozen=True)
+class AreaFlags:
+    """A GET_AREA_FLAGS reply from flag 0, for reading one area's flags."""
+    data: bytes
+    size: int = 1  # bytes per area bitmap
+
+    def __contains__(self, key: tuple[int, int]) -> bool:  # (flag, area) in flags
+        flag, area = key
+        chunk = self.data[flag * self.size:(flag + 1) * self.size]
+        return len(chunk) == self.size and bool(int.from_bytes(chunk, "little") >> (area - 1) & 1)
+
+    @property
+    def complete(self) -> bool:
+        return len(self.data) == AREA_FLAG_COUNT * self.size
+
+    def state(self, area: int) -> str:
+        """The area's HA state. An exit delay sets Exit (or Part Arming) before Armed; after a full
+        arm, Exit can stay set a moment longer, so Armed wins."""
+        def on(*flags: int) -> bool:
+            return any((f, area) in self for f in flags)
+        if on(FLAG_ALARM):
+            return "triggered"
+        if on(FLAG_ENTRY, FLAG_SECOND_ENTRY):
+            return "pending"
+        if on(FLAG_EXIT, FLAG_PART_ARMING) and not on(FLAG_ARMED):
+            return "arming"
+        if on(FLAG_PART_ARMED):
+            return "armed_home"
+        if on(FLAG_ARMED, FLAG_FULL_ARMED, FLAG_FORCE_ARMED):
+            return "armed_away"
+        return "disarmed"
+
+
+def parse_user_name(data: bytes) -> str | None:
+    """A user's name from a GET_USER reply; None for a NAK. The rest of the reply (the code) is
+    never decoded."""
+    if len(data) <= USER_NAME_LENGTH:
+        return None
+    return data[:USER_NAME_LENGTH].replace(b"\0", b" ").decode("ascii", "replace").strip() or None

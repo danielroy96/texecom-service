@@ -93,3 +93,28 @@ def test_unknown_message_is_kept():
 
 def test_area_bitmap():
     assert c.area_bitmap(1) == b"\x01" and c.area_bitmap(3) == b"\x04"
+
+
+def test_area_flags_state():
+    def flags(*on):
+        b = bytearray(c.AREA_FLAG_COUNT)
+        for f in on:
+            b[f] = 1
+        return c.AreaFlags(bytes(b))
+    assert flags().state(1) == "disarmed"
+    assert flags(c.FLAG_EXIT).state(1) == "arming"
+    assert flags(c.FLAG_EXIT, c.FLAG_ARMED, c.FLAG_FULL_ARMED).state(1) == "armed_away"  # Exit lingers
+    assert flags(c.FLAG_PART_ARMING, c.FLAG_ARMED, c.FLAG_PART_ARMED).state(1) == "armed_home"
+    assert flags(c.FLAG_ENTRY, c.FLAG_ARMED).state(1) == "pending"
+    assert flags(c.FLAG_ALARM, c.FLAG_ARMED).state(1) == "triggered"
+    assert flags(c.FLAG_ARMED).state(2) == "disarmed"  # area 2's bit isn't set
+    assert flags().complete and not c.AreaFlags(b"\x00").complete
+    # Captured 2026-12-03 (area 1 disarmed): Ready, Force Armable, Bell SCB, Detector Reset, LED control.
+    live = flags(16, 25, 29, 32, 67)
+    assert live.state(1) == "disarmed" and (c.FLAG_READY, 1) in live
+
+
+def test_user_name_never_reads_the_code():
+    assert c.parse_user_name(b"Dan\0\0\0\0\0" + b"\x12\x34" + bytes(13)) == "Dan"
+    assert c.parse_user_name(b"\0" * 23) is None
+    assert c.parse_user_name(bytes([c.NAK])) is None

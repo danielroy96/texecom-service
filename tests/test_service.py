@@ -18,6 +18,8 @@ class FakePanel:
         self.writer = None
         self.msg_seq = 0
         self.armed = False
+        self.alarm = False
+        self.power = bytes.fromhex("b0 ae ad 1c 01")  # 13.56 V, 252 mA: mains on
 
     def reply(self, seq: int, payload: bytes) -> None:
         head = b"tR" + bytes([len(payload) + 5, seq]) + payload
@@ -48,17 +50,29 @@ class FakePanel:
                 elif cmd == c.Cmd.GET_ZONE_STATE:
                     self.reply(f.seq, r + bytes(body[1]))
                 elif cmd == c.Cmd.GET_AREA_FLAGS:
-                    self.reply(f.seq, r + bytes([1 if self.armed else 0]))
+                    flags = bytearray(c.AREA_FLAG_COUNT)
+                    flags[c.FLAG_ARMED] = flags[c.FLAG_FULL_ARMED] = 1 if self.armed else 0
+                    flags[c.FLAG_READY] = 0 if self.armed else 1
+                    flags[c.FLAG_ALARM] = flags[c.FLAG_RESET_REQUIRED] = 1 if self.alarm else 0
+                    self.reply(f.seq, r + bytes(flags[body[0]:body[0] + body[1]]))
                 elif cmd == c.Cmd.GET_SYSTEM_POWER:
-                    self.reply(f.seq, r + bytes.fromhex("b0 ae ad 1c 01"))
+                    self.reply(f.seq, r + self.power)
+                elif cmd == c.Cmd.GET_USER:
+                    name = {2: b"Dan"}.get(body[0], b"")
+                    self.reply(f.seq, r + name.ljust(8, b"\0") + b"\x12\x34" + bytes(13))  # code after it
+                elif cmd == c.Cmd.RESET_AREAS:
+                    self.reply(f.seq, r + bytes([c.ACK]))
                 elif cmd == c.Cmd.ARM_AREAS:
                     self.reply(f.seq, r + bytes([c.ACK]))
                     self.push(bytes([c.Msg.AREA, 1, 1]))  # exit delay...
                     self.armed = True
                     self.push(bytes([c.Msg.AREA, 1, 3]))  # ...then armed
                 elif cmd == c.Cmd.DISARM_AREAS:
+                    if self.alarm and c.Cmd.RESET_AREAS not in self.received:
+                        self.reply(f.seq, r + bytes([c.NAK]))  # wants a reset first
+                        continue
                     self.reply(f.seq, r + bytes([c.ACK]))
-                    self.armed = False
+                    self.armed = self.alarm = False
                     self.push(bytes([c.Msg.AREA, 1, 0]))
             await writer.drain()
 
@@ -86,6 +100,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(svc, "CONNECT_SETTLE_S", 0.0)
     monkeypatch.setattr(svc, "CMD_TIMEOUT_S", 0.5)
     monkeypatch.setattr(svc, "IDLE_INTERVAL_S", 0.1)  # keep-alive refreshes interleave with everything
+    monkeypatch.setattr(svc, "POWER_INTERVAL_S", 0.1)
 
     async def make():
         panel = FakePanel(b"udl123")
@@ -95,7 +110,8 @@ def setup(monkeypatch):
             "bridge": {"host": "127.0.0.1", "port": port},
             "mqtt": {"host": "unused", "username": "t", "topic": "texecom"},
             "areas": [{"number": 1, "entity_id": "alarm_control_panel.house_alarm"}],
-            "zones": {9: {"name": "Front door", "device_class": "door"}},
+            "zones": {9: {"name": "Front door", "device_class": "door",
+                            "entity_id": "binary_sensor.alarm_front_door"}},
         }
         s = svc.Service(cfg, {"UDL_PASSWORD": "udl123", "MQTT_PASSWORD": "x", "ALARM_CODE": "4321"})
         s.mqtt = FakeMqtt()
@@ -182,6 +198,114 @@ def test_wrong_udl_password_is_not_a_session(setup):
         panel.password = b"other"
         await asyncio.sleep(0.5)
         assert s.mqtt.published.get("texecom/status") != "online"
+        task.cancel()
+        server.close()
+    asyncio.run(run())
+
+
+def log_msg(code: int, group: int, parameter: int = 0) -> bytes:
+    t = (26 << 26) | (3 << 21) | (1 << 16) | (12 << 12)
+    return bytes([c.Msg.LOG, code, group, parameter, 1]) + t.to_bytes(4, "little")
+
+
+def test_zone_tamper_fault_and_ready(setup):
+    async def run():
+        panel, server, s, task = await setup()
+        pub = s.mqtt.published
+        await until(lambda: pub.get("texecom/status") == "online")
+        assert pub["texecom/zone/010/tamper"] == "OFF" and pub["texecom/zone/010/fault"] == "OFF"
+        cfg = json.loads(pub["homeassistant/binary_sensor/texecom/zone_009_tamper/config"])
+        assert cfg["default_entity_id"] == "binary_sensor.alarm_front_door_tamper"
+        assert (cfg["device_class"], cfg["entity_category"]) == ("tamper", "diagnostic")
+        assert pub["texecom/area/1/ready"] == "ON"
+        ready = json.loads(pub["homeassistant/binary_sensor/texecom/area_1_ready/config"])
+        assert ready["default_entity_id"] == "binary_sensor.house_alarm_ready"
+        panel.push(bytes([c.Msg.ZONE, 10, 0x02 | 0x04]))  # tamper + fault
+        await panel.writer.drain()
+        await until(lambda: pub["texecom/zone/010/tamper"] == "ON" and pub["texecom/zone/010/fault"] == "ON")
+        task.cancel()
+        server.close()
+    asyncio.run(run())
+
+
+def test_panel_conditions(setup):
+    async def run():
+        panel, server, s, task = await setup()
+        pub = s.mqtt.published
+        await until(lambda: pub.get("texecom/status") == "online")
+        cond = lambda: json.loads(pub["texecom/conditions"])  # noqa: E731
+        await until(lambda: cond()["mains"] is True)
+        panel.push(log_msg(60, 11))  # panel lid opened
+        panel.push(log_msg(99, 20, 11))  # wireless low battery, zone 11
+        await panel.writer.drain()
+        await until(lambda: cond()["tampers"] == ["Panel Box Tamper"])
+        await until(lambda: cond()["faults"] == ["RF Device Low Battery: Bedroom"])
+        panel.push(log_msg(60, 12))  # lid closed
+        await panel.writer.drain()
+        await until(lambda: cond()["tampers"] == [])
+        # Mains off: the panel logs it, and the readings agree; only readings say it's back.
+        panel.power = bytes.fromhex("b0 a0 a0 00 00")  # 12.72 V, no current
+        panel.push(log_msg(47, 20))
+        await panel.writer.drain()
+        await until(lambda: cond()["mains"] is False and "AC Fail" in cond()["faults"])
+        panel.power = bytes.fromhex("b0 ae ad 1c 01")
+        await until(lambda: cond()["mains"] is True and "AC Fail" not in cond()["faults"])
+        task.cancel()
+        server.close()
+    asyncio.run(run())
+
+
+def test_conditions_survive_a_restart(setup):
+    async def run():
+        panel, server, s, task = await setup()
+        s._restore_conditions({"mains": True, "tampers": [], "faults": ["Supervision Fault: Bedroom"]})
+        s._restore_conditions({"faults": ["something stale"]})  # only the first copy counts
+        assert s.faults == {"Supervision Fault: Bedroom"}
+        task.cancel()
+        server.close()
+    asyncio.run(run())
+
+
+def test_changed_by(setup):
+    async def run():
+        panel, server, s, task = await setup()
+        pub = s.mqtt.published
+        await until(lambda: pub.get("texecom/status") == "online")
+        attrs = lambda: json.loads(pub.get("texecom/area/1/attributes", "{}"))  # noqa: E731
+        # Dan arms at the keypad: his code, then the exit delay.
+        panel.push(bytes([c.Msg.USER, 2, 0]))
+        await panel.writer.drain()
+        await until(lambda: s.users.get(2) == "Dan")
+        panel.armed = True
+        panel.push(bytes([c.Msg.AREA, 1, 1]))
+        await panel.writer.drain()
+        await until(lambda: attrs().get("changed_by") == "Dan")
+        panel.push(bytes([c.Msg.AREA, 1, 3]))
+        await panel.writer.drain()
+        await until(lambda: pub["texecom/area/1/state"] == "armed_away")
+        assert attrs()["changed_by"] == "Dan"  # kept through arming -> armed
+        # HA disarms.
+        s.last_user = None
+        s._enqueue(svc.Command(1, "disarm"))
+        await until(lambda: pub["texecom/area/1/state"] == "disarmed")
+        assert attrs()["changed_by"] == "Home Assistant"
+        task.cancel()
+        server.close()
+    asyncio.run(run())
+
+
+def test_disarm_after_alarm_resets_first(setup):
+    async def run():
+        panel, server, s, task = await setup()
+        pub = s.mqtt.published
+        await until(lambda: pub.get("texecom/status") == "online")
+        panel.armed = panel.alarm = True
+        panel.push(bytes([c.Msg.AREA, 1, 5]))
+        await panel.writer.drain()
+        await until(lambda: pub["texecom/area/1/state"] == "triggered")
+        s._enqueue(svc.Command(1, "disarm"))
+        await until(lambda: pub["texecom/area/1/state"] == "disarmed")
+        assert panel.received.index(c.Cmd.RESET_AREAS) < panel.received.index(c.Cmd.DISARM_AREAS)
         task.cancel()
         server.close()
     asyncio.run(run())
