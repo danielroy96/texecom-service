@@ -38,7 +38,15 @@ Tested on an Elite 64, firmware V6.06.02, on 2026-12-03:
 The panel's settings are raw bytes in config memory. The memory map says where each one lives and what it means: zones, areas, users, keypads, keypad messages, and the 500-entry event log. Each field has a type, its allowed values, help text, and a status:
 
 - **verified:** checked against the real panel, by matching what Connect reports or text read on the keypad. Only verified fields can be written.
-- **inferred:** from the Elite 24 V4 layout in pialarm's Wintex captures, or a pattern that fits. Read-only until checked. To check one: back up, change the setting at the keypad, re-read, compare. Then mark it verified.
+- **inferred:** from the Elite 24 V4 layout in pialarm's Wintex captures, or a pattern that fits. Read-only until checked.
+
+**How fields get verified:** snapshot config memory (`POST /v1/raw/read`, all 32 KB), change settings at the keypad (installation manual INS176 for the keys), snapshot again, and diff. Every changed byte should be one you predicted. Then change them back and check memory returns to the first snapshot. On 2026-12-03 this confirmed, on the lab's Elite 64:
+- zone chime, areas, wiring, both attribute screens, and the 32-character zone text;
+- keypad areas, options and speaker volume (stored one less than the keypad shows).
+
+Reading the keypad also confirmed that attribute and option screens are 8 flags (key *n* = bit *n*−1). On wireless (Ricochet) zones, the wiring byte has bit 7 set and holds the device mode. Only Ricochet "Hybrid" mode is still unconfirmed.
+
+Each programming session also bumps a counter at 0x1FC8, rewrites three small records near 0x5520, and adds log entries. Exclude those when diffing. Just after the engineer menu, the panel ignores UDL until the engineer logs off at the keypad.
 
 The map is served at `/v1/schema`, and texecom-dashboard builds its forms from it. Only the Elite 64 has a map so far. On another panel, the config endpoints answer `501`.
 

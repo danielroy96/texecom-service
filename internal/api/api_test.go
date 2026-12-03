@@ -154,7 +154,7 @@ func TestSchema(t *testing.T) {
 		fm := f.(map[string]any)
 		writable[fm["key"].(string)] = fm["writable"].(bool)
 	}
-	if !writable["name"] || !writable["type"] || writable["chime"] || writable["wiring"] {
+	if !writable["name"] || !writable["type"] || !writable["chime"] || writable["device_mode"] {
 		t.Errorf("writable %v", writable)
 	}
 }
@@ -175,7 +175,7 @@ func TestConfigReadsLogInOnceAndKeepConnectWorking(t *testing.T) {
 	}
 	z9 := items[8].(map[string]any)
 	v := z9["values"].(map[string]any)
-	if z9["number"].(float64) != 9 || v["name"] != "Front Door" || v["type"].(float64) != 1 || v["wireless"] != true {
+	if z9["number"].(float64) != 9 || v["name"] != "Front Door" || v["type"].(float64) != 1 || v["wireless"] != true || v["device_mode"].(float64) != 0 {
 		t.Errorf("zone 9 %v", z9)
 	}
 	_, one := r.get(t, "/v1/config/zones/10")
@@ -298,7 +298,7 @@ func TestWriteFlow(t *testing.T) {
 	}
 	var mem []byte
 	r.panel.Lock(func(p *fakepanel.Panel) { mem = bytes.Clone(p.Mem) })
-	if string(mem[0x6190:0x61A0]) != "Hall door       " || mem[8] != 2 {
+	if string(mem[0x6190:0x61B0]) != "Hall door                       " || mem[8] != 2 {
 		t.Error("panel memory not written")
 	}
 	// The same again changes nothing.
@@ -312,9 +312,9 @@ func TestWriteFlow(t *testing.T) {
 		want   int
 	}{
 		{"/v1/config/zones/9", map[string]any{"type": 99}, 400},
-		{"/v1/config/zones/9", map[string]any{"name": "far too long for a keypad line"}, 400},
+		{"/v1/config/zones/9", map[string]any{"name": "far too long for the keypad, even across both lines"}, 400},
 		{"/v1/config/zones/9", map[string]any{"nope": 1}, 400},
-		{"/v1/config/zones/9", map[string]any{"chime": 1}, 403},
+		{"/v1/config/zones/9", map[string]any{"device_mode": 1}, 403},
 		{"/v1/config/users/2", map[string]any{"code": "1234"}, 403},
 		{"/v1/config/zones/9", map[string]any{}, 400},
 	} {

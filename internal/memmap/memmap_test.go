@@ -41,12 +41,12 @@ func TestDecodeFixture(t *testing.T) {
 		{"zones", "type", 9, 1},
 		{"zones", "type", 10, 3},
 		{"zones", "type", 1, 0},
-		{"zones", "wiring", 9, 0},
+		{"zones", "device_mode", 9, 0}, // always awake: a contact
 		{"zones", "wireless", 9, true},
-		{"zones", "wiring", 10, 2},
+		{"zones", "device_mode", 10, 2}, // auto: a motion sensor
 		{"zones", "wireless", 1, false},
-		{"zones", "omittable", 9, false},
-		{"zones", "omittable", 10, true},
+		{"zones", "wiring", 1, 2},   // double pole / EOL, the default
+		{"keypads", "volume", 1, 4}, // stored 3, shown 4
 		{"users", "name", 2, "Dan"},
 		{"users", "code", 2, true},
 		{"users", "code", 3, false},
@@ -62,11 +62,23 @@ func TestDecodeFixture(t *testing.T) {
 	if got := decode(t, mem, "zones", "areas", 9).([]int); len(got) != 1 || got[0] != 1 {
 		t.Errorf("zone 9 areas: %v", got)
 	}
+	if got := decode(t, mem, "zones", "attributes_1", 10).([]int); len(got) != 1 || got[0] != 1 {
+		t.Errorf("zone 10 attributes: %v, want [1] (omittable)", got)
+	}
+	if got := decode(t, mem, "zones", "attributes_1", 9).([]int); len(got) != 0 {
+		t.Errorf("zone 9 attributes: %v, want none", got)
+	}
+	if got := decode(t, mem, "zones", "attributes_2", 10).([]int); len(got) != 1 || got[0] != 6 {
+		t.Errorf("zone 10 attributes 2: %v, want [6] (auto re-arm, bit 5)", got)
+	}
 }
 
 func TestEncodeKeepsOtherBits(t *testing.T) {
 	_, wiring := field(t, "zones", "wiring")
 	_, wireless := field(t, "zones", "wireless")
+	if wiring.When == nil || wiring.When.Field != "wireless" || wiring.When.Equals != false {
+		t.Error("wiring only applies to wired zones")
+	}
 	b, err := wiring.Encode([]byte{0x80}, float64(2))
 	if err != nil || b[0] != 0x82 {
 		t.Fatalf("wiring: % x %v", b, err)
@@ -80,19 +92,31 @@ func TestEncodeKeepsOtherBits(t *testing.T) {
 func TestEncodeValidates(t *testing.T) {
 	_, name := field(t, "zones", "name")
 	_, typ := field(t, "zones", "type")
+	_, volume := field(t, "keypads", "volume")
 	_, exit := field(t, "areas", "exit_time")
 	_, areas := field(t, "zones", "areas")
 	_, code := field(t, "users", "code")
-	cur := make([]byte, 16)
-	if b, err := name.Encode(cur, "Hall"); err != nil || string(b) != "Hall            " {
+	cur := make([]byte, 32)
+	if b, err := name.Encode(cur, "Hall"); err != nil || len(b) != 32 || string(b[:5]) != "Hall " {
 		t.Errorf("name: %q %v", b, err)
+	}
+	// What was typed at the keypad in the 2026-12-03 check: one field across both lines.
+	if b, err := name.Encode(cur, "Bathroom 123456789"); err != nil || b[16] != '8' {
+		t.Errorf("name past 16: %q %v", b, err)
+	}
+	// Volume 6 on the keypad is stored as 5 (checked by diff).
+	if b, err := volume.Encode([]byte{3}, 6.0); err != nil || b[0] != 5 {
+		t.Errorf("volume: % x %v", b, err)
+	}
+	if _, err := volume.Encode([]byte{3}, 0.0); !errors.Is(err, memmap.ErrInvalid) {
+		t.Errorf("volume 0: %v", err)
 	}
 	for _, tc := range []struct {
 		f   memmap.Field
 		cur []byte
 		v   any
 	}{
-		{name, cur, "a name much too long for the keypad"},
+		{name, cur, "a name much too long for the keypad, both lines"},
 		{name, cur, "Café"},
 		{name, cur, 5.0},
 		{typ, []byte{0}, 99.0},
@@ -118,8 +142,9 @@ func TestEncodeValidates(t *testing.T) {
 func TestOnlyVerifiedFieldsAreWritable(t *testing.T) {
 	_, code := field(t, "users", "code")
 	_, chime := field(t, "zones", "chime")
+	_, mode := field(t, "zones", "device_mode")
 	_, name := field(t, "zones", "name")
-	if code.Writable() || chime.Writable() || !name.Writable() {
+	if code.Writable() || mode.Writable() || !chime.Writable() || !name.Writable() {
 		t.Error("writability")
 	}
 }

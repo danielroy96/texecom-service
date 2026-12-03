@@ -54,9 +54,20 @@ type Field struct {
 	Min     int      `json:"min,omitempty"`
 	Max     int      `json:"max,omitempty"`
 	Unit    string   `json:"unit,omitempty"`
-	Status  Status   `json:"status"`
+	// Offset is added to an Int's stored value to give what the keypad shows (volume is stored
+	// 0-7 and shown 1-8). Min and Max are in the shown values.
+	Offset int    `json:"-"`
+	Status Status `json:"status"`
+	// When limits the field to items where another field has a value: wiring only applies to
+	// wired zones, device mode only to wireless ones.
+	When *Condition `json:"when,omitempty"`
 	// IsSet decides, for a Secret, whether a value is set. The bytes never leave the service.
 	IsSet func([]byte) bool `json:"-"`
+}
+
+type Condition struct {
+	Field  string `json:"field"`
+	Equals any    `json:"equals"`
 }
 
 // Addr is the field's address for item i (0-based).
@@ -187,7 +198,7 @@ func (f Field) Decode(b []byte) any {
 		return set
 	default: // Enum, Int
 		m := f.mask()
-		return int(f.raw(b)&m) >> shift(m)
+		return int(f.raw(b)&m)>>shift(m) + f.Offset
 	}
 }
 
@@ -253,7 +264,7 @@ func (f Field) Encode(current []byte, value any) ([]byte, error) {
 		if f.Kind == Int && (n < f.Min || n > f.Max) {
 			return nil, fmt.Errorf("%w: %s must be %d to %d", ErrInvalid, f.Key, f.Min, f.Max)
 		}
-		put(uint16(n) << shift(f.mask()))
+		put(uint16(n-f.Offset) << shift(f.mask()))
 	default:
 		return nil, fmt.Errorf("%w: %s can't be written", ErrInvalid, f.Key)
 	}

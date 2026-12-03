@@ -91,6 +91,11 @@ func (m *Memory) login(ctx context.Context, l *link.Link) error {
 	}
 	m.session = nil
 	challenge, err := l.UDL(ctx, link.Normal, []byte{udl.Login}, 0)
+	if errors.Is(err, link.ErrTimeout) {
+		// Seen 2026-12-03: just after the engineer menu, the panel ignores UDL until the
+		// engineer has logged off at the keypad, while Connect carries on.
+		return fmt.Errorf("%w (is an engineer logged on at a keypad? The panel ignores UDL until they log off)", err)
+	}
 	if err != nil {
 		return err
 	}
