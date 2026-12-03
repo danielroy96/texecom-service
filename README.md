@@ -1,0 +1,119 @@
+# texecom-service
+
+Talks to a Texecom Premier Elite alarm panel through a serial-to-TCP bridge on one of its COM ports, and:
+
+- **Home Assistant over MQTT:** an alarm panel per area, a sensor per zone (with tamper and fault), panel power and conditions, and the panel's event log. Discovery is automatic.
+- **The panel gateway:** an HTTP API for [texecom-dashboard](https://github.com/danielroy96/texecom-dashboard). It serves live state and events, the panel's stored event log, and its settings as typed, documented fields that can be read and (when turned on) changed safely.
+
+Written in Go: one static binary in a distroless image. It runs on the lab VM as the `texecom` stack; the lab repo's `stacks/texecom` holds the live config. The bridge hardware and the panel's settings are in the lab repo's `docs/alarm-bridge.md`.
+
+## How it talks to the panel
+
+The COM port is set to **No Module Fitted**, at 19200 baud, **8N2**. With one stop bit the panel rejects every frame. On that port the panel speaks two protocols, and **both share one connection**:
+
+| | Connect (`internal/connect`) | UDL (`internal/udl`) |
+|---|---|---|
+| For | Live state and control: zones, areas, arm/disarm, power, pushed events | The panel's memory: its settings and its event log |
+| Framing | `t`, type, length, sequence, payload, CRC-8 | length, body, checksum (bytes sum to `0xFF`) |
+| Session | Logged in all the time; the panel hangs up after 60 s idle | Logged in on first use; heartbeats keep it for 5 min after the last request |
+
+The ESP32 bridge copies the panel's output to every TCP client, so this service must be the only client.
+
+**One goroutine owns the link** (`internal/link`). Every Connect command and UDL request goes through it, one at a time, by priority:
+
+1. **High:** arm, disarm, reset, and writes.
+2. **Normal:** state refreshes, keep-alives and small reads.
+3. **Low:** bulk reads and heartbeats.
+
+So an arm never waits behind a backup. A reader goroutine separates the replies from the Connect messages the panel pushes between them.
+
+Tested on an Elite 64, firmware V6.06.02, on 2026-12-03:
+
+- UDL reads take up to 248 bytes at a time; we use 240.
+- Config memory is 32 KB and repeats above 0x8000.
+- Each UDL login adds a "Download Start" entry to the panel's log.
+
+## The memory map (`internal/memmap`)
+
+The panel's settings are raw bytes in config memory. The memory map says where each one lives and what it means: zones, areas, users, keypads, keypad messages, and the 500-entry event log. Each field has a type, its allowed values, help text, and a status:
+
+- **verified:** checked against the real panel, by matching what Connect reports or text read on the keypad. Only verified fields can be written.
+- **inferred:** from the Elite 24 V4 layout in pialarm's Wintex captures, or a pattern that fits. Read-only until checked. To check one: back up, change the setting at the keypad, re-read, compare. Then mark it verified.
+
+The map is served at `/v1/schema`, and texecom-dashboard builds its forms from it. Only the Elite 64 has a map so far. On another panel, the config endpoints answer `501`.
+
+## The gateway API (`internal/api`)
+
+It starts only when `GATEWAY_TOKEN` is set. Every request except `/healthz` needs `Authorization: Bearer <GATEWAY_TOKEN>`.
+
+| Request | Returns |
+|---|---|
+| `GET /healthz` | `{"ok": true, "link": true}` |
+| `GET /v1/panel` | Model, firmware, link and UDL status, the memory map in use, whether writes are on |
+| `GET /v1/state` | Areas, zones (with live state), users' names, power, conditions |
+| `GET /v1/events` | Server-sent events: `zone`, `area`, `user`, `log`, `power` |
+| `GET /v1/schema` | Resources and fields: kinds, options, ranges, help, status, `writable` |
+| `GET /v1/config/{resource}` | Every item, decoded: `{"items": [{"number": 9, "values": {"name": "Front Door", "type": 1, …}}]}` |
+| `GET /v1/config/{resource}/{n}` | One item. Add `?fresh=1` to skip the 1-minute cache |
+| `PATCH /v1/config/{resource}/{n}` | `{"values": {"name": "Hall door"}, "expect": {"name": "Front Door"}}` → the item as it now reads, with `"changed"` |
+| `GET /v1/log` | The panel's stored event log, newest first |
+| `POST /v1/raw/read` | `{"region": "config" \| "live", "address": 0, "length": 32768}` → hex, secrets zeroed. For mapping new fields |
+
+**Safety rails:**
+
+- **Secrets never leave the service.** User codes decode only to "is one set". Raw reads zero the codes and the `gateway.protected` ranges (the UDL password), and list what they zeroed.
+- **Writes are off** until `gateway.writes: true`. When on, they only go to verified fields, with values the schema allows.
+- **Every write is checked before and after.** It's refused with `423` unless every area is disarmed. With `expect`, it's refused with `409` (plus the current values) unless the panel still holds them. Afterwards each change is read back.
+- **The config cache clears itself** after a write, or when the panel logs programming at the keypad or a site data change.
+- **A refused UDL login pauses UDL for 10 minutes,** so a wrong password can't lock UDL out.
+
+Not built yet: virtual keypad presses, live-state writes (the panel clock, keypad messages), and the follow-up commands Wintex sends after some writes (`U 01` after zone changes, a "Site Data Changed" log entry). Check whether the panel needs them before turning on writes to zone types.
+
+## Develop
+
+```bash
+mise install                 # Go, pinned
+go test -race ./...          # against the simulated panel; no hardware needed
+go vet ./...
+```
+
+**The fake panel** (`internal/fakepanel`, `cmd/fake-panel`) simulates an Elite 64 speaking Connect and UDL on one TCP port. Its memory is shaped like the lab panel's, with made-up codes. The tests use it, and you can run the whole service against it:
+
+```bash
+go run ./cmd/fake-panel -listen 127.0.0.1:10001 -password devpw -activity 10s
+cp config.example.yml config.yml   # set bridge.host 127.0.0.1, mqtt.host to a broker (or leave it: MQTT just retries)
+CONFIG=config.yml UDL_PASSWORD=devpw MQTT_PASSWORD=x GATEWAY_TOKEN=dev go run ./cmd/texecom-service
+curl -H 'Authorization: Bearer dev' localhost:8710/v1/config/zones/9
+```
+
+`-activity` toggles a motion sensor so the event stream has something to show. `-mem file.bin` loads a 32 KB memory image instead of the fixture.
+
+To run against the real panel, stop the lab's `texecom` container first: the bridge only has room for one client.
+
+**Never commit panel dumps.** Config memory holds the user codes and the UDL password in plain text.
+
+## Deploy
+
+A push to `main` builds `ghcr.io/danielroy96/texecom-service:main` (and `:sha-<commit>`) on GitHub's runners. Komodo on the lab notices the new digest and redeploys the `texecom` stack within about 11 minutes. To pin a version, set the stack's image to a `:sha-` tag in the lab repo.
+
+Environment: `CONFIG` (default `/config/config.yml`), `LOG_LEVEL=DEBUG`. Secrets (from the lab's SOPS file, via Ansible): `UDL_PASSWORD`, `MQTT_PASSWORD`, `ALARM_CODE` (disarming from HA; unset, it's refused), `GATEWAY_TOKEN` (unset, there's no gateway).
+
+## Layout
+
+```
+cmd/texecom-service   the service
+cmd/fake-panel        the simulator, standalone
+internal/connect      Connect protocol: frames, messages, replies, tables
+internal/udl          UDL protocol: frames, reads, writes
+internal/link         the bridge connection: shared-line parser, prioritised sender
+internal/panel        the Connect session, state, Home Assistant entities
+internal/mqttclient   MQTT (Eclipse Paho)
+internal/panelmem     UDL login, heartbeats, cached reads, writes
+internal/memmap       the memory map, and field encoding
+internal/api          the gateway HTTP API
+internal/fakepanel    the simulated panel
+```
+
+## Credits
+
+The Connect command numbers, zone types and log event names follow Joseph Heenan and Charly Anderson's decoder ([mpredfearn/texecom-connect](https://github.com/mpredfearn/texecom-connect), Apache-2.0). The area flags and fault tables follow [metaljay/ha-texecom](https://github.com/metaljay/ha-texecom) (MIT). The UDL framing and the Elite 24 layout follow [pialarm](https://github.com/RoganDawes/pialarm) and [pytexalarm](https://github.com/shuckc/pytexalarm). The code here is our own.

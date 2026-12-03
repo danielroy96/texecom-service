@@ -1,0 +1,262 @@
+// Package panelmem reads and writes the panel's memory over UDL, on the service's panel link.
+//
+// It logs in to UDL when first needed and keeps the login alive with heartbeats while it's in
+// use: each login adds a "Download Start" entry to the panel's log, so it doesn't log in per
+// request. Config memory reads are cached in 256-byte blocks.
+package panelmem
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/udl"
+)
+
+var (
+	ErrNoSession    = errors.New("no panel session")
+	ErrLoginRefused = errors.New("the panel refused the UDL login: check the UDL password")
+	ErrLoginPaused  = errors.New("UDL login paused after the panel refused one")
+	ErrNotAcked     = errors.New("the panel didn't acknowledge the write")
+	errBadLogin     = errors.New("unexpected UDL login reply")
+)
+
+const block = 256
+
+// Source gives the current panel link, or nil while there's no session.
+type Source interface{ Link() *link.Link }
+
+type Timing struct {
+	Heartbeat    time.Duration // Wintex sends one every 10 s
+	Hold         time.Duration // keep the login this long after the last use
+	LoginBackoff time.Duration // after a refused login: wrong passwords can lock UDL out
+}
+
+func DefaultTiming() Timing {
+	return Timing{Heartbeat: 8 * time.Second, Hold: 5 * time.Minute, LoginBackoff: 10 * time.Minute}
+}
+
+type Memory struct {
+	src      Source
+	password string
+	timing   Timing
+	log      *slog.Logger
+
+	mu          sync.Mutex // the login; held while logging in
+	session     *link.Link
+	banner      string
+	lastUsed    time.Time
+	pausedUntil time.Time
+	logins      int
+
+	cacheMu sync.Mutex
+	cache   [udl.ConfigSize]byte
+	fetched [udl.ConfigSize / block]time.Time
+}
+
+func New(src Source, password string, timing Timing) *Memory {
+	return &Memory{src: src, password: password, timing: timing, log: slog.With("component", "udl")}
+}
+
+// Status reports whether a UDL login is up, and the panel's UDL banner.
+func (m *Memory) Status() (bool, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.session != nil && m.session == m.src.Link(), m.banner
+}
+
+func (m *Memory) acquire(ctx context.Context) (*link.Link, error) {
+	l := m.src.Link()
+	if l == nil {
+		return nil, ErrNoSession
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.session != l {
+		if err := m.login(ctx, l); err != nil {
+			return nil, err
+		}
+	}
+	m.lastUsed = time.Now()
+	return l, nil
+}
+
+func (m *Memory) login(ctx context.Context, l *link.Link) error {
+	if time.Now().Before(m.pausedUntil) {
+		return ErrLoginPaused
+	}
+	m.session = nil
+	challenge, err := l.UDL(ctx, link.Normal, []byte{udl.Login}, 0)
+	if err != nil {
+		return err
+	}
+	if len(challenge) == 0 || challenge[0] != udl.Login {
+		return fmt.Errorf("%w: % x", errBadLogin, challenge[:min(4, len(challenge))])
+	}
+	reply, err := l.UDL(ctx, link.Normal, append([]byte{udl.Login}, m.password...), 4*time.Second)
+	if err != nil {
+		return err
+	}
+	m.logins++
+	banner := udl.LoginBanner(reply)
+	if banner == "" {
+		m.pausedUntil = time.Now().Add(m.timing.LoginBackoff)
+		return ErrLoginRefused
+	}
+	m.session, m.banner = l, banner
+	m.log.Info("UDL logged in", "banner", banner)
+	return nil
+}
+
+func (m *Memory) forget(l *link.Link) {
+	m.mu.Lock()
+	if m.session == l {
+		m.session = nil
+	}
+	m.mu.Unlock()
+}
+
+// Logins counts UDL logins attempted (for tests).
+func (m *Memory) Logins() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.logins
+}
+
+// Heartbeat keeps a recently used login alive and lets an idle one lapse. It doesn't hang up:
+// H might also end the Connect session, which hasn't been tested.
+func (m *Memory) Heartbeat(ctx context.Context) {
+	t := time.NewTicker(m.timing.Heartbeat)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		m.mu.Lock()
+		l, idle := m.session, time.Since(m.lastUsed)
+		if l != nil && (l != m.src.Link() || idle > m.timing.Hold) {
+			if idle > m.timing.Hold {
+				m.log.Info("UDL idle: letting the login lapse")
+			}
+			m.session, l = nil, nil
+		}
+		m.mu.Unlock()
+		if l == nil {
+			continue
+		}
+		reply, err := l.UDL(ctx, link.Low, []byte{udl.Heartbeat}, 0)
+		if err != nil || string(reply) != string(udl.HeartbeatReply) {
+			m.log.Debug("UDL heartbeat failed", "err", err)
+			m.forget(l)
+		}
+	}
+}
+
+// ReadRaw reads [addr, addr+length) of a region straight from the panel.
+func (m *Memory) ReadRaw(ctx context.Context, p link.Priority, r udl.Region, addr, length int) ([]byte, error) {
+	out := make([]byte, 0, length)
+	for _, c := range udl.Chunks(addr, length, udl.MaxChunk) {
+		req := udl.ReadRequest(r, c.Addr, c.Len)
+		var data []byte
+		for attempt := 0; ; attempt++ {
+			l, err := m.acquire(ctx)
+			if err != nil {
+				return nil, err
+			}
+			reply, err := l.UDL(ctx, p, req, 0)
+			if err != nil {
+				return nil, err
+			}
+			if data, err = udl.ReadData(req, reply); err == nil {
+				break
+			}
+			if attempt > 0 {
+				return nil, err
+			}
+			m.forget(l) // maybe the login lapsed: log in again and retry once
+		}
+		out = append(out, data...)
+	}
+	if r == udl.Config {
+		m.store(addr, out)
+	}
+	return out, nil
+}
+
+// Read reads config memory, using cached blocks younger than maxAge (0: always fresh).
+func (m *Memory) Read(ctx context.Context, p link.Priority, addr, length int, maxAge time.Duration) ([]byte, error) {
+	if addr < 0 || length < 0 || addr+length > udl.ConfigSize {
+		return nil, fmt.Errorf("read %#x+%d is outside config memory", addr, length)
+	}
+	first, last := addr/block, (addr+length-1)/block
+	for b := first; b <= last; {
+		if m.fresh(b, maxAge) {
+			b++
+			continue
+		}
+		end := b
+		for end+1 <= last && !m.fresh(end+1, maxAge) {
+			end++
+		}
+		if _, err := m.ReadRaw(ctx, p, udl.Config, b*block, (end-b+1)*block); err != nil {
+			return nil, err
+		}
+		b = end + 1
+	}
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	return append([]byte(nil), m.cache[addr:addr+length]...), nil
+}
+
+func (m *Memory) fresh(b int, maxAge time.Duration) bool {
+	if maxAge <= 0 {
+		return false
+	}
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	return !m.fetched[b].IsZero() && time.Since(m.fetched[b]) < maxAge
+}
+
+// store caches data read at addr. Only whole blocks count as fetched.
+func (m *Memory) store(addr int, data []byte) {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	copy(m.cache[addr:], data)
+	now := time.Now()
+	for b := (addr + block - 1) / block; (b+1)*block <= addr+len(data); b++ {
+		m.fetched[b] = now
+	}
+}
+
+// Invalidate drops the cache: after a write, or a change at the keypad.
+func (m *Memory) Invalidate() {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	m.fetched = [udl.ConfigSize / block]time.Time{}
+}
+
+// Write writes config memory. Callers check what's there first (see package api).
+func (m *Memory) Write(ctx context.Context, addr int, data []byte) error {
+	defer m.Invalidate()
+	for _, c := range udl.Chunks(addr, len(data), udl.MaxChunk) {
+		l, err := m.acquire(ctx)
+		if err != nil {
+			return err
+		}
+		off := c.Addr - addr
+		reply, err := l.UDL(ctx, link.High, udl.WriteRequest(udl.Config, c.Addr, data[off:off+c.Len]), 0)
+		if err != nil {
+			return err
+		}
+		if len(reply) != 1 || reply[0] != udl.ACK {
+			return fmt.Errorf("%w at %#06x: % x", ErrNotAcked, c.Addr, reply[:min(4, len(reply))])
+		}
+	}
+	return nil
+}

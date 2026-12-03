@@ -1,0 +1,8 @@
+.git
+.github
+.idea
+config.yml
+*.bin
+*.panel
+.env
+.env.*

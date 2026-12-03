@@ -1,0 +1,39 @@
+# texecom-service settings, mounted at /config/config.yml. The live copy is in the lab repo
+# (stacks/texecom/config.yml). Secrets come from the environment, never from here.
+
+bridge:
+  host: 192.168.0.20 # the ESP32 serial bridge on the panel's COM port
+  port: 10001
+
+mqtt:
+  host: 192.168.0.12
+  port: 1883
+  username: texecom
+  topic: texecom
+  discovery_prefix: homeassistant
+
+panel_name: Texecom alarm
+
+# Areas that get a Home Assistant alarm panel.
+areas:
+  - number: 1
+    entity_id: alarm_control_panel.house_alarm
+
+# Zones in use appear automatically, named from the panel. Entries here override the name and
+# device class, and set the entity ID (only when HA first creates the entity).
+zones:
+  9:
+    name: Front door
+    device_class: door
+    entity_id: binary_sensor.alarm_front_door
+
+# The gateway API (README). It only starts when GATEWAY_TOKEN is set.
+gateway:
+  port: 8710
+  # UDL writes to the panel's config memory. Leave off until the app's memory map is checked.
+  writes: false
+  # [start, end) config addresses never read out or written. These are for a Premier Elite 64,
+  # V6.06.02; other panels differ.
+  protected:
+    - [0x1668, 0x1680] # UDL password and UDL options
+    - [0x4190, 0x4226] # user codes

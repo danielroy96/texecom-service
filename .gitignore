@@ -1,0 +1,11 @@
+# Local config and panel dumps: dumps hold user codes and the UDL password
+config.yml
+*.bin
+*.panel
+.env
+.env.*
+# Build output
+/texecom-service
+/fake-panel
+.DS_Store
+.idea

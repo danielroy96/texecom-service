@@ -1,0 +1,366 @@
+// Package connect implements Texecom's Connect protocol (panel firmware v4+), as spoken by a
+// COM port set to "No Module Fitted" at 19200 8N2. Tested on a Premier Elite 64, V6.06.02.
+//
+// Frames, both ways:  't' type length seq payload crc8
+//
+//	type    'C' command (us), 'R' response (panel), 'M' unsolicited message (panel)
+//	length  the whole frame, header and CRC included
+//	seq     ours for commands; the panel echoes it. Messages count on their own.
+//	crc8    polynomial 0x85, initial 0xFF, not reflected, over everything before it
+//
+// A response payload starts with the command byte, then the data, or ACK 06 / NAK 15.
+//
+// Command and message numbers, zone types and log event names follow the decoder by Joseph
+// Heenan and Charly Anderson (github.com/mpredfearn/texecom-connect, Apache-2.0). Area flags,
+// the fault and tamper tables and "reset before disarm after an alarm" follow
+// metaljay/ha-texecom (MIT). The code here is our own.
+package connect
+
+import (
+	"bytes"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+const (
+	ACK = 0x06
+	NAK = 0x15
+)
+
+// Commands.
+const (
+	CmdLogin                  = 1
+	CmdGetZoneState           = 2
+	CmdGetZoneDetails         = 3
+	CmdArmAreas               = 6
+	CmdDisarmAreas            = 8
+	CmdResetAreas             = 9
+	CmdGetSystemFlags         = 10
+	CmdGetAreaFlags           = 11
+	CmdGetLCDDisplay          = 13
+	CmdGetLogPointer          = 15
+	CmdGetPanelIdentification = 22
+	CmdGetDateTime            = 23
+	CmdGetSystemPower         = 25
+	CmdGetUser                = 27 // the reply holds the user's code after the name: only the name is read
+	CmdGetAreaDetails         = 35
+	CmdGetZoneChanges         = 36
+	CmdSetEventMessages       = 37
+)
+
+// Message types, and the SET_EVENT_MESSAGES flags (bit per type).
+const (
+	MsgDebug  = 0
+	MsgZone   = 1
+	MsgArea   = 2
+	MsgOutput = 3
+	MsgUser   = 4
+	MsgLog    = 5
+
+	EventsZone   = 1 << MsgZone
+	EventsArea   = 1 << MsgArea
+	EventsOutput = 1 << MsgOutput
+	EventsUser   = 1 << MsgUser
+	EventsLog    = 1 << MsgLog
+)
+
+const ArmFull = 0
+
+// GET_AREA_FLAGS: one area bitmap per flag. Read 0..AreaFlagCount-1 in one request.
+const (
+	AreaFlagCount     = 72
+	FlagAlarm         = 0
+	FlagReady         = 16 // ready to arm: no zone open
+	FlagEntry         = 17
+	FlagSecondEntry   = 18
+	FlagExit          = 19
+	FlagArmed         = 21
+	FlagFullArmed     = 22
+	FlagPartArmed     = 23
+	FlagPartArming    = 24
+	FlagForceArmed    = 26
+	FlagBellSAB       = 28
+	FlagBellSCB       = 29
+	FlagStrobe        = 30
+	FlagResetRequired = 36
+)
+
+const UserNameLength = 8
+
+// CRC8 is the frame checksum: polynomial 0x85, initial 0xFF.
+func CRC8(data []byte) byte {
+	crc := byte(0xFF)
+	for _, b := range data {
+		crc ^= b
+		for range 8 {
+			if crc&0x80 != 0 {
+				crc = crc<<1 ^ 0x85
+			} else {
+				crc <<= 1
+			}
+		}
+	}
+	return crc
+}
+
+func frame(kind byte, seq byte, payload []byte) []byte {
+	f := append([]byte{'t', kind, byte(len(payload) + 5), seq}, payload...)
+	return append(f, CRC8(f))
+}
+
+// Command frames a command with its body.
+func Command(seq byte, cmd byte, body []byte) []byte {
+	return frame('C', seq, append([]byte{cmd}, body...))
+}
+
+// ResponseFrame and MessageFrame frame panel-side traffic (the fake panel uses them).
+func ResponseFrame(seq byte, payload []byte) []byte { return frame('R', seq, payload) }
+func MessageFrame(seq byte, payload []byte) []byte  { return frame('M', seq, payload) }
+
+// ------------------------------------------------------------------------------------ messages
+
+// ZoneState is a zone's state byte: bits 0-1 secure/active/tamper/short, then fault, failed
+// test, alarmed, bypassed (manual, auto) and masked.
+type ZoneState byte
+
+var conditions = [4]string{"secure", "active", "tamper", "short"}
+
+func (z ZoneState) Condition() string { return conditions[z&3] }
+func (z ZoneState) Active() bool      { return z&3 == 1 }
+func (z ZoneState) Fault() bool       { return z&(1<<2) != 0 }
+func (z ZoneState) FailedTest() bool  { return z&(1<<3) != 0 }
+func (z ZoneState) Alarmed() bool     { return z&(1<<4) != 0 }
+func (z ZoneState) Bypassed() bool    { return z&0x60 != 0 }
+func (z ZoneState) Masked() bool      { return z&(1<<7) != 0 }
+
+// Attributes is the state as Home Assistant attributes (and the gateway's JSON).
+func (z ZoneState) Attributes() map[string]any {
+	return map[string]any{
+		"condition": z.Condition(), "fault": z.Fault(), "failed_test": z.FailedTest(),
+		"alarmed": z.Alarmed(), "bypassed": z.Bypassed(), "masked": z.Masked(),
+	}
+}
+
+// Message is a decoded unsolicited message.
+type Message any
+
+type ZoneEvent struct {
+	Zone  int
+	State ZoneState
+}
+
+type AreaEvent struct {
+	Area  int
+	State string // an AreaStates value, or "unknown_<n>"
+}
+
+type UserEvent struct {
+	User   int
+	Method string // code | tag | code+tag
+}
+
+type LogEvent struct {
+	Code      int
+	Name      string
+	Group     int
+	Parameter int // often the zone or user number
+	Areas     int // bitmap
+	Timestamp string
+}
+
+type OtherMessage struct{ Payload []byte }
+
+// AreaStates maps AREA message states to Home Assistant alarm_control_panel states.
+var AreaStates = map[byte]string{
+	0: "disarmed", 1: "arming", 2: "pending", 3: "armed_away", 4: "armed_home", 5: "triggered",
+}
+
+func DecodeMessage(payload []byte) Message {
+	if len(payload) == 0 {
+		return OtherMessage{payload}
+	}
+	kind, body := payload[0], payload[1:]
+	switch {
+	case kind == MsgZone && (len(body) == 2 || len(body) == 3):
+		zone := int(body[0])
+		if len(body) == 3 {
+			zone |= int(body[1]) << 8
+		}
+		return ZoneEvent{zone, ZoneState(body[len(body)-1])}
+	case kind == MsgArea && len(body) >= 2:
+		state, ok := AreaStates[body[1]]
+		if !ok {
+			state = fmt.Sprintf("unknown_%d", body[1])
+		}
+		return AreaEvent{int(body[0]), state}
+	case kind == MsgUser && len(body) >= 2:
+		method := map[byte]string{0: "code", 1: "tag", 2: "code+tag"}[body[1]]
+		if method == "" {
+			method = strconv.Itoa(int(body[1]))
+		}
+		return UserEvent{int(body[0]), method}
+	case kind == MsgLog && (len(body) == 8 || len(body) == 9):
+		return DecodeLogRecord(body)
+	}
+	return OtherMessage{payload}
+}
+
+// DecodeLogRecord decodes a log entry: in a LOG message, and in the panel's stored log, which
+// uses the same 8-byte record (9 on 168-zone panels: a second area byte at the end).
+func DecodeLogRecord(b []byte) LogEvent {
+	areas := int(b[3])
+	if len(b) == 9 {
+		areas |= int(b[8]) << 8
+	}
+	return LogEvent{Code: int(b[0]), Name: LogEventName(int(b[0])), Group: int(b[1] & 0x3F),
+		Parameter: int(b[2]), Areas: areas, Timestamp: LogTimestamp(b[4:8])}
+}
+
+// LogTimestamp decodes the panel's packed 32-bit little-endian time.
+func LogTimestamp(b []byte) string {
+	t := uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
+	return fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d",
+		2000+(t>>26&63), t>>12&15, t>>21&31, t>>16&31, t>>6&63, t&63)
+}
+
+func LogEventName(code int) string {
+	if name, ok := LogEvents[code]; ok {
+		return name
+	}
+	return fmt.Sprintf("Event %d", code)
+}
+
+// ----------------------------------------------------------------------------------- responses
+
+type PanelInfo struct {
+	Model    string `json:"model"`
+	Zones    int    `json:"zones"`
+	Firmware string `json:"firmware"`
+}
+
+// ParseIdentification: "Elite 64     ENG->SW V6.06.02LS1" -> model, zone count, firmware.
+func ParseIdentification(data []byte) PanelInfo {
+	words := strings.Fields(string(data))
+	if len(words) == 0 {
+		return PanelInfo{}
+	}
+	for i, w := range words {
+		if n, err := strconv.Atoi(w); err == nil {
+			return PanelInfo{strings.Join(words[:i+1], " "), n, words[len(words)-1]}
+		}
+	}
+	return PanelInfo{strings.Join(words[:len(words)-1], " "), 0, words[len(words)-1]}
+}
+
+type ZoneDetails struct {
+	Type  int
+	Areas int
+	Name  string
+}
+
+func (d ZoneDetails) Used() bool { return d.Type != 0 }
+
+func ParseZoneDetails(data []byte, areaBytes int) ZoneDetails {
+	if len(data) < 1+areaBytes {
+		return ZoneDetails{}
+	}
+	areas := 0
+	for i := range areaBytes {
+		areas |= int(data[1+i]) << (8 * i)
+	}
+	name := bytes.ReplaceAll(data[1+areaBytes:], []byte{0}, []byte{' '})
+	return ZoneDetails{int(data[0]), areas, strings.TrimSpace(string(name))}
+}
+
+type Power struct {
+	PanelVoltage     float64 `json:"panel_voltage"`
+	BatteryVoltage   float64 `json:"battery_voltage"`
+	PanelCurrentMA   int     `json:"panel_current_ma"`
+	BatteryCurrentMA int     `json:"battery_current_ma"`
+}
+
+func round2(v float64) float64 {
+	f, _ := strconv.ParseFloat(strconv.FormatFloat(v, 'f', 2, 64), 64)
+	return f
+}
+
+func ParsePower(data []byte) (Power, error) {
+	if len(data) < 5 {
+		return Power{}, fmt.Errorf("short power reply (%d bytes)", len(data))
+	}
+	ref, sysV, batV := float64(data[0]), float64(data[1]), float64(data[2])
+	return Power{round2(13.7 + (sysV-ref)*0.07), round2(13.7 + (batV-ref)*0.07),
+		int(data[3]) * 9, int(data[4]) * 9}, nil
+}
+
+// AreaBitmap is a one-area bitmap of `size` bytes.
+func AreaBitmap(area, size int) []byte {
+	b := make([]byte, size)
+	b[(area-1)/8] = 1 << ((area - 1) % 8)
+	return b
+}
+
+// AreaFlags is a GET_AREA_FLAGS reply from flag 0.
+type AreaFlags struct {
+	Data []byte
+	Size int // bytes per area bitmap
+}
+
+func (f AreaFlags) Has(flag, area int) bool {
+	chunk := f.Data[min(flag*f.Size, len(f.Data)):min((flag+1)*f.Size, len(f.Data))]
+	if len(chunk) != f.Size {
+		return false
+	}
+	i := (area - 1) / 8
+	return i < len(chunk) && chunk[i]>>((area-1)%8)&1 == 1
+}
+
+// AnyArea reports whether any area has any of these flags.
+func (f AreaFlags) AnyArea(flags ...int) bool {
+	for _, fl := range flags {
+		for _, b := range f.Data[min(fl*f.Size, len(f.Data)):min((fl+1)*f.Size, len(f.Data))] {
+			if b != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f AreaFlags) Complete() bool { return len(f.Data) == AreaFlagCount*f.Size }
+
+// State is the area's Home Assistant state. An exit delay sets Exit (or Part Arming) before
+// Armed; after a full arm, Exit can stay set a moment longer, so Armed wins.
+func (f AreaFlags) State(area int) string {
+	on := func(flags ...int) bool {
+		for _, fl := range flags {
+			if f.Has(fl, area) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case on(FlagAlarm):
+		return "triggered"
+	case on(FlagEntry, FlagSecondEntry):
+		return "pending"
+	case on(FlagExit, FlagPartArming) && !on(FlagArmed):
+		return "arming"
+	case on(FlagPartArmed):
+		return "armed_home"
+	case on(FlagArmed, FlagFullArmed, FlagForceArmed):
+		return "armed_away"
+	}
+	return "disarmed"
+}
+
+// ParseUserName returns a user's name from a GET_USER reply, or "" for a NAK. The rest of the
+// reply (the code) is never decoded.
+func ParseUserName(data []byte) string {
+	if len(data) <= UserNameLength {
+		return ""
+	}
+	return strings.TrimSpace(string(bytes.ReplaceAll(data[:UserNameLength], []byte{0}, []byte{' '})))
+}

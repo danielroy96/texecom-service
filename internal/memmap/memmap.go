@@ -1,0 +1,322 @@
+// Package memmap describes where the panel keeps its settings in config memory, and turns
+// those bytes into typed values and back.
+//
+// Every field has a status:
+//   - verified: its address and meaning were checked against the real panel (by matching what
+//     Connect reports, or text read on the keypad). Only verified fields can be written.
+//   - inferred: from the Elite 24 V4 layout in pialarm's Wintex captures, or from a pattern in
+//     the dump that fits. Shown read-only until checked.
+//
+// The schema is served at /v1/schema, so the dashboard builds its forms from it.
+package memmap
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+type Kind string
+
+const (
+	Text    Kind = "text"    // ASCII, padded with spaces
+	Enum    Kind = "enum"    // one of Options
+	Int     Kind = "int"     // a number from Min to Max, little-endian
+	Bool    Kind = "bool"    // one bit (Mask)
+	Bitmask Kind = "bitmask" // a set of Options, one bit each (value = bit number + 1)
+	Secret  Kind = "secret"  // never read out: the value is only whether it's set
+)
+
+type Status string
+
+const (
+	Verified Status = "verified"
+	Inferred Status = "inferred"
+)
+
+type Option struct {
+	Value int    `json:"value"`
+	Label string `json:"label"`
+}
+
+type Field struct {
+	Key     string   `json:"key"`
+	Label   string   `json:"label"`
+	Help    string   `json:"help,omitempty"`
+	Kind    Kind     `json:"kind"`
+	Base    int      `json:"-"`
+	Stride  int      `json:"-"`
+	Size    int      `json:"size"` // bytes (text: characters)
+	Mask    uint16   `json:"-"`    // Enum, Int, Bool within the bytes; 0 = all of them
+	Options []Option `json:"options,omitempty"`
+	Min     int      `json:"min,omitempty"`
+	Max     int      `json:"max,omitempty"`
+	Unit    string   `json:"unit,omitempty"`
+	Status  Status   `json:"status"`
+	// IsSet decides, for a Secret, whether a value is set. The bytes never leave the service.
+	IsSet func([]byte) bool `json:"-"`
+}
+
+// Addr is the field's address for item i (0-based).
+func (f Field) Addr(i int) int { return f.Base + i*f.Stride }
+
+// Writable reports whether the API may change the field (writes also need gateway.writes on).
+func (f Field) Writable() bool { return f.Status == Verified && f.Kind != Secret }
+
+type Resource struct {
+	Key    string  `json:"key"`
+	Label  string  `json:"label"`
+	Count  int     `json:"count"`
+	First  int     `json:"first"` // the number of item 0 as the panel shows it (zone 1, user 0)
+	Fields []Field `json:"fields"`
+}
+
+func (r Resource) Field(key string) (Field, bool) {
+	for _, f := range r.Fields {
+		if f.Key == key {
+			return f, true
+		}
+	}
+	return Field{}, false
+}
+
+// Number converts between the panel's numbering and the 0-based item index.
+func (r Resource) Index(number int) (int, bool) {
+	i := number - r.First
+	return i, i >= 0 && i < r.Count
+}
+
+// Log is the panel's event log: a ring of fixed-size records and a pointer to the next one
+// to be written (so also the oldest).
+type Log struct {
+	Pointer    int
+	Base       int
+	Entries    int
+	RecordSize int
+}
+
+// Map is one panel model's layout.
+type Map struct {
+	Panel     string     // the model, as Connect reports it
+	Firmware  string     // the firmware it was checked on
+	Resources []Resource // in display order
+	Log       Log
+}
+
+func (m *Map) Resource(key string) (Resource, bool) {
+	for _, r := range m.Resources {
+		if r.Key == key {
+			return r, true
+		}
+	}
+	return Resource{}, false
+}
+
+// SecretRanges are the [start, end) addresses of every secret field.
+func (m *Map) SecretRanges() [][2]int {
+	var out [][2]int
+	for _, r := range m.Resources {
+		for _, f := range r.Fields {
+			if f.Kind == Secret {
+				for i := range r.Count {
+					out = append(out, [2]int{f.Addr(i), f.Addr(i) + f.Size})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------- values
+
+var ErrInvalid = errors.New("invalid value")
+
+func (f Field) raw(b []byte) uint16 {
+	var v uint16
+	if f.Size == 1 {
+		v = uint16(b[0])
+	} else {
+		v = binary.LittleEndian.Uint16(b)
+	}
+	return v
+}
+
+func (f Field) mask() uint16 {
+	if f.Mask != 0 {
+		return f.Mask
+	}
+	if f.Size == 1 {
+		return 0xFF
+	}
+	return 0xFFFF
+}
+
+func shift(mask uint16) int {
+	n := 0
+	for mask&1 == 0 && n < 16 {
+		mask >>= 1
+		n++
+	}
+	return n
+}
+
+// Decode turns the field's bytes into a JSON value.
+func (f Field) Decode(b []byte) any {
+	switch f.Kind {
+	case Text:
+		s := strings.Map(func(r rune) rune {
+			if r < 0x20 || r > 0x7E {
+				return ' '
+			}
+			return r
+		}, string(b))
+		return strings.TrimRight(s, " ")
+	case Secret:
+		return f.IsSet != nil && f.IsSet(b)
+	case Bool:
+		return f.raw(b)&f.mask() != 0
+	case Bitmask:
+		v, set := f.raw(b)&f.mask(), []int{}
+		for _, o := range f.Options {
+			if v&(1<<(o.Value-1)) != 0 {
+				set = append(set, o.Value)
+			}
+		}
+		return set
+	default: // Enum, Int
+		m := f.mask()
+		return int(f.raw(b)&m) >> shift(m)
+	}
+}
+
+// Encode returns the field's new bytes, given its current ones (bits outside Mask are kept).
+func (f Field) Encode(current []byte, value any) ([]byte, error) {
+	out := slices.Clone(current)
+	put := func(v uint16) {
+		m := f.mask()
+		v = f.raw(current)&^m | v&m
+		if f.Size == 1 {
+			out[0] = byte(v)
+		} else {
+			binary.LittleEndian.PutUint16(out, v)
+		}
+	}
+	switch f.Kind {
+	case Text:
+		s, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s must be text", ErrInvalid, f.Key)
+		}
+		if len(s) > f.Size {
+			return nil, fmt.Errorf("%w: %s is at most %d characters", ErrInvalid, f.Key, f.Size)
+		}
+		for _, r := range s {
+			if r < 0x20 || r > 0x7E {
+				return nil, fmt.Errorf("%w: %s can only use plain ASCII letters, digits and symbols", ErrInvalid, f.Key)
+			}
+		}
+		return []byte(s + strings.Repeat(" ", f.Size-len(s))), nil
+	case Bool:
+		b, ok := value.(bool)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s must be true or false", ErrInvalid, f.Key)
+		}
+		if b {
+			put(f.mask())
+		} else {
+			put(0)
+		}
+	case Bitmask:
+		list, ok := value.([]any)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s must be a list", ErrInvalid, f.Key)
+		}
+		var v uint16
+		for _, item := range list {
+			n, ok := asInt(item)
+			if !ok || !f.hasOption(n) {
+				return nil, fmt.Errorf("%w: %s can't include %v", ErrInvalid, f.Key, item)
+			}
+			v |= 1 << (n - 1)
+		}
+		put(v)
+	case Enum, Int:
+		n, ok := asInt(value)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s must be a whole number", ErrInvalid, f.Key)
+		}
+		if f.Kind == Enum && !f.hasOption(n) {
+			return nil, fmt.Errorf("%w: %d isn't an option for %s", ErrInvalid, n, f.Key)
+		}
+		if f.Kind == Int && (n < f.Min || n > f.Max) {
+			return nil, fmt.Errorf("%w: %s must be %d to %d", ErrInvalid, f.Key, f.Min, f.Max)
+		}
+		put(uint16(n) << shift(f.mask()))
+	default:
+		return nil, fmt.Errorf("%w: %s can't be written", ErrInvalid, f.Key)
+	}
+	return out, nil
+}
+
+func (f Field) hasOption(n int) bool {
+	return slices.ContainsFunc(f.Options, func(o Option) bool { return o.Value == n })
+}
+
+// asInt accepts JSON numbers (float64) that are whole.
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		if n == float64(int(n)) {
+			return int(n), true
+		}
+	case int:
+		return n, true
+	}
+	return 0, false
+}
+
+// Equal compares decoded values (as they come from JSON or Decode).
+func Equal(a, b any) bool {
+	na, aok := asInt(a)
+	nb, bok := asInt(b)
+	if aok && bok {
+		return na == nb
+	}
+	la, aok := a.([]int)
+	if aok {
+		lb, ok := toInts(b)
+		return ok && slices.Equal(sorted(la), sorted(lb))
+	}
+	lb, bok := b.([]int)
+	if bok {
+		la, ok := toInts(a)
+		return ok && slices.Equal(sorted(la), sorted(lb))
+	}
+	return a == b
+}
+
+func toInts(v any) ([]int, bool) {
+	switch l := v.(type) {
+	case []int:
+		return l, true
+	case []any:
+		out := make([]int, 0, len(l))
+		for _, x := range l {
+			n, ok := asInt(x)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, n)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+func sorted(l []int) []int {
+	c := slices.Clone(l)
+	slices.Sort(c)
+	return c
+}

@@ -1,10 +1,18 @@
-# Texecom Connect protocol -> MQTT (docs/alarm-bridge.md). Built on the lab VM by Komodo (run_build).
-FROM python:3.15.2-alpine3.24
-RUN adduser -D -H app
-WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY texecom_mqtt ./texecom_mqtt
-USER app
-ENV PYTHONUNBUFFERED=1
-CMD ["python", "-m", "texecom_mqtt.service"]
+# syntax=docker/dockerfile:1
+# texecom-service: Texecom alarm -> MQTT for Home Assistant, plus the panel gateway API.
+# CI builds it and pushes ghcr.io/danielroy96/texecom-service; Komodo runs it on the lab VM
+# (lab repo: stacks/texecom). Config is mounted at /config/config.yml; secrets come from env.
+
+FROM golang:1.27.4-alpine3.24 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/texecom-service ./cmd/texecom-service
+
+# Static binary on distroless: no shell, no package manager, runs as an unprivileged user.
+FROM gcr.io/distroless/static-debian13:nonroot
+COPY --from=build /out/texecom-service /texecom-service
+# The gateway API (only when GATEWAY_TOKEN is set)
+EXPOSE 8710
+ENTRYPOINT ["/texecom-service"]

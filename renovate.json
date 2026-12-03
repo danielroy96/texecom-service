@@ -1,0 +1,9 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "Europe/London",
+  "schedule": ["before 9am on saturday"],
+  "labels": ["alarm"],
+  "postUpdateOptions": ["gomodTidy"],
+  "description": "The alarm path: nothing auto-merges"
+}

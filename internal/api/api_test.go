@@ -1,0 +1,407 @@
+package api_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/danielroy96/texecom-service/internal/api"
+	"github.com/danielroy96/texecom-service/internal/config"
+	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/fakepanel"
+	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/panel"
+	"github.com/danielroy96/texecom-service/internal/panelmem"
+	"github.com/danielroy96/texecom-service/internal/testutil"
+)
+
+const token = "test-token"
+
+type rig struct {
+	panel *fakepanel.Panel
+	svc   *panel.Service
+	mem   *panelmem.Memory
+	url   string
+}
+
+func start(t *testing.T, writes bool) *rig {
+	t.Helper()
+	p := fakepanel.New("udl123")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go p.Serve(ln)
+	cfg, err := config.Parse([]byte(`
+bridge: {host: 127.0.0.1, port: ` + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port) + `}
+mqtt: {host: unused, username: t}
+areas: [{number: 1}]
+gateway:
+  writes: ` + strconv.FormatBool(writes) + `
+  protected: [[0x1668, 0x1680], [0x4190, 0x4226]]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	timing := panel.DefaultTiming()
+	timing.Idle, timing.Power, timing.Settle = 100*time.Millisecond, 100*time.Millisecond, 0
+	timing.Link = link.Options{CmdTimeout: 500 * time.Millisecond, UDLTimeout: 500 * time.Millisecond}
+	svc := panel.New(cfg, config.Secrets{UDLPassword: "udl123"}, testutil.NewBroker(), timing)
+	mem := panelmem.New(svc, "udl123", panelmem.Timing{Heartbeat: 100 * time.Millisecond, Hold: time.Minute, LoginBackoff: time.Minute})
+	srv := api.New(svc, mem, token, cfg.Gateway)
+	srv.KeepAlive = 100 * time.Millisecond
+	ts := httptest.NewServer(srv.Handler())
+	ctx, cancel := context.WithCancel(context.Background())
+	go svc.Run(ctx)
+	go mem.Heartbeat(ctx)
+	go srv.WatchChanges(ctx)
+	t.Cleanup(func() { cancel(); ts.Close(); ln.Close() })
+	testutil.Eventually(t, 5*time.Second, "session", svc.Alive)
+	return &rig{p, svc, mem, ts.URL}
+}
+
+func (r *rig) call(t *testing.T, method, path string, body any, tok string) (int, map[string]any) {
+	t.Helper()
+	var rd *bytes.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	} else {
+		rd = bytes.NewReader(nil)
+	}
+	req, _ := http.NewRequest(method, r.url+path, rd)
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func (r *rig) get(t *testing.T, path string) (int, map[string]any) {
+	return r.call(t, "GET", path, nil, token)
+}
+
+func TestAuthAndHealth(t *testing.T) {
+	r := start(t, false)
+	if code, body := r.call(t, "GET", "/healthz", nil, ""); code != 200 || body["link"] != true {
+		t.Errorf("healthz %d %v", code, body)
+	}
+	for _, tok := range []string{"", "wrong"} {
+		if code, _ := r.call(t, "GET", "/v1/state", nil, tok); code != 401 {
+			t.Errorf("token %q: %d", tok, code)
+		}
+	}
+	if code, _ := r.get(t, "/v1/nope"); code != 404 {
+		t.Errorf("unknown path: %d", code)
+	}
+}
+
+func TestPanelAndState(t *testing.T) {
+	r := start(t, false)
+	_, info := r.get(t, "/v1/panel")
+	if info["panel"].(map[string]any)["model"] != "Elite 64" || info["writes"] != false {
+		t.Errorf("panel %v", info)
+	}
+	if mm := info["memory_map"].(map[string]any); mm["firmware"] != "V6.06.02" {
+		t.Errorf("memory map %v", mm)
+	}
+	testutil.Eventually(t, 5*time.Second, "state", func() bool {
+		_, st := r.get(t, "/v1/state")
+		a1, _ := st["areas"].(map[string]any)["1"].(map[string]any)
+		return a1 != nil && a1["state"] == "disarmed" && a1["ready"] == true
+	})
+	_, st := r.get(t, "/v1/state")
+	if len(st["areas"].(map[string]any)) != 4 {
+		t.Errorf("an Elite 64 has 4 areas: %v", st["areas"])
+	}
+	if z := st["zones"].(map[string]any)["9"].(map[string]any); z["name"] != "Front Door" || z["type_name"] != "Entry/Exit 1" {
+		t.Errorf("zone 9 %v", z)
+	}
+	if st["power"].(map[string]any)["panel_voltage"] != 13.56 {
+		t.Errorf("power %v", st["power"])
+	}
+}
+
+func TestSchema(t *testing.T) {
+	r := start(t, true)
+	_, s := r.get(t, "/v1/schema")
+	if s["panel"] != "Elite 64" {
+		t.Fatalf("schema %v", s)
+	}
+	var zones map[string]any
+	for _, res := range s["resources"].([]any) {
+		if res.(map[string]any)["key"] == "zones" {
+			zones = res.(map[string]any)
+		}
+	}
+	writable := map[string]bool{}
+	for _, f := range zones["fields"].([]any) {
+		fm := f.(map[string]any)
+		writable[fm["key"].(string)] = fm["writable"].(bool)
+	}
+	if !writable["name"] || !writable["type"] || writable["chime"] || writable["wiring"] {
+		t.Errorf("writable %v", writable)
+	}
+}
+
+func TestConfigReadsLogInOnceAndKeepConnectWorking(t *testing.T) {
+	r := start(t, false)
+	r.panel.Lock(func(p *fakepanel.Panel) {
+		p.Interleave = true // a Connect event (zone 10 active) before every UDL reply
+		p.Open[10] = true   // and the zone-state polls agree
+	})
+	code, zones := r.get(t, "/v1/config/zones")
+	if code != 200 {
+		t.Fatalf("zones %d %v", code, zones)
+	}
+	items := zones["items"].([]any)
+	if len(items) != 64 {
+		t.Fatalf("%d zones", len(items))
+	}
+	z9 := items[8].(map[string]any)
+	v := z9["values"].(map[string]any)
+	if z9["number"].(float64) != 9 || v["name"] != "Front Door" || v["type"].(float64) != 1 || v["wireless"] != true {
+		t.Errorf("zone 9 %v", z9)
+	}
+	_, one := r.get(t, "/v1/config/zones/10")
+	if one["values"].(map[string]any)["name"] != "Living Room" {
+		t.Errorf("zone 10 %v", one)
+	}
+	if code, _ := r.get(t, "/v1/config/zones/65"); code != 404 {
+		t.Errorf("zone 65: %d", code)
+	}
+	if code, _ := r.get(t, "/v1/config/nope"); code != 404 {
+		t.Errorf("unknown resource: %d", code)
+	}
+	_, users := r.get(t, "/v1/config/users")
+	u := users["items"].([]any)
+	if v := u[2].(map[string]any)["values"].(map[string]any); v["name"] != "Dan" || v["code"] != true {
+		t.Errorf("user 2 %v", v)
+	}
+	if v := u[3].(map[string]any)["values"].(map[string]any); v["code"] != false {
+		t.Errorf("user 3 has no code: %v", v)
+	}
+	var logins int
+	r.panel.Lock(func(p *fakepanel.Panel) { logins = p.UDLLogins })
+	if logins != 1 {
+		t.Errorf("%d UDL logins; want one, reused", logins)
+	}
+	time.Sleep(350 * time.Millisecond) // heartbeats keep it; Connect keeps running alongside
+	r.panel.Lock(func(p *fakepanel.Panel) { logins = p.UDLLogins })
+	if logins != 1 || !r.svc.Alive() {
+		t.Errorf("logins %d, alive %v", logins, r.svc.Alive())
+	}
+	// The interleaved Connect messages still reached the service.
+	_, st := r.get(t, "/v1/state")
+	if st["zones"].(map[string]any)["10"].(map[string]any)["active"] != true {
+		t.Error("zone 10 event lost")
+	}
+}
+
+func TestSecretsNeverLeave(t *testing.T) {
+	r := start(t, false)
+	body := strings.ToLower(func() string {
+		_, out := r.get(t, "/v1/config/users")
+		b, _ := json.Marshal(out)
+		return string(b)
+	}())
+	if strings.Contains(body, "1234") || strings.Contains(body, "12 34") {
+		t.Error("a code leaked from /v1/config/users")
+	}
+	_, raw := r.call(t, "POST", "/v1/raw/read", map[string]any{"address": 0, "length": 0x8000}, token)
+	data, _ := hex.DecodeString(raw["data"].(string))
+	if len(data) != 0x8000 {
+		t.Fatalf("raw read %d bytes", len(data))
+	}
+	if bytes.Contains(data, []byte("udl123")) || !bytes.Equal(data[0x4190:0x4199], make([]byte, 9)) {
+		t.Error("secrets in the raw read")
+	}
+	if string(data[0x6190:0x619A]) != "Front Door" {
+		t.Error("the rest should be intact")
+	}
+	red := raw["redacted"].([]any)
+	if len(red) != 2 {
+		t.Errorf("redacted %v", red)
+	}
+	if code, _ := r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "flash", "address": 0, "length": 1}, token); code != 400 {
+		t.Errorf("bad region: %d", code)
+	}
+	if code, _ := r.call(t, "POST", "/v1/raw/read", map[string]any{"address": 0x7FFF, "length": 2}, token); code != 400 {
+		t.Errorf("past the end: %d", code)
+	}
+	code, live := r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "live", "address": 0, "length": 16}, token)
+	if code != 200 || len(live["redacted"].([]any)) != 0 {
+		t.Errorf("live read %d %v", code, live)
+	}
+}
+
+func TestLog(t *testing.T) {
+	r := start(t, false)
+	code, lg := r.get(t, "/v1/log")
+	if code != 200 {
+		t.Fatalf("log %d %v", code, lg)
+	}
+	entries := lg["entries"].([]any)
+	if len(entries) != 3 || lg["capacity"].(float64) != 500 {
+		t.Fatalf("log %v", lg)
+	}
+	newest := entries[0].(map[string]any)
+	if newest["name"] != "Open/Close (Away Armed)" || newest["panel_time"] != "2026-12-03 19:35:54" {
+		t.Errorf("newest %v", newest)
+	}
+}
+
+func TestWritesAreOffByDefault(t *testing.T) {
+	r := start(t, false)
+	code, _ := r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall door"}}, token)
+	var writes int
+	r.panel.Lock(func(p *fakepanel.Panel) { writes = len(p.UDLWrites) })
+	if code != 403 || writes != 0 {
+		t.Errorf("%d, %d writes", code, writes)
+	}
+}
+
+func TestWriteFlow(t *testing.T) {
+	r := start(t, true)
+	patch := func(path string, body map[string]any) (int, map[string]any) {
+		return r.call(t, "PATCH", path, body, token)
+	}
+	// A stale expectation is refused, with the current values.
+	code, out := patch("/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall door"},
+		"expect": map[string]any{"name": "Something else"}})
+	if code != 409 || out["current"].(map[string]any)["values"].(map[string]any)["name"] != "Front Door" {
+		t.Errorf("stale expect: %d %v", code, out)
+	}
+	code, out = patch("/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall door", "type": 2},
+		"expect": map[string]any{"name": "Front Door"}})
+	if code != 200 || out["changed"] != true {
+		t.Fatalf("write: %d %v", code, out)
+	}
+	v := out["values"].(map[string]any)
+	if v["name"] != "Hall door" || v["type"].(float64) != 2 {
+		t.Errorf("after: %v", v)
+	}
+	var mem []byte
+	r.panel.Lock(func(p *fakepanel.Panel) { mem = bytes.Clone(p.Mem) })
+	if string(mem[0x6190:0x61A0]) != "Hall door       " || mem[8] != 2 {
+		t.Error("panel memory not written")
+	}
+	// The same again changes nothing.
+	if _, out := patch("/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall door"}}); out["changed"] != false {
+		t.Errorf("no-op: %v", out)
+	}
+	// Bad values, unknown and unverified fields, secrets.
+	for _, tc := range []struct {
+		path   string
+		values map[string]any
+		want   int
+	}{
+		{"/v1/config/zones/9", map[string]any{"type": 99}, 400},
+		{"/v1/config/zones/9", map[string]any{"name": "far too long for a keypad line"}, 400},
+		{"/v1/config/zones/9", map[string]any{"nope": 1}, 400},
+		{"/v1/config/zones/9", map[string]any{"chime": 1}, 403},
+		{"/v1/config/users/2", map[string]any{"code": "1234"}, 403},
+		{"/v1/config/zones/9", map[string]any{}, 400},
+	} {
+		if code, out := patch(tc.path, map[string]any{"values": tc.values}); code != tc.want {
+			t.Errorf("%v: %d %v, want %d", tc.values, code, out, tc.want)
+		}
+	}
+	// Armed: refused.
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = true })
+	if code, _ := patch("/v1/config/areas/1", map[string]any{"values": map[string]any{"exit_time": 45}}); code != 423 {
+		t.Errorf("armed: %d", code)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = false })
+	code, out = patch("/v1/config/areas/1", map[string]any{"values": map[string]any{"exit_time": 45}})
+	if code != 200 || out["values"].(map[string]any)["exit_time"].(float64) != 45 {
+		t.Errorf("exit time: %d %v", code, out)
+	}
+}
+
+func TestReadsSeeKeypadChanges(t *testing.T) {
+	r := start(t, false)
+	_, before := r.get(t, "/v1/config/messages/1")
+	if before["values"].(map[string]any)["banner"] != "Fake Panel" {
+		t.Fatalf("banner %v", before)
+	}
+	// Someone changes it at the keypad: the panel logs installer programming ending.
+	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Mem[0x1180:], "Changed         ") })
+	r.panel.Push(append([]byte{connect.MsgLog, 59, 0, 0, 1}, 0, 0, 0, 0x68))
+	testutil.Eventually(t, 5*time.Second, "cache cleared", func() bool {
+		_, after := r.get(t, "/v1/config/messages/1")
+		return after["values"].(map[string]any)["banner"] == "Changed"
+	})
+}
+
+func TestEventStream(t *testing.T) {
+	r := start(t, false)
+	req, _ := http.NewRequest("GET", r.url+"/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("content type %q", resp.Header.Get("Content-Type"))
+	}
+	lines := bufio.NewScanner(resp.Body)
+	lines.Scan() // ": connected"
+	r.panel.Push([]byte{connect.MsgZone, 11, 0x01})
+	deadline := time.After(5 * time.Second)
+	got := make(chan map[string]any, 1)
+	go func() {
+		for lines.Scan() {
+			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
+				var ev map[string]any
+				json.Unmarshal([]byte(data), &ev)
+				if ev["type"] == "zone" {
+					got <- ev
+					return
+				}
+			}
+		}
+	}()
+	select {
+	case ev := <-got:
+		if ev["zone"].(float64) != 11 || ev["active"] != true || ev["condition"] != "active" {
+			t.Errorf("event %v", ev)
+		}
+	case <-deadline:
+		t.Fatal("no zone event")
+	}
+}
+
+func TestWrongUDLPasswordPausesLogins(t *testing.T) {
+	r := start(t, false)
+	r.panel.SetPassword("other") // Connect stays logged in; UDL logins now fail
+	for range 3 {
+		if code, _ := r.call(t, "POST", "/v1/raw/read", map[string]any{"address": 0, "length": 4}, token); code != 503 {
+			t.Errorf("got %d", code)
+		}
+	}
+	var logins int
+	r.panel.Lock(func(p *fakepanel.Panel) { logins = p.UDLLogins })
+	if logins != 1 {
+		t.Errorf("%d logins: no retry storm that could lock UDL out", logins)
+	}
+	if !r.svc.Alive() {
+		t.Error("Connect should be unaffected")
+	}
+}

@@ -1,0 +1,345 @@
+// Package fakepanel is a simulated Texecom Premier Elite 64 on a TCP port, speaking Connect and
+// UDL on one connection the way the real panel does through the ESP32 bridge. The tests run the
+// service against it, and cmd/fake-panel serves it for developing texecom-dashboard without
+// touching the real alarm.
+//
+// Connect answers come from the simulated memory (zone types, names and areas; user names), so
+// what Connect reports and what UDL reads always agree, as on the real panel.
+package fakepanel
+
+import (
+	"bytes"
+	"encoding/binary"
+	"log/slog"
+	"net"
+	"slices"
+	"sync"
+
+	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/udl"
+)
+
+const (
+	Ident  = "Elite 64     ENG->SW V6.06.02LS1"
+	Banner = "Elite 64    V6.06.02"
+	Zones  = 64
+)
+
+// Memory addresses the simulator uses (see memmap.Elite64).
+const (
+	zoneTypes   = 0x000
+	zoneAreas   = 0x0A0
+	zoneText    = 0x6090
+	userNames   = 0x4000
+	userCodes   = 0x4190
+	udlPassword = 0x1668
+)
+
+type Write struct {
+	Addr int
+	Data []byte
+}
+
+type Panel struct {
+	mu         sync.Mutex
+	password   []byte
+	Mem        []byte // config memory (udl.ConfigSize)
+	Live       []byte // live state (udl.LiveSize)
+	Armed      bool
+	Alarm      bool
+	Open       map[int]bool // zones reported active by GET_ZONE_STATE; also "not ready"
+	Power      []byte
+	Interleave bool // push a Connect zone event before every UDL read reply, like the real panel can
+
+	Received  []int // Connect commands, in order
+	UDLLogins int
+	UDLWrites []Write
+	udlIn     bool
+	conn      net.Conn
+	msgSeq    byte
+	log       *slog.Logger
+}
+
+// New makes a panel with the given UDL password and the standard fixture memory.
+func New(password string) *Panel {
+	p := &Panel{password: []byte(password), Mem: Fixture(password), Live: make([]byte, udl.LiveSize),
+		Open: map[int]bool{}, Power: []byte{0xb0, 0xae, 0xad, 0x1c, 0x01}, // 13.56 V, 252 mA: mains on
+		log: slog.With("component", "fake-panel")}
+	return p
+}
+
+// SetPassword changes the UDL password (the tests use it to simulate a mismatch).
+func (p *Panel) SetPassword(pw string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.password = []byte(pw)
+}
+
+// Lock runs f with the panel's state locked, for tests that change it.
+func (p *Panel) Lock(f func(p *Panel)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f(p)
+}
+
+func (p *Panel) Count(cmd int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, c := range p.Received {
+		if c == cmd {
+			n++
+		}
+	}
+	return n
+}
+
+// Serve accepts connections until the listener closes. Like the bridge, only the newest client
+// gets pushed messages.
+func (p *Panel) Serve(ln net.Listener) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go p.handle(conn)
+	}
+}
+
+// Push sends an unsolicited Connect message.
+func (p *Panel) Push(payload []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.push(payload)
+}
+
+func (p *Panel) push(payload []byte) {
+	if p.conn == nil {
+		return
+	}
+	p.conn.Write(connect.MessageFrame(p.msgSeq, payload))
+	p.msgSeq++
+}
+
+func (p *Panel) handle(conn net.Conn) {
+	defer conn.Close()
+	p.mu.Lock()
+	p.conn = conn
+	p.mu.Unlock()
+	parser := link.Parser{UDLPending: true} // the panel takes UDL frames at any time
+	buf := make([]byte, 4096)
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			return
+		}
+		for _, item := range parser.Feed(buf[:n]) {
+			p.mu.Lock()
+			switch it := item.(type) {
+			case link.UDLReply:
+				p.onUDL(conn, it.Body)
+			case link.Frame:
+				if it.Kind == 'C' && len(it.Payload) > 0 {
+					p.onConnect(conn, it.Seq, it.Payload[0], it.Payload[1:])
+				}
+			}
+			p.mu.Unlock()
+		}
+	}
+}
+
+// ------------------------------------------------------------------------------- Connect
+
+func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
+	p.Received = append(p.Received, int(cmd))
+	reply := func(data ...byte) { conn.Write(connect.ResponseFrame(seq, append([]byte{cmd}, data...))) }
+	ack := func(ok bool) {
+		if ok {
+			reply(connect.ACK)
+		} else {
+			reply(connect.NAK)
+		}
+	}
+	switch cmd {
+	case connect.CmdLogin:
+		ack(bytes.Equal(body, p.password))
+	case connect.CmdGetPanelIdentification:
+		reply([]byte(Ident)...)
+	case connect.CmdSetEventMessages, connect.CmdResetAreas:
+		ack(true)
+	case connect.CmdGetZoneDetails:
+		z := int(body[0]) - 1
+		if z < 0 || z >= Zones {
+			ack(false)
+			return
+		}
+		name := p.Mem[zoneText+32*z : zoneText+32*z+32]
+		reply(append([]byte{p.Mem[zoneTypes+z], p.Mem[zoneAreas+z]}, name...)...)
+	case connect.CmdGetZoneState:
+		states := make([]byte, body[1])
+		for i := range states {
+			if p.Open[int(body[0])+i] {
+				states[i] = 0x01
+			}
+		}
+		reply(states...)
+	case connect.CmdGetAreaFlags:
+		flags := make([]byte, connect.AreaFlagCount)
+		if p.Armed {
+			flags[connect.FlagArmed], flags[connect.FlagFullArmed] = 1, 1
+		}
+		if !p.Armed && len(p.Open) == 0 {
+			flags[connect.FlagReady] = 1
+		}
+		if p.Alarm {
+			flags[connect.FlagAlarm], flags[connect.FlagResetRequired] = 1, 1
+		}
+		reply(flags[body[0]:min(int(body[0])+int(body[1]), len(flags))]...)
+	case connect.CmdGetSystemPower:
+		reply(p.Power...)
+	case connect.CmdGetUser:
+		u := int(body[0])
+		if u >= 50 {
+			ack(false)
+			return
+		}
+		data := append(slices.Clone(p.Mem[userNames+8*u:userNames+8*u+8]), p.Mem[userCodes+3*u:userCodes+3*u+3]...)
+		reply(append(data, make([]byte, 12)...)...) // the name, then the code, as on the real panel
+	case connect.CmdArmAreas:
+		reply(connect.ACK)
+		p.push([]byte{connect.MsgArea, 1, 1}) // exit delay...
+		p.Armed = true
+		p.push([]byte{connect.MsgArea, 1, 3}) // ...then armed
+	case connect.CmdDisarmAreas:
+		if p.Alarm && !slices.Contains(p.Received, connect.CmdResetAreas) {
+			ack(false) // wants a reset first
+			return
+		}
+		reply(connect.ACK)
+		p.Armed, p.Alarm = false, false
+		p.push([]byte{connect.MsgArea, 1, 0})
+	default:
+		ack(false)
+	}
+}
+
+// ----------------------------------------------------------------------------------- UDL
+
+func (p *Panel) onUDL(conn net.Conn, body []byte) {
+	reply := func(b ...byte) { conn.Write(udl.Frame(b)) }
+	cmd, rest := body[0], body[1:]
+	switch {
+	case cmd == 'Z' && len(rest) == 0:
+		reply('Z', 0x05, 1, 0, 7, 9, 4, 7, 1)
+	case cmd == 'Z':
+		p.udlIn = bytes.Equal(rest, p.password)
+		p.UDLLogins++
+		if p.udlIn {
+			reply(append([]byte{'Z'}, Banner...)...)
+		} else {
+			reply(connect.NAK)
+		}
+	case !p.udlIn:
+		reply(connect.NAK)
+	case cmd == 'P':
+		reply(udl.HeartbeatReply...)
+	case (cmd == 'O' || cmd == 'R') && len(rest) == 4:
+		addr, n := int(rest[0])<<16|int(rest[1])<<8|int(rest[2]), int(rest[3])
+		mem, letter := p.Mem, byte('I')
+		if cmd == 'R' {
+			mem, letter = p.Live, 'W'
+		}
+		addr %= len(mem) // the real panel's memory repeats
+		if p.Interleave {
+			p.push([]byte{connect.MsgZone, 10, 0x01})
+		}
+		data := make([]byte, n)
+		for i := range data {
+			data[i] = mem[(addr+i)%len(mem)]
+		}
+		reply(append(append([]byte{letter}, rest...), data...)...)
+	case cmd == 'I' && len(rest) >= 4:
+		addr, n := int(rest[0])<<16|int(rest[1])<<8|int(rest[2]), int(rest[3])
+		data := rest[4:]
+		if len(data) != n || addr+n > len(p.Mem) {
+			reply(connect.NAK)
+			return
+		}
+		copy(p.Mem[addr:], data)
+		p.UDLWrites = append(p.UDLWrites, Write{addr, slices.Clone(data)})
+		reply(udl.ACK)
+	default:
+		reply(connect.NAK)
+	}
+}
+
+// ------------------------------------------------------------------------------- fixture
+
+func put(mem []byte, addr int, s string, size int) {
+	copy(mem[addr:addr+size], append([]byte(s), bytes.Repeat([]byte{' '}, size)...))
+}
+
+// Fixture is config memory shaped like the lab panel's (Elite 64, V6.06.02), with made-up
+// codes and the given UDL password in its real place.
+func Fixture(password string) []byte {
+	m := make([]byte, udl.ConfigSize)
+	for z := range 80 {
+		m[zoneAreas+z] = 0x01 // area A
+		m[0xF0+z] = 0x02      // double pole / EOL
+	}
+	for z, t := range map[int]byte{9: 1, 10: 3, 11: 3, 12: 3} {
+		m[zoneTypes+z-1] = t
+		m[0xF0+z-1] = 0x80 | map[bool]byte{true: 0, false: 2}[t == 1] // wireless
+		m[0x140+2*(z-1)] = map[bool]byte{true: 0, false: 1}[t == 1]   // PIRs omittable
+		m[0x141+2*(z-1)] = 0x20
+	}
+	for z := range Zones {
+		put(m, zoneText+32*z, "", 32)
+	}
+	for z, name := range map[int]string{9: "Front Door", 10: "Living Room", 11: "Bedroom", 12: "Bathroom"} {
+		put(m, zoneText+32*(z-1), name, 16)
+	}
+	for u := range 50 {
+		put(m, userNames+8*u, "", 8)
+		copy(m[userCodes+3*u:], []byte{0xFF, 0xEE, 0xDD})
+	}
+	for u, name := range []string{"Engineer", "Master", "Dan", "James", "Spare"} {
+		put(m, userNames+8*u, name, 8)
+	}
+	copy(m[userCodes:], []byte{0x12, 0x34, 0xDD, 0x56, 0x78, 0xDD, 0x24, 0x68, 0xDD}) // users 0-2
+	for a := range 16 {
+		binary.LittleEndian.PutUint16(m[0x0C48+2*a:], 30)
+		binary.LittleEndian.PutUint16(m[0x0C68+2*a:], 45)
+		put(m, 0x16A0+16*a, "", 16)
+		m[0x0FA0+2*a] = 0x01
+		m[0x1000+a] = 3
+	}
+	put(m, 0x1100, "Call Engineer to  Reset System", 32)
+	put(m, 0x1120, "Call ARC Centre  to Reset System", 32)
+	put(m, 0x1140, "Call Dan to fix", 32)
+	put(m, 0x1160, "No Location Text Has Been Setup", 32)
+	put(m, 0x1180, "Fake Panel", 16)
+	put(m, 0x1190, " * PART ARMED * ", 16)
+	put(m, 0x1800, "Evening Arm", 16)
+	put(m, 0x1810, "Bedtime Arm 1", 16)
+	put(m, 0x1820, "Bedtime Arm 2", 16)
+	put(m, udlPassword, password, 10)
+	// The event log: three entries, pointer after them.
+	stamp := func(y, mo, d, h, mi, s uint32) []byte {
+		t := y<<26 | d<<21 | h<<16 | mo<<12 | mi<<6 | s
+		return binary.LittleEndian.AppendUint32(nil, t)
+	}
+	for i, rec := range [][]byte{
+		append([]byte{83, 0, 2, 1}, stamp(26, 12, 3, 19, 35, 42)...),   // prox tag, user 2
+		append([]byte{32, 16, 11, 1}, stamp(26, 12, 3, 19, 35, 43)...), // exit started
+		append([]byte{37, 6, 2, 1}, stamp(26, 12, 3, 19, 35, 54)...),   // armed
+	} {
+		copy(m[0x2000+8*i:], rec)
+	}
+	for i := 3; i < 500; i++ {
+		copy(m[0x2000+8*i:], bytes.Repeat([]byte{0xFF}, 8))
+	}
+	binary.LittleEndian.PutUint16(m[0x1FFE:], 3)
+	return m
+}
