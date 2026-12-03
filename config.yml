@@ -1,4 +1,5 @@
-# texecom-mqtt settings. Secrets come from /etc/komodo/secrets/texecom.env (Ansible, from SOPS).
+# texecom-mqtt settings: Connect protocol over the ESP32 bridge (panel COM1 "No Module Fitted",
+# 19200 8N2). Secrets come from /etc/komodo/secrets/texecom.env (Ansible, from SOPS).
 bridge:
   host: 192.168.0.20 # ESP32 bridge (docs/network.md)
   port: 10001
@@ -11,16 +12,15 @@ mqtt:
   discovery_prefix: homeassistant
 
 panel_name: Texecom alarm
-panel_model: Premier Elite (V6.06.02)
 
-# ASTATUS reports 4 areas on this panel; only area 1 is used.
+# The panel has 4 areas; only area 1 is used.
 areas:
   - number: 1
     entity_id: alarm_control_panel.house_alarm # homeassistant/packages/alarm.yaml uses this
 
-# Zone names and HA device classes (motion, door, window, smoke, ...). Zones not listed still
-# appear, as "Zone NNN" motion sensors, the first time they change. entity_id only applies when
-# HA first creates the entity. Mapped by a walk test on 2026-12-02 (zone 12 found later that day).
+# Every zone the panel has in use appears automatically, named from the panel's zone text, with a
+# device class from its type (entry/exit -> door, interior -> motion). Entries here override the
+# name and class, and set the entity ID (only when HA first creates the entity).
 zones:
   9:
     name: Front door

@@ -1,1 +1,1 @@
-"""Texecom Premier Elite (Simple Protocol, COM port in Crestron mode) to MQTT for Home Assistant."""
+"""Texecom Premier Elite (Connect protocol, COM port "No Module Fitted") to MQTT for Home Assistant."""

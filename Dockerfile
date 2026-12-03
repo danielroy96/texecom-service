@@ -1,4 +1,4 @@
-# Texecom Simple Protocol -> MQTT (docs/alarm-bridge.md). Built on the lab VM by Komodo (run_build).
+# Texecom Connect protocol -> MQTT (docs/alarm-bridge.md). Built on the lab VM by Komodo (run_build).
 FROM python:3.15.2-alpine3.24
 RUN adduser -D -H app
 WORKDIR /app
