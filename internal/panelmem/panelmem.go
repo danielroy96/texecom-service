@@ -33,12 +33,13 @@ type Source interface{ Link() *link.Link }
 
 type Timing struct {
 	Heartbeat    time.Duration // Wintex sends one every 10 s
+	LoginRetry   time.Duration // the wait before asking again when a login gets no reply
 	Hold         time.Duration // keep the login this long after the last use
 	LoginBackoff time.Duration // after a refused login: wrong passwords can lock UDL out
 }
 
 func DefaultTiming() Timing {
-	return Timing{Heartbeat: 8 * time.Second, Hold: 5 * time.Minute, LoginBackoff: 10 * time.Minute}
+	return Timing{Heartbeat: 8 * time.Second, Hold: 5 * time.Minute, LoginBackoff: 10 * time.Minute, LoginRetry: 3 * time.Second}
 }
 
 type Memory struct {
@@ -92,6 +93,16 @@ func (m *Memory) login(ctx context.Context, l *link.Link) error {
 	}
 	m.session = nil
 	challenge, err := l.UDL(ctx, link.Normal, []byte{udl.Login}, 0)
+	if errors.Is(err, link.ErrTimeout) {
+		// Seen twice (2026-12-03 and -04): the first login after the service (re)connects gets no
+		// reply, and one a little later works. Try once more before giving up.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(m.timing.LoginRetry):
+		}
+		challenge, err = l.UDL(ctx, link.Normal, []byte{udl.Login}, 0)
+	}
 	if errors.Is(err, link.ErrTimeout) {
 		// Seen 2026-12-03: just after the engineer menu, the panel ignores UDL until the
 		// engineer has logged off at the keypad, while Connect carries on.

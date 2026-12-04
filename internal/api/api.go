@@ -12,7 +12,8 @@
 //	PATCH /v1/config/{res}/{n}      {"values": {...}, "expect": {...}}: change verified fields
 //	GET   /v1/display               what the keypad shows: {"lines": [...], "raw", "source", "at"}
 //	GET   /v1/display/stream        server-sent "display" events, read every second while watched
-//	POST  /v1/keypad                {"key": "yes", "keypad": 1}: press a key (gateway.keypad)
+//	POST  /v1/keypad                {"key": "yes"}: press a key (gateway.keypad); Connect by default,
+//	                                or "via": "udl" (with "keypad") for Wintex's way
 //	GET   /v1/log[?log=key]         one of the panel's stored logs (schema "logs"), newest first
 //	POST  /v1/raw/read              {"region", "address", "length"}: bytes, secrets zeroed
 //
@@ -580,7 +581,8 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 	}
 	var body struct {
 		Key    string `json:"key"`
-		Keypad *int   `json:"keypad"` // which keypad the press is for; 1 (Wintex's) when left out
+		Via    string `json:"via"`    // "connect" (the default) or "udl"
+		Keypad *int   `json:"keypad"` // UDL only: which keypad the press is for; 1 (Wintex's) when left out
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
@@ -596,6 +598,12 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 	if keypad < 0 || keypad > 16 {
 		return httpError{http.StatusBadRequest, "keypad must be 0 to 16", nil}
 	}
+	if body.Via == "" {
+		body.Via = "connect"
+	}
+	if body.Via != "connect" && body.Via != "udl" {
+		return httpError{http.StatusBadRequest, "via must be connect or udl", nil}
+	}
 	// One at a time, spaced out: a stuck client can't hammer the panel.
 	s.keyMu.Lock()
 	defer s.keyMu.Unlock()
@@ -604,7 +612,12 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	err := s.mem.Key(ctx, byte(keypad), code)
+	var err error
+	if body.Via == "udl" {
+		err = s.mem.Key(ctx, byte(keypad), code)
+	} else {
+		err = s.connectKey(ctx, code)
+	}
 	s.lastKey = time.Now()
 	if err != nil {
 		return httpError{http.StatusServiceUnavailable, "couldn't press the key: " + err.Error(), nil}
@@ -614,6 +627,27 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 		s.display.Poke()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return nil
+}
+
+// connectKey presses a key with Connect's Send Key Press: the keypad whose screen Get LCD
+// Display shows.
+func (s *Server) connectKey(ctx context.Context, code byte) error {
+	lk, ok := s.panel.(display.Linker)
+	if !ok {
+		return errors.New("no panel link")
+	}
+	l := lk.Link()
+	if l == nil {
+		return display.ErrNoSession
+	}
+	acked, err := l.Acked(ctx, link.High, connect.CmdKeyPress, []byte{code})
+	if err != nil {
+		return err
+	}
+	if !acked {
+		return errors.New("the panel refused the keypress")
+	}
 	return nil
 }
 

@@ -55,17 +55,21 @@ type Panel struct {
 	Power      []byte
 	Interleave bool // push a Connect zone event before every UDL read reply, like the real panel can
 	NoLCD      bool // don't answer Connect's Get LCD Display, so the screen comes from live memory
-	Now        func() time.Time
+	// IgnoreLogins is how many UDL login challenges to leave unanswered, as the real panel did
+	// just after the service reconnected.
+	IgnoreLogins int
+	Now          func() time.Time
 
-	Received  []int // Connect commands, in order
-	UDLLogins int
-	Keys      []byte // UDL keypresses, in order
-	KeyPads   []byte // the keypad number sent with each
-	UDLWrites []Write
-	udlIn     bool
-	conn      net.Conn
-	msgSeq    byte
-	log       *slog.Logger
+	Received    []int // Connect commands, in order
+	UDLLogins   int
+	Keys        []byte // UDL keypresses, in order
+	KeyPads     []byte // the keypad number sent with each
+	ConnectKeys []byte // Connect keypresses, in order
+	UDLWrites   []Write
+	udlIn       bool
+	conn        net.Conn
+	msgSeq      byte
+	log         *slog.Logger
 }
 
 // New makes a panel with the given UDL password and the standard fixture memory.
@@ -205,6 +209,13 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		reply(flags[body[0]:min(int(body[0])+int(body[1]), len(flags))]...)
 	case connect.CmdGetSystemPower:
 		reply(p.Power...)
+	case connect.CmdKeyPress:
+		if len(body) != 1 {
+			ack(false)
+			return
+		}
+		p.ConnectKeys = append(p.ConnectKeys, body[0])
+		ack(true)
 	case connect.CmdGetLCDDisplay:
 		if p.NoLCD {
 			ack(false)
@@ -256,6 +267,10 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 	cmd, rest := body[0], body[1:]
 	switch {
 	case cmd == 'Z' && len(rest) == 0:
+		if p.IgnoreLogins > 0 {
+			p.IgnoreLogins--
+			return
+		}
 		reply('Z', 0x05, 1, 0, 7, 9, 4, 7, 1)
 	case cmd == 'Z':
 		p.udlIn = bytes.Equal(rest, p.password)

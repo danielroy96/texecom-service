@@ -522,7 +522,7 @@ func TestKeypad(t *testing.T) {
 	}
 	began := time.Now()
 	for _, k := range []string{"menu", "no", "0"} {
-		if code, body := r.call(t, "POST", "/v1/keypad", map[string]any{"key": k}, token); code != 200 {
+		if code, body := r.call(t, "POST", "/v1/keypad", map[string]any{"key": k, "via": "udl"}, token); code != 200 {
 			t.Fatalf("%s: %d %v", k, code, body)
 		}
 	}
@@ -531,10 +531,10 @@ func TestKeypad(t *testing.T) {
 	if !bytes.Equal(keys, []byte{0x0C, 0x0F, 0x0A}) {
 		t.Errorf("panel got % x", keys)
 	}
-	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no", "keypad": 3}, token); code != 200 {
+	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no", "keypad": 3, "via": "udl"}, token); code != 200 {
 		t.Errorf("keypad 3: %d", code)
 	}
-	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no", "keypad": 17}, token); code != 400 {
+	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no", "keypad": 17, "via": "udl"}, token); code != 400 {
 		t.Errorf("keypad 17: %d", code)
 	}
 	var pads []byte
@@ -544,5 +544,37 @@ func TestKeypad(t *testing.T) {
 	}
 	if took := time.Since(began); took < 2*api.KeyGap {
 		t.Errorf("three presses in %v: not spaced out", took)
+	}
+}
+
+func TestKeypadOverConnect(t *testing.T) {
+	r := start(t, false, "  keypad: true")
+	logins := r.mem.Logins()
+	for _, k := range []string{"menu", "no"} {
+		if code, body := r.call(t, "POST", "/v1/keypad", map[string]any{"key": k}, token); code != 200 {
+			t.Fatalf("%s: %d %v", k, code, body)
+		}
+	}
+	var keys []byte
+	r.panel.Lock(func(p *fakepanel.Panel) { keys = slices.Clone(p.ConnectKeys) })
+	if !bytes.Equal(keys, []byte{0x0C, 0x0F}) {
+		t.Errorf("Connect keys % x", keys)
+	}
+	if r.mem.Logins() != logins {
+		t.Error("a Connect keypress logged in over UDL")
+	}
+	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no", "via": "carrier pigeon"}, token); code != 400 {
+		t.Errorf("bad via: %d", code)
+	}
+}
+
+func TestUDLLoginRetriesOnce(t *testing.T) {
+	r := start(t, false)
+	r.panel.Lock(func(p *fakepanel.Panel) { p.IgnoreLogins = 1 })
+	if code, body := r.get(t, "/v1/config/areas"); code != 200 {
+		t.Fatalf("first read after an unanswered login: %d %v", code, body)
+	}
+	if r.mem.Logins() != 1 {
+		t.Errorf("%d logins, want 1 (after one unanswered challenge)", r.mem.Logins())
 	}
 }

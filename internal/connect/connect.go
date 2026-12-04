@@ -38,6 +38,7 @@ const (
 	CmdResetAreas             = 9
 	CmdGetSystemFlags         = 10
 	CmdGetAreaFlags           = 11
+	CmdKeyPress               = 12 // one key byte (Wintex's key codes); the panel ACKs. From shuuryou/texmond's reply table
 	CmdGetLCDDisplay          = 13
 	CmdGetLogPointer          = 15
 	CmdGetPanelIdentification = 22
