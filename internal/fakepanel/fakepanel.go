@@ -59,6 +59,7 @@ type Panel struct {
 
 	Received  []int // Connect commands, in order
 	UDLLogins int
+	Keys      []byte // UDL keypresses, in order
 	UDLWrites []Write
 	udlIn     bool
 	conn      net.Conn
@@ -267,6 +268,9 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 		reply(connect.NAK)
 	case cmd == 'P':
 		reply(udl.HeartbeatReply...)
+	case cmd == udl.Key && len(rest) == 2:
+		p.Keys = append(p.Keys, rest[1])
+		reply(connect.ACK)
 	case (cmd == 'O' || cmd == 'R') && len(rest) == 4:
 		addr, n := int(rest[0])<<16|int(rest[1])<<8|int(rest[2]), int(rest[3])
 		mem, letter := p.Mem, byte('I')

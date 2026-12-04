@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ type rig struct {
 	url   string
 }
 
-func start(t *testing.T, writes bool) *rig {
+func start(t *testing.T, writes bool, gatewayYAML ...string) *rig {
 	t.Helper()
 	p := fakepanel.New("udl123")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -48,7 +49,7 @@ areas: [{number: 1}]
 gateway:
   writes: ` + strconv.FormatBool(writes) + `
   protected: [[0x1668, 0x1680], [0x4190, 0x4226]]
-`))
+` + strings.Join(gatewayYAML, "\n") + "\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,5 +502,36 @@ func TestDisplayStreamReadsOnlyWhileWatched(t *testing.T) {
 	time.Sleep(2500 * time.Millisecond)
 	if after := r.panel.Count(connect.CmdGetLCDDisplay); after != before {
 		t.Errorf("still reading the screen with nobody watching (%d -> %d)", before, after)
+	}
+}
+
+func TestKeypadOffByDefault(t *testing.T) {
+	r := start(t, false)
+	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "yes"}, token); code != 403 {
+		t.Errorf("keypress with gateway.keypad off: %d", code)
+	}
+	if len(r.panel.Keys) != 0 {
+		t.Errorf("keys reached the panel: %v", r.panel.Keys)
+	}
+}
+
+func TestKeypad(t *testing.T) {
+	r := start(t, false, "  keypad: true")
+	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "launch"}, token); code != 400 {
+		t.Errorf("unknown key: %d", code)
+	}
+	began := time.Now()
+	for _, k := range []string{"menu", "no", "0"} {
+		if code, body := r.call(t, "POST", "/v1/keypad", map[string]any{"key": k}, token); code != 200 {
+			t.Fatalf("%s: %d %v", k, code, body)
+		}
+	}
+	var keys []byte
+	r.panel.Lock(func(p *fakepanel.Panel) { keys = slices.Clone(p.Keys) })
+	if !bytes.Equal(keys, []byte{0x0C, 0x0F, 0x0A}) {
+		t.Errorf("panel got % x", keys)
+	}
+	if took := time.Since(began); took < 2*api.KeyGap {
+		t.Errorf("three presses in %v: not spaced out", took)
 	}
 }

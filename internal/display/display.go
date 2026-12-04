@@ -149,10 +149,19 @@ type Hub struct {
 	watchers map[chan Update]struct{}
 	last     Update
 	cancel   context.CancelFunc
+	poke     chan struct{}
 }
 
 func NewHub(reader *Reader, interval time.Duration) *Hub {
-	return &Hub{reader: reader, Interval: interval, watchers: map[chan Update]struct{}{}}
+	return &Hub{reader: reader, Interval: interval, watchers: map[chan Update]struct{}{}, poke: make(chan struct{}, 1)}
+}
+
+// Poke reads the screen again now (after a keypress), rather than at the next tick.
+func (h *Hub) Poke() {
+	select {
+	case h.poke <- struct{}{}:
+	default:
+	}
 }
 
 func (h *Hub) Read(ctx context.Context) (Screen, error) { return h.reader.Read(ctx) }
@@ -220,6 +229,7 @@ func (h *Hub) poll(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-h.poke:
 		}
 	}
 }

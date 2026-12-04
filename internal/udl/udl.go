@@ -33,6 +33,7 @@ import (
 const (
 	ACK       = 0x06
 	Login     = 'Z'
+	Key       = 'K' // a keypress on Wintex's virtual keypad: K 01 <key>, answered with an ACK
 	Heartbeat = 'P'
 	Hangup    = 'H'
 

@@ -12,6 +12,7 @@
 //	PATCH /v1/config/{res}/{n}      {"values": {...}, "expect": {...}}: change verified fields
 //	GET   /v1/display               what the keypad shows: {"lines": [...], "raw", "source", "at"}
 //	GET   /v1/display/stream        server-sent "display" events, read every second while watched
+//	POST  /v1/keypad                {"key": "yes"}: press a key on the panel's virtual keypad (gateway.keypad)
 //	GET   /v1/log[?log=key]         one of the panel's stored logs (schema "logs"), newest first
 //	POST  /v1/raw/read              {"region", "address", "length"}: bytes, secrets zeroed
 //
@@ -65,6 +66,9 @@ type Server struct {
 	writes    bool
 	protected [][2]int
 	writeMu   sync.Mutex
+	keypad    bool
+	keyMu     sync.Mutex
+	lastKey   time.Time
 	display   *display.Hub // nil when the panel can't be read (tests with a stub panel)
 	log       *slog.Logger
 	// KeepAlive is the SSE comment interval.
@@ -72,7 +76,7 @@ type Server struct {
 }
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
-	s := &Server{panel: p, mem: mem, token: token, writes: gw.Writes, protected: gw.Protected,
+	s := &Server{panel: p, mem: mem, token: token, writes: gw.Writes, keypad: gw.Keypad, protected: gw.Protected,
 		log: slog.With("component", "api"), KeepAlive: 15 * time.Second}
 	if l, ok := p.(display.Linker); ok {
 		addr := func() int {
@@ -137,6 +141,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /v1/config/{res}/{n}", auth(s.patchItem))
 	mux.HandleFunc("GET /v1/display", auth(s.getDisplay))
 	mux.HandleFunc("GET /v1/display/stream", auth(s.displayStream))
+	mux.HandleFunc("POST /v1/keypad", auth(s.pressKey))
 	mux.HandleFunc("GET /v1/log", auth(s.getLog))
 	mux.HandleFunc("POST /v1/raw/read", auth(s.rawRead))
 	mux.HandleFunc("/", auth(func(w http.ResponseWriter, r *http.Request) error {
@@ -555,6 +560,53 @@ func (s *Server) displayStream(w http.ResponseWriter, r *http.Request) error {
 		}
 		flusher.Flush()
 	}
+}
+
+// -------------------------------------------------------------------------------- keypad
+
+// Keys are the virtual keypad's key codes (Wintex's on-line keypad, from pialarm's captures).
+var Keys = map[string]byte{
+	"1": 0x01, "2": 0x02, "3": 0x03, "4": 0x04, "5": 0x05, "6": 0x06, "7": 0x07, "8": 0x08, "9": 0x09,
+	"0": 0x0A, "omit": 0x0B, "menu": 0x0C, "yes": 0x0D, "part": 0x0E, "no": 0x0F, "area": 0x10,
+	"chime": 0x14, "reset": 0x15, "up": 0x16, "down": 0x17,
+}
+
+// KeyGap is the least time between keypresses.
+const KeyGap = 150 * time.Millisecond
+
+func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
+	if !s.keypad {
+		return httpError{http.StatusForbidden, "keypresses are turned off (gateway.keypad)", nil}
+	}
+	var body struct {
+		Key string `json:"key"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	code, ok := Keys[body.Key]
+	if !ok {
+		return httpError{http.StatusBadRequest, "no such key", nil}
+	}
+	// One at a time, spaced out: a stuck client can't hammer the panel.
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	if wait := KeyGap - time.Since(s.lastKey); wait > 0 {
+		time.Sleep(wait)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	err := s.mem.Key(ctx, code)
+	s.lastKey = time.Now()
+	if err != nil {
+		return httpError{http.StatusServiceUnavailable, "couldn't press the key: " + err.Error(), nil}
+	}
+	s.log.Info("keypad press") // never which key: digits are codes
+	if s.display != nil {
+		s.display.Poke()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return nil
 }
 
 // ----------------------------------------------------------------------------------- log

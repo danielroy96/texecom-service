@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
@@ -164,6 +165,24 @@ func (m *Memory) Heartbeat(ctx context.Context) {
 }
 
 // ReadRaw reads [addr, addr+length) of a region straight from the panel.
+// Key presses a key on the panel's virtual keypad (UDL K, as Wintex's on-line keypad does). The
+// panel answers with an ACK. Which key it was is never logged: a run of digits is a user code.
+func (m *Memory) Key(ctx context.Context, code byte) error {
+	l, err := m.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	reply, err := l.UDL(ctx, link.High, []byte{udl.Key, 0x01, code}, 0)
+	if err != nil {
+		m.forget(l)
+		return err
+	}
+	if len(reply) != 1 || reply[0] != connect.ACK {
+		return fmt.Errorf("the panel didn't accept the keypress (reply %d bytes)", len(reply))
+	}
+	return nil
+}
+
 func (m *Memory) ReadRaw(ctx context.Context, p link.Priority, r udl.Region, addr, length int) ([]byte, error) {
 	out := make([]byte, 0, length)
 	for _, c := range udl.Chunks(addr, length, udl.MaxChunk) {
