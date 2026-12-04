@@ -148,28 +148,43 @@ type Update struct {
 }
 
 // Hub reads the screen every Interval, but only while someone is watching, and passes on
-// changes.
+// changes. For FastFor after a keypress it reads back to back instead (each read takes about
+// 0.3 s on the lab's panel), so the screen follows the keys.
 type Hub struct {
 	reader   *Reader
 	Interval time.Duration
+	FastFor  time.Duration
+	FastGap  time.Duration // the pause between reads while fast
 
-	mu       sync.Mutex
-	watchers map[chan Update]struct{}
-	last     Update
-	cancel   context.CancelFunc
-	poke     chan struct{}
+	mu        sync.Mutex
+	watchers  map[chan Update]struct{}
+	last      Update
+	cancel    context.CancelFunc
+	poke      chan struct{}
+	fastUntil time.Time
 }
 
 func NewHub(reader *Reader, interval time.Duration) *Hub {
-	return &Hub{reader: reader, Interval: interval, watchers: map[chan Update]struct{}{}, poke: make(chan struct{}, 1)}
+	return &Hub{reader: reader, Interval: interval, FastFor: 3 * time.Second, FastGap: 50 * time.Millisecond,
+		watchers: map[chan Update]struct{}{}, poke: make(chan struct{}, 1)}
 }
 
-// Poke reads the screen again now (after a keypress), rather than at the next tick.
+// Poke reads the screen again now (after a keypress) and keeps reading quickly for a while: the
+// panel acknowledges a key before it redraws the screen, so the first read can be too early.
 func (h *Hub) Poke() {
+	h.mu.Lock()
+	h.fastUntil = time.Now().Add(h.FastFor)
+	h.mu.Unlock()
 	select {
 	case h.poke <- struct{}{}:
 	default:
 	}
+}
+
+func (h *Hub) fast() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return time.Now().Before(h.fastUntil)
 }
 
 func (h *Hub) Read(ctx context.Context) (Screen, error) { return h.reader.Read(ctx) }
@@ -233,10 +248,14 @@ func (h *Hub) poll(ctx context.Context) {
 		if u.Screen != nil || u.Error != "" {
 			h.publish(u)
 		}
+		var next <-chan time.Time = t.C
+		if h.fast() {
+			next = time.After(h.FastGap)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-next:
 		case <-h.poke:
 		}
 	}

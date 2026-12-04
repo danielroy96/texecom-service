@@ -505,6 +505,36 @@ func TestDisplayStreamReadsOnlyWhileWatched(t *testing.T) {
 	}
 }
 
+// After a keypress the screen is read back to back for a while, not once a second, so it
+// follows the keys.
+func TestDisplayFollowsKeypresses(t *testing.T) {
+	r := start(t, false, "  keypad: true")
+	req, _ := http.NewRequest("GET", r.url+"/v1/display/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	time.Sleep(200 * time.Millisecond)
+	if code, body := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no"}, token); code != 200 {
+		t.Fatalf("press: %d %v", code, body)
+	}
+	before := r.panel.Count(connect.CmdGetLCDDisplay)
+	time.Sleep(time.Second)
+	if n := r.panel.Count(connect.CmdGetLCDDisplay) - before; n < 4 {
+		t.Errorf("%d screen reads in the second after a keypress, want several", n)
+	}
+	time.Sleep(3 * time.Second) // back to once a second
+	before = r.panel.Count(connect.CmdGetLCDDisplay)
+	time.Sleep(2 * time.Second)
+	if n := r.panel.Count(connect.CmdGetLCDDisplay) - before; n > 3 {
+		t.Errorf("%d screen reads in 2 s long after a keypress, want about 2", n)
+	}
+}
+
 func TestKeypadOffByDefault(t *testing.T) {
 	r := start(t, false)
 	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "yes"}, token); code != 403 {
