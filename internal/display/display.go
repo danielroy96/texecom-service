@@ -114,6 +114,14 @@ func plausible(b []byte) bool {
 	return n >= Size/2
 }
 
+// Decode turns up to 32 bytes into a screen (short replies are padded with spaces).
+func Decode(b []byte, source string) Screen {
+	if len(b) < Size {
+		b = append(append([]byte{}, b...), make([]byte, Size-len(b))...)
+	}
+	return decode(b, source)
+}
+
 func decode(b []byte, source string) Screen {
 	text := func(line []byte) string {
 		var sb strings.Builder

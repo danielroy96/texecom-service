@@ -210,11 +210,11 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 	case connect.CmdGetSystemPower:
 		reply(p.Power...)
 	case connect.CmdKeyPress:
-		if len(body) != 1 {
+		if len(body) < 1 || len(body) > 2 {
 			ack(false)
 			return
 		}
-		p.ConnectKeys = append(p.ConnectKeys, body[0])
+		p.ConnectKeys = append(p.ConnectKeys, body[len(body)-1]) // the key last, after any area
 		ack(true)
 	case connect.CmdGetLCDDisplay:
 		if p.NoLCD {
