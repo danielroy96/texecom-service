@@ -12,7 +12,7 @@
 //	PATCH /v1/config/{res}/{n}      {"values": {...}, "expect": {...}}: change verified fields
 //	GET   /v1/display               what the keypad shows: {"lines": [...], "raw", "source", "at"}
 //	GET   /v1/display/stream        server-sent "display" events, read every second while watched
-//	POST  /v1/keypad                {"key": "yes"}: press a key on the panel's virtual keypad (gateway.keypad)
+//	POST  /v1/keypad                {"key": "yes", "keypad": 1}: press a key (gateway.keypad)
 //	GET   /v1/log[?log=key]         one of the panel's stored logs (schema "logs"), newest first
 //	POST  /v1/raw/read              {"region", "address", "length"}: bytes, secrets zeroed
 //
@@ -579,7 +579,8 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusForbidden, "keypresses are turned off (gateway.keypad)", nil}
 	}
 	var body struct {
-		Key string `json:"key"`
+		Key    string `json:"key"`
+		Keypad *int   `json:"keypad"` // which keypad the press is for; 1 (Wintex's) when left out
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
@@ -587,6 +588,13 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 	code, ok := Keys[body.Key]
 	if !ok {
 		return httpError{http.StatusBadRequest, "no such key", nil}
+	}
+	keypad := 1
+	if body.Keypad != nil {
+		keypad = *body.Keypad
+	}
+	if keypad < 0 || keypad > 16 {
+		return httpError{http.StatusBadRequest, "keypad must be 0 to 16", nil}
 	}
 	// One at a time, spaced out: a stuck client can't hammer the panel.
 	s.keyMu.Lock()
@@ -596,7 +604,7 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	err := s.mem.Key(ctx, code)
+	err := s.mem.Key(ctx, byte(keypad), code)
 	s.lastKey = time.Now()
 	if err != nil {
 		return httpError{http.StatusServiceUnavailable, "couldn't press the key: " + err.Error(), nil}

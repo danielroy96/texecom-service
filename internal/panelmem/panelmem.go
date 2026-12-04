@@ -165,14 +165,15 @@ func (m *Memory) Heartbeat(ctx context.Context) {
 }
 
 // ReadRaw reads [addr, addr+length) of a region straight from the panel.
-// Key presses a key on the panel's virtual keypad (UDL K, as Wintex's on-line keypad does). The
-// panel answers with an ACK. Which key it was is never logged: a run of digits is a user code.
-func (m *Memory) Key(ctx context.Context, code byte) error {
+// Key presses a key (UDL K <keypad> <key>, as Wintex's on-line keypad does, always with keypad
+// 1 on the Elite 24). The panel answers with an ACK. Which key it was is never logged: a run of
+// digits is a user code.
+func (m *Memory) Key(ctx context.Context, keypad, code byte) error {
 	l, err := m.acquire(ctx)
 	if err != nil {
 		return err
 	}
-	reply, err := l.UDL(ctx, link.High, []byte{udl.Key, 0x01, code}, 0)
+	reply, err := l.UDL(ctx, link.High, []byte{udl.Key, keypad, code}, 0)
 	if err != nil {
 		m.forget(l)
 		return err

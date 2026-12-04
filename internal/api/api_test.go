@@ -531,6 +531,17 @@ func TestKeypad(t *testing.T) {
 	if !bytes.Equal(keys, []byte{0x0C, 0x0F, 0x0A}) {
 		t.Errorf("panel got % x", keys)
 	}
+	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no", "keypad": 3}, token); code != 200 {
+		t.Errorf("keypad 3: %d", code)
+	}
+	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no", "keypad": 17}, token); code != 400 {
+		t.Errorf("keypad 17: %d", code)
+	}
+	var pads []byte
+	r.panel.Lock(func(p *fakepanel.Panel) { pads = slices.Clone(p.KeyPads) })
+	if !bytes.Equal(pads, []byte{1, 1, 1, 3}) {
+		t.Errorf("keypad numbers % x", pads)
+	}
 	if took := time.Since(began); took < 2*api.KeyGap {
 		t.Errorf("three presses in %v: not spaced out", took)
 	}
