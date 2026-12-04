@@ -1,6 +1,6 @@
 # texecom-service
 
-Talks to a Texecom Premier Elite alarm panel through a serial-to-TCP bridge on one of its COM ports, and:
+Talks to a Texecom Premier Elite alarm panel through an ESP32 serial bridge on one of its COM ports, and:
 
 - **Home Assistant over MQTT:** an alarm panel per area, a sensor per zone (with tamper and fault), panel power and conditions, and the panel's event log. Discovery is automatic.
 - **The panel gateway:** an HTTP API for [texecom-dashboard](https://github.com/danielroy96/texecom-dashboard). It serves live state and events, the panel's stored event log, and its settings as typed, documented fields that can be read and (when turned on) changed safely.
@@ -17,7 +17,18 @@ The COM port is set to **No Module Fitted**, at 19200 baud, **8N2**. With one st
 | Framing | `t`, type, length, sequence, payload, CRC-8 | length, body, checksum (bytes sum to `0xFF`) |
 | Session | Logged in all the time; the panel hangs up after 60 s idle | Logged in on first use; heartbeats keep it for 5 min after the last request |
 
-The ESP32 bridge copies the panel's output to every TCP client, so this service must be the only client.
+### The bridge transport (`bridge.transport`)
+
+| | `esphome_api` | `tcp` (default) |
+|---|---|---|
+| Bridge firmware | ESPHome `serial_proxy` | ESPHome `stream_server`, or any raw TCP ↔ serial bridge |
+| Port | 6053 (ESPHome's native API) | 10001 |
+| Encrypted | Yes: Noise, with the bridge's `api.encryption.key` (`ESPHOME_API_KEY`) | No: the UDL password crosses the network in clear |
+| Other clients | Need the key, and can't take the port while the service holds it | Any LAN device can connect, sees the traffic, and breaks the session |
+
+`internal/esphomeapi` implements just enough of ESPHome's native API: the Noise handshake, hello, device info, the serial proxy messages, ping and disconnect. It hands the service a `net.Conn`, so nothing above it changes. `serial_proxy` is experimental in ESPHome. Before flashing the bridge with a newer ESPHome, check its `api.proto` for changes to those messages. Tested against ESPHome 2026.11.2's own API code, built for the `host` platform, with a pty for the UART.
+
+If another API client holds the serial proxy, the service logs an error and keeps retrying. Home Assistant only takes one if an integration asks it to.
 
 **One goroutine owns the link** (`internal/link`). Every Connect command and UDL request goes through it, one at a time, by priority:
 
@@ -98,7 +109,7 @@ curl -H 'Authorization: Bearer dev' localhost:8710/v1/config/zones/9
 
 `-activity` toggles a motion sensor so the event stream has something to show. `-mem file.bin` loads a 32 KB memory image instead of the fixture.
 
-To run against the real panel, stop the lab's `texecom` container first: the bridge only has room for one client.
+To run against the real panel, stop the lab's `texecom` container first: the bridge only has room for one client. Over `esphome_api` that needs the bridge's API key.
 
 **Never commit panel dumps.** Config memory holds the user codes and the UDL password in plain text.
 
@@ -106,7 +117,7 @@ To run against the real panel, stop the lab's `texecom` container first: the bri
 
 A push to `main` builds `ghcr.io/danielroy96/texecom-service:main` (and `:sha-<commit>`) on GitHub's runners. Komodo on the lab notices the new digest and redeploys the `texecom` stack within about 11 minutes. To pin a version, set the stack's image to a `:sha-` tag in the lab repo.
 
-Environment: `CONFIG` (default `/config/config.yml`), `LOG_LEVEL=DEBUG`. Secrets (from the lab's SOPS file, via Ansible): `UDL_PASSWORD`, `MQTT_PASSWORD`, `ALARM_CODE` (disarming from HA; unset, it's refused), `GATEWAY_TOKEN` (unset, there's no gateway).
+Environment: `CONFIG` (default `/config/config.yml`), `LOG_LEVEL=DEBUG`. Secrets (from the lab's SOPS file, via Ansible): `UDL_PASSWORD`, `MQTT_PASSWORD`, `ALARM_CODE` (disarming from HA; unset, it's refused), `GATEWAY_TOKEN` (unset, there's no gateway), `ESPHOME_API_KEY` (the bridge's API key, base64; needed for the `esphome_api` transport).
 
 ## Layout
 
@@ -116,6 +127,7 @@ cmd/fake-panel        the simulator, standalone
 internal/connect      Connect protocol: frames, messages, replies, tables
 internal/udl          UDL protocol: frames, reads, writes
 internal/link         the bridge connection: shared-line parser, prioritised sender
+internal/esphomeapi   the encrypted transport: ESPHome serial_proxy over the native API
 internal/panel        the Connect session, state, Home Assistant entities
 internal/mqttclient   MQTT (Eclipse Paho)
 internal/panelmem     UDL login, heartbeats, cached reads, writes

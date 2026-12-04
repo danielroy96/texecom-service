@@ -10,8 +10,15 @@ import (
 
 type Config struct {
 	Bridge struct {
-		Host string `yaml:"host"`
-		Port int    `yaml:"port"`
+		// Transport is how the serial line reaches us: "tcp" (default), a raw TCP <-> serial
+		// bridge such as ESPHome's stream_server, or "esphome_api", ESPHome's serial_proxy over
+		// its encrypted native API (key in ESPHOME_API_KEY).
+		Transport string `yaml:"transport"`
+		Host      string `yaml:"host"`
+		Port      int    `yaml:"port"` // default 10001 for tcp, 6053 for esphome_api
+		// SerialProxy is the serial_proxy's name on the device (esphome_api only); empty takes
+		// the first.
+		SerialProxy string `yaml:"serial_proxy"`
 	} `yaml:"bridge"`
 	MQTT struct {
 		Host            string `yaml:"host"`
@@ -26,6 +33,12 @@ type Config struct {
 	Zones     map[int]ZoneConfig `yaml:"zones"`
 	Gateway   Gateway            `yaml:"gateway"`
 }
+
+// Bridge transports.
+const (
+	TransportTCP        = "tcp"
+	TransportESPHomeAPI = "esphome_api"
+)
 
 type Area struct {
 	Number   int    `yaml:"number"`
@@ -50,10 +63,11 @@ type Gateway struct {
 
 // Secrets come from the environment, never from config.yml.
 type Secrets struct {
-	UDLPassword  string // UDL_PASSWORD
-	MQTTPassword string // MQTT_PASSWORD
-	AlarmCode    string // ALARM_CODE: disarming from HA needs it; unset, it's refused
-	GatewayToken string // GATEWAY_TOKEN: unset, the gateway API is off
+	UDLPassword   string // UDL_PASSWORD
+	MQTTPassword  string // MQTT_PASSWORD
+	AlarmCode     string // ALARM_CODE: disarming from HA needs it; unset, it's refused
+	GatewayToken  string // GATEWAY_TOKEN: unset, the gateway API is off
+	ESPHomeAPIKey string // ESPHOME_API_KEY: the bridge's api.encryption.key (esphome_api transport)
 }
 
 func Load(path string) (*Config, error) {
@@ -69,8 +83,23 @@ func Parse(data []byte) (*Config, error) {
 	if err := yaml.Unmarshal(data, &c); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	if c.Bridge.Host == "" || c.Bridge.Port == 0 {
-		return nil, fmt.Errorf("config: bridge.host and bridge.port are required")
+	switch c.Bridge.Transport {
+	case "":
+		c.Bridge.Transport = TransportTCP
+		fallthrough
+	case TransportTCP:
+		if c.Bridge.Port == 0 {
+			return nil, fmt.Errorf("config: bridge.port is required")
+		}
+	case TransportESPHomeAPI:
+		if c.Bridge.Port == 0 {
+			c.Bridge.Port = 6053
+		}
+	default:
+		return nil, fmt.Errorf("config: bridge.transport %q: want %s or %s", c.Bridge.Transport, TransportTCP, TransportESPHomeAPI)
+	}
+	if c.Bridge.Host == "" {
+		return nil, fmt.Errorf("config: bridge.host is required")
 	}
 	if c.MQTT.Port == 0 {
 		c.MQTT.Port = 1883
@@ -103,9 +132,10 @@ func Parse(data []byte) (*Config, error) {
 
 func SecretsFromEnv() Secrets {
 	return Secrets{
-		UDLPassword:  os.Getenv("UDL_PASSWORD"),
-		MQTTPassword: os.Getenv("MQTT_PASSWORD"),
-		AlarmCode:    os.Getenv("ALARM_CODE"),
-		GatewayToken: os.Getenv("GATEWAY_TOKEN"),
+		UDLPassword:   os.Getenv("UDL_PASSWORD"),
+		MQTTPassword:  os.Getenv("MQTT_PASSWORD"),
+		AlarmCode:     os.Getenv("ALARM_CODE"),
+		GatewayToken:  os.Getenv("GATEWAY_TOKEN"),
+		ESPHomeAPIKey: os.Getenv("ESPHOME_API_KEY"),
 	}
 }

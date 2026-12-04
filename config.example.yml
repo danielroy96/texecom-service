@@ -2,8 +2,12 @@
 # (stacks/texecom/config.yml). Secrets come from the environment, never from here.
 
 bridge:
+  # esphome_api: the bridge's serial_proxy over ESPHome's encrypted API (key in ESPHOME_API_KEY).
+  # tcp: a raw, unauthenticated TCP <-> serial bridge (ESPHome stream_server), on bridge.port.
+  transport: tcp
   host: 192.168.0.20 # the ESP32 serial bridge on the panel's COM port
-  port: 10001
+  port: 10001 # tcp only; esphome_api defaults to 6053
+  # serial_proxy: Texecom panel # esphome_api: the proxy's name on the bridge (default: the first)
 
 mqtt:
   host: 192.168.0.12

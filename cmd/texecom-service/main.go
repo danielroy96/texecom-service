@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"net"
@@ -41,6 +42,12 @@ func main() {
 	for name, v := range map[string]string{"UDL_PASSWORD": sec.UDLPassword, "MQTT_PASSWORD": sec.MQTTPassword} {
 		if v == "" {
 			slog.Error(name + " is not set")
+			os.Exit(1)
+		}
+	}
+	if cfg.Bridge.Transport == config.TransportESPHomeAPI {
+		if key, err := base64.StdEncoding.DecodeString(sec.ESPHomeAPIKey); err != nil || len(key) != 32 {
+			slog.Error("ESPHOME_API_KEY must be the bridge's api.encryption.key (32 bytes, base64)")
 			os.Exit(1)
 		}
 	}

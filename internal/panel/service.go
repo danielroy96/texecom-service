@@ -17,6 +17,7 @@ package panel
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/esphomeapi"
 	"github.com/danielroy96/texecom-service/internal/link"
 )
 
@@ -844,11 +846,15 @@ func (s *Service) Run(ctx context.Context) {
 	for {
 		started := time.Now()
 		dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		conn, err := (&net.Dialer{}).DialContext(dctx, "tcp", addr)
+		conn, err := s.dial(dctx, addr)
 		cancel()
 		if err == nil {
-			s.log.Info("connected to bridge", "addr", addr)
+			s.log.Info("connected to bridge", "addr", addr, "transport", s.cfg.Bridge.Transport)
 			err = s.session(ctx, conn)
+		} else if errors.Is(err, esphomeapi.ErrPortInUse) {
+			// Something else (Home Assistant, a second copy of this service) holds the panel's
+			// serial line. Keep retrying, but say plainly why the alarm is offline.
+			s.log.Error("bridge's serial proxy is held by another API client", "addr", addr)
 		}
 		s.mu.Lock()
 		if s.alive {
@@ -871,6 +877,18 @@ func (s *Service) Run(ctx context.Context) {
 		}
 		backoff = min(backoff*2, s.timing.ReconnectMax)
 	}
+}
+
+// dial opens the serial line to the panel, over raw TCP or the bridge's encrypted ESPHome API.
+func (s *Service) dial(ctx context.Context, addr string) (net.Conn, error) {
+	if s.cfg.Bridge.Transport != config.TransportESPHomeAPI {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	}
+	key, err := base64.StdEncoding.DecodeString(s.sec.ESPHomeAPIKey)
+	if err != nil {
+		return nil, fmt.Errorf("ESPHOME_API_KEY: %w", err)
+	}
+	return esphomeapi.Dial(ctx, addr, key, s.cfg.Bridge.SerialProxy)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {

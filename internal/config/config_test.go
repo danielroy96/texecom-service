@@ -14,7 +14,7 @@ func TestExampleConfigParses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Bridge.Port != 10001 || c.MQTT.Topic != "texecom" || c.Gateway.Port != 8710 || c.Gateway.Writes {
+	if c.Bridge.Transport != TransportTCP || c.Bridge.Port != 10001 || c.MQTT.Topic != "texecom" || c.Gateway.Port != 8710 || c.Gateway.Writes {
 		t.Errorf("got %+v", c)
 	}
 	if len(c.Gateway.Protected) != 2 || c.Gateway.Protected[0] != [2]int{0x1668, 0x1680} {
@@ -34,6 +34,21 @@ func TestDefaultsAndErrors(t *testing.T) {
 		t.Errorf("defaults: %+v", c)
 	}
 	for _, bad := range []string{"mqtt: {host: m}", "bridge: {host: h, port: 1}\ngateway: {protected: [[5, 5]]}", ": :"} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestBridgeTransports(t *testing.T) {
+	c, err := Parse([]byte("bridge: {transport: esphome_api, host: h, serial_proxy: Texecom panel}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Bridge.Port != 6053 || c.Bridge.SerialProxy != "Texecom panel" {
+		t.Errorf("esphome_api defaults: %+v", c.Bridge)
+	}
+	for _, bad := range []string{"bridge: {host: h}", "bridge: {transport: udp, host: h, port: 1}", "bridge: {transport: esphome_api}"} {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
