@@ -39,10 +39,15 @@ var Elite64 = &Map{
 		{Key: "mandatory", Label: "Mandatory log", Pointer: 0x1FC8, Base: 0x2FA0, Entries: 500, RecordSize: 8},
 		{Key: "alarm", Label: "Alarm log", Base: 0x3F40, Entries: 20, RecordSize: 8},
 	},
-	// The keypad screen in live memory: banner, then time and date, updating every second
-	// (checked 2026-12-04). A second copy sits at 0x0EAF; which keypad each one follows is not
-	// checked yet.
+	// The virtual keypad's screen in live memory (what Connect's Get LCD Display returns, and what
+	// UDL K and Connect keypresses drive): banner, then time and date, updating every second. A
+	// second copy sits at 0x0CA7, after the code-entry slots (0x0C9F-0x0CA6). Checked 2026-12-04
+	// by driving the engineer menu from the virtual keypad.
 	Display: 0x0C0A,
+	// The wired keypad's screen: it showed "Alarm Engineer / Working On Site." while the virtual
+	// keypad was in the engineer menu (2026-12-04, the lab's one wired keypad). Where a second
+	// wired keypad's screen goes isn't known.
+	WiredKeypads: []int{0x0EAF},
 	Protected: [][2]int{
 		{0x1668, 0x1680}, // the UDL password and UDL options
 		{0x5CF4, 0x5D14}, // the Unique ID (Texecom Connect pairing) and radio keys

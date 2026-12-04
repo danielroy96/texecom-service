@@ -61,24 +61,28 @@ type Panel interface {
 }
 
 type Server struct {
-	panel      Panel
-	mem        *panelmem.Memory
-	token      string
-	writes     bool
-	protected  [][2]int
-	writeMu    sync.Mutex
-	keypad     bool
-	keyMu      sync.Mutex
-	lastKey    time.Time
-	udlRetryAt time.Time    // keypresses: no UDL login attempt before then (guarded by keyMu)
-	display    *display.Hub // nil when the panel can't be read (tests with a stub panel)
-	log        *slog.Logger
+	panel       Panel
+	mem         *panelmem.Memory
+	token       string
+	writes      bool
+	protected   [][2]int
+	writeMu     sync.Mutex
+	keypad      bool
+	keyMu       sync.Mutex
+	lastKey     time.Time
+	udlRetryAt  time.Time    // keypresses: no UDL login attempt before then (guarded by keyMu)
+	display     *display.Hub // the virtual keypad; nil when the panel can't be read (tests with a stub panel)
+	keypadNames []string
+	wiredMu     sync.Mutex
+	wired       map[int]*display.Hub // the wired keypads' screens, by live memory address
+	log         *slog.Logger
 	// KeepAlive is the SSE comment interval.
 	KeepAlive time.Duration
 }
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
 	s := &Server{panel: p, mem: mem, token: token, writes: gw.Writes, keypad: gw.Keypad, protected: gw.Protected,
+		keypadNames: gw.KeypadNames, wired: map[int]*display.Hub{},
 		log: slog.With("component", "api"), KeepAlive: 15 * time.Second}
 	if l, ok := p.(display.Linker); ok {
 		addr := func() int {
@@ -143,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /v1/config/{res}/{n}", auth(s.patchItem))
 	mux.HandleFunc("GET /v1/display", auth(s.getDisplay))
 	mux.HandleFunc("GET /v1/display/stream", auth(s.displayStream))
+	mux.HandleFunc("GET /v1/display/screens", auth(s.listScreens))
 	mux.HandleFunc("POST /v1/keypad", auth(s.pressKey))
 	mux.HandleFunc("GET /v1/log", auth(s.getLog))
 	mux.HandleFunc("POST /v1/raw/read", auth(s.rawRead))
@@ -518,13 +523,86 @@ func sortedKeys(m map[string]any) []string {
 
 // ------------------------------------------------------------------------------- display
 
-func (s *Server) getDisplay(w http.ResponseWriter, r *http.Request) error {
+// screenInfo is one keypad whose screen the app can show.
+type screenInfo struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Keys  bool   `json:"keys"` // whether POST /v1/keypad presses its keys
+	// Wired keypads are read over UDL, which the panel refuses while an area is set.
+	NeedsUnset bool `json:"needs_unset"`
+	addr       int
+}
+
+// screens lists the virtual keypad, then the wired keypads the memory map knows.
+func (s *Server) screens() []screenInfo {
 	if s.display == nil {
-		return httpError{http.StatusNotImplemented, "the keypad screen can't be read", nil}
+		return nil
+	}
+	out := []screenInfo{{ID: "app", Label: "This app", Keys: s.keypad}}
+	m, err := s.memmap()
+	if err != nil {
+		return out
+	}
+	for i, addr := range m.WiredKeypads {
+		label := fmt.Sprintf("Keypad %d", i+1)
+		if i < len(s.keypadNames) && s.keypadNames[i] != "" {
+			label = s.keypadNames[i]
+		}
+		out = append(out, screenInfo{ID: fmt.Sprintf("keypad%d", i+1), Label: label, NeedsUnset: true, addr: addr})
+	}
+	return out
+}
+
+func (s *Server) listScreens(w http.ResponseWriter, r *http.Request) error {
+	writeJSON(w, http.StatusOK, map[string]any{"screens": s.screens()})
+	return nil
+}
+
+// screenHub finds the hub for ?screen= (the virtual keypad when left out).
+func (s *Server) screenHub(r *http.Request) (*display.Hub, error) {
+	if s.display == nil {
+		return nil, httpError{http.StatusNotImplemented, "the keypad screen can't be read", nil}
+	}
+	id := r.URL.Query().Get("screen")
+	if id == "" || id == "app" {
+		return s.display, nil
+	}
+	for _, sc := range s.screens() {
+		if sc.ID == id && sc.addr != 0 {
+			s.wiredMu.Lock()
+			defer s.wiredMu.Unlock()
+			h := s.wired[sc.addr]
+			if h == nil {
+				h = display.NewHub(display.MemoryReader{Mem: s.mem, Addr: sc.addr, Blocked: s.areaSet}, time.Second)
+				s.wired[sc.addr] = h
+			}
+			return h, nil
+		}
+	}
+	return nil, httpError{http.StatusNotFound, "no such keypad", nil}
+}
+
+// areaSet is display.ErrAreaSet while any area isn't disarmed (as last reported over Connect).
+func (s *Server) areaSet() error {
+	areas, _ := s.panel.Snapshot()["areas"].(map[int]any)
+	for _, a := range areas {
+		if m, ok := a.(map[string]any); ok {
+			if st, _ := m["state"].(string); st != "" && st != "disarmed" {
+				return display.ErrAreaSet
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) getDisplay(w http.ResponseWriter, r *http.Request) error {
+	hub, err := s.screenHub(r)
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	screen, err := s.display.Read(ctx)
+	screen, err := hub.Read(ctx)
 	if err != nil {
 		return httpError{http.StatusServiceUnavailable, "couldn't read the keypad screen: " + err.Error(), nil}
 	}
@@ -535,14 +613,15 @@ func (s *Server) getDisplay(w http.ResponseWriter, r *http.Request) error {
 // displayStream sends the keypad screen as it changes. The panel is only read while at least one
 // of these is open.
 func (s *Server) displayStream(w http.ResponseWriter, r *http.Request) error {
-	if s.display == nil {
-		return httpError{http.StatusNotImplemented, "the keypad screen can't be read", nil}
+	hub, err := s.screenHub(r)
+	if err != nil {
+		return err
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		return httpError{http.StatusInternalServerError, "streaming not supported", nil}
 	}
-	updates, stop := s.display.Watch()
+	updates, stop := hub.Watch()
 	defer stop()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)

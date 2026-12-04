@@ -36,6 +36,12 @@ gateway:
   port: 8710
   # UDL writes to the panel's config memory. Leave off until the app's memory map is checked.
   writes: false
+  # Lets texecom-dashboard press keys on the panel's virtual keypad. Off by default: anything
+  # that can press keys can arm, disarm and open the engineer menu with the right code.
+  keypad: false
+  # Names for the wired keypads, in keypad order, for the app's keypad picker (the panel doesn't
+  # store any). Unnamed ones show as "Keypad 1" and so on.
+  keypad_names: [Hall]
   # [start, end) config addresses never read out or written. These are for a Premier Elite 64,
   # V6.06.02; other panels differ.
   protected:

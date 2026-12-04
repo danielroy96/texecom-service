@@ -155,6 +155,9 @@ type Map struct {
 	// Display is where live memory (UDL R) holds the keypad screen: 32 characters, two lines.
 	// 0 when not known.
 	Display int
+	// WiredKeypads are the wired keypads' own screens in live memory (UDL R), 32 bytes each, in
+	// keypad order. Only ones checked on a panel are listed.
+	WiredKeypads []int
 	// Protected are secrets outside any resource (the UDL password, the Unique ID): never read
 	// out or written, like secret fields.
 	Protected [][2]int

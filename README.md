@@ -78,8 +78,9 @@ It starts only when `GATEWAY_TOKEN` is set. Every request except `/healthz` need
 | `GET /v1/config/{resource}/{n}` | One item. Add `?fresh=1` to skip the 1-minute cache |
 | `PATCH /v1/config/{resource}/{n}` | `{"values": {"name": "Hall door"}, "expect": {"name": "Front Door"}}` → the item as it now reads, with `"changed"` |
 | `GET /v1/log?log=system` | One of the panel's stored logs (`system`, `mandatory`, `alarm`: the schema lists them), newest first. The alarm log has no pointer, so `"ordered": false` |
-| `GET /v1/display` | What the keypad shows: `{"lines": [two 16-character lines], "raw": "<32 bytes hex>", "source": "connect"}` (Connect's Get LCD Display) |
-| `GET /v1/display/stream` | Server-sent `display` events as the screen changes. The panel is only read, once a second, while someone's watching |
+| `GET /v1/display/screens` | The keypads whose screens can be shown: the virtual keypad (`app`, whose keys `POST /v1/keypad` presses), then the wired keypads the memory map knows (`keypad1`…, read-only), named by `gateway.keypad_names` |
+| `GET /v1/display?screen=app` | What that keypad shows: `{"lines": [two 16-character lines], "raw": "<32 bytes hex>", "source": "connect"}`. The virtual keypad comes over Connect (Get LCD Display); a wired keypad from live memory over UDL, so not while an area is set (`503`, "an area is set") |
+| `GET /v1/display/stream?screen=app` | Server-sent `display` events as that screen changes. The panel is only read, once a second, while someone's watching; for 3 s after a keypress, back to back |
 | `POST /v1/keypad` | `{"key": "1"}` presses a key (`0`–`9`, `yes`, `no`, `menu`, `part`, `omit`, `area`, `chime`, `reset`, `up`, `down`) with Connect's Send Key Press. `"via": "udl"` uses UDL `K` instead (Wintex's way). Off unless `gateway.keypad: true` |
 | `POST /v1/raw/read` | `{"region": "config" \| "live", "address": 0, "length": 32768}` → hex, secrets zeroed. For mapping new fields |
 

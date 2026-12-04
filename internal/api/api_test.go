@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -532,6 +533,53 @@ func TestDisplayFollowsKeypresses(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	if n := r.panel.Count(connect.CmdGetLCDDisplay) - before; n > 3 {
 		t.Errorf("%d screen reads in 2 s long after a keypress, want about 2", n)
+	}
+}
+
+// The wired keypad's screen comes from live memory, read-only, and isn't tried while an area is
+// set (the panel takes no UDL logins then).
+func TestWiredKeypadScreen(t *testing.T) {
+	r := start(t, false, "  keypad: true", "  keypad_names: [Hall]")
+	r.panel.Lock(func(p *fakepanel.Panel) { p.WiredScreen = []byte(" Alarm Engineer Working On Site.") })
+	code, body := r.get(t, "/v1/display/screens")
+	if code != 200 {
+		t.Fatalf("screens: %d %v", code, body)
+	}
+	screens, _ := json.Marshal(body["screens"])
+	want := `[{"id":"app","keys":true,"label":"This app","needs_unset":false},{"id":"keypad1","keys":false,"label":"Hall","needs_unset":true}]`
+	if string(screens) != want {
+		t.Errorf("screens %s", screens)
+	}
+	code, body = r.get(t, "/v1/display?screen=keypad1")
+	if code != 200 {
+		t.Fatalf("hall screen: %d %v", code, body)
+	}
+	if l := body["lines"].([]any); l[0] != " Alarm Engineer " || l[1] != "Working On Site." || body["source"] != "udl" {
+		t.Errorf("hall screen %v", body)
+	}
+	if code, body = r.get(t, "/v1/display"); code != 200 || body["lines"].([]any)[0] != "Fake Panel      " {
+		t.Errorf("the app's screen: %d %v", code, body)
+	}
+	if code, _ = r.get(t, "/v1/display?screen=keypad9"); code != 404 {
+		t.Errorf("no such keypad: %d", code)
+	}
+
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = true })
+	testutil.Eventually(t, 5*time.Second, "area set", func() bool {
+		st := r.svc.Snapshot()["areas"].(map[int]any)[1].(map[string]any)
+		return st["state"] != "disarmed"
+	})
+	r.mem.Invalidate()
+	logins := r.mem.Logins()
+	code, body = r.get(t, "/v1/display?screen=keypad1")
+	if code != 503 || !strings.Contains(fmt.Sprint(body), "area is set") {
+		t.Errorf("hall screen while set: %d %v", code, body)
+	}
+	if r.mem.Logins() != logins {
+		t.Error("tried a UDL login while an area was set")
+	}
+	if code, _ = r.get(t, "/v1/display"); code != 200 {
+		t.Errorf("the app's screen while set (over Connect): %d", code)
 	}
 }
 

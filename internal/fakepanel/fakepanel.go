@@ -55,6 +55,9 @@ type Panel struct {
 	Power      []byte
 	Interleave bool // push a Connect zone event before every UDL read reply, like the real panel can
 	NoLCD      bool // don't answer Connect's Get LCD Display, so the screen comes from live memory
+	// WiredScreen is what the wired keypad shows (at WiredScreenAddr in live memory); nil
+	// shows the same as the virtual keypad.
+	WiredScreen []byte
 	// IgnoreLogins is how many UDL login challenges to leave unanswered, as the real panel did
 	// just after the service reconnected.
 	IgnoreLogins int
@@ -253,8 +256,12 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 	}
 }
 
-// ScreenAddr is where live memory holds the keypad screen, as on the Elite 64.
-const ScreenAddr = 0x0C0A
+// ScreenAddr is where live memory holds the virtual keypad's screen, and WiredScreenAddr the
+// wired keypad's, as on the Elite 64.
+const (
+	ScreenAddr      = 0x0C0A
+	WiredScreenAddr = 0x0EAF
+)
 
 // Screen is what the keypad shows when idle: the banner, then the time and date as the real
 // panel writes them ("19:58.06 Thu 03 ").
@@ -276,7 +283,7 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 			p.IgnoreLogins--
 			return
 		}
-		if time.Since(p.keyAt) < p.KeyLockout {
+		if time.Since(p.keyAt) < p.KeyLockout || p.Armed { // the real panel ignores UDL while set
 			return
 		}
 		reply('Z', 0x05, 1, 0, 7, 9, 4, 7, 1)
@@ -303,6 +310,11 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 		if cmd == 'R' {
 			mem, letter = p.Live, 'W'
 			copy(p.Live[ScreenAddr:], p.Screen())
+			wired := p.WiredScreen
+			if wired == nil {
+				wired = p.Screen()
+			}
+			copy(p.Live[WiredScreenAddr:WiredScreenAddr+32], wired)
 		}
 		addr %= len(mem) // the real panel's memory repeats
 		if p.Interleave {

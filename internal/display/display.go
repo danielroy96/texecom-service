@@ -1,10 +1,12 @@
 // Package display reads what the panel's keypads show: two lines of 16 characters.
 //
-// Two ways in, tried in this order:
+// Reader reads the virtual keypad (the one keypresses drive). Two ways in, tried in this order:
 //   - Connect's Get LCD Display (command 13): no UDL login, so nothing in the panel's log, and it
 //     works while an engineer is in the programming menu.
 //   - The keypad screen buffer in live memory (UDL R), at the address the memory map gives
 //     (0x0C0A on the Elite 64). A UDL login can add a "Download Start" to the panel's log.
+//
+// MemoryReader reads a wired keypad's screen, which is only in live memory.
 //
 // The text is never logged: it can show names and alarm details.
 package display
@@ -38,6 +40,36 @@ type Screen struct {
 	Raw    string    `json:"raw"`    // the 32 bytes in hex, for characters the text can't show
 	Source string    `json:"source"` // "connect" or "udl"
 	At     time.Time `json:"at"`
+}
+
+// ErrAreaSet: a wired keypad's screen is only in live memory, and the panel takes no UDL logins
+// while an area is set.
+var ErrAreaSet = errors.New("an area is set, and the panel takes no UDL logins then: this keypad can be shown once it's unset")
+
+// ScreenReader reads one keypad's screen.
+type ScreenReader interface {
+	Read(ctx context.Context) (Screen, error)
+}
+
+// MemoryReader reads a wired keypad's screen from live memory. Blocked says when it can't be
+// read just now (an area is set), so it doesn't keep knocking on UDL.
+type MemoryReader struct {
+	Mem     *panelmem.Memory
+	Addr    int
+	Blocked func() error
+}
+
+func (r MemoryReader) Read(ctx context.Context) (Screen, error) {
+	if r.Blocked != nil {
+		if err := r.Blocked(); err != nil {
+			return Screen{}, err
+		}
+	}
+	data, err := r.Mem.ReadRaw(ctx, link.Low, udl.Live, r.Addr, Size)
+	if err != nil {
+		return Screen{}, err
+	}
+	return decode(data, "udl"), nil
 }
 
 // Linker is the panel service: the link to the panel while a session is up.
@@ -151,7 +183,7 @@ type Update struct {
 // changes. For FastFor after a keypress it reads back to back instead (each read takes about
 // 0.3 s on the lab's panel), so the screen follows the keys.
 type Hub struct {
-	reader   *Reader
+	reader   ScreenReader
 	Interval time.Duration
 	FastFor  time.Duration
 	FastGap  time.Duration // the pause between reads while fast
@@ -164,7 +196,7 @@ type Hub struct {
 	fastUntil time.Time
 }
 
-func NewHub(reader *Reader, interval time.Duration) *Hub {
+func NewHub(reader ScreenReader, interval time.Duration) *Hub {
 	return &Hub{reader: reader, Interval: interval, FastFor: 3 * time.Second, FastGap: 50 * time.Millisecond,
 		watchers: map[chan Update]struct{}{}, poke: make(chan struct{}, 1)}
 }
@@ -240,7 +272,7 @@ func (h *Hub) poll(ctx context.Context) {
 			u.Screen = &s
 		default:
 			failures++
-			if failures < 3 { // a blip: keep showing the last screen
+			if failures < 3 && !errors.Is(err, ErrAreaSet) { // a blip: keep showing the last screen
 				break
 			}
 			u.Error = err.Error()

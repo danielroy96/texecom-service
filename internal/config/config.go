@@ -60,6 +60,9 @@ type Gateway struct {
 	// Off by default: anything that can press keys can arm, disarm and open the engineer menu
 	// with the right code.
 	Keypad bool `yaml:"keypad"`
+	// KeypadNames names the wired keypads, in keypad order, for the app's keypad picker
+	// ("Hall"). The panel doesn't store names; unnamed ones are "Keypad 1" and so on.
+	KeypadNames []string `yaml:"keypad_names"`
 	// Config addresses never read out or written, as [start, end) pairs: the UDL password and
 	// user codes. The memory map's secret fields are protected as well.
 	Protected [][2]int `yaml:"protected"`
