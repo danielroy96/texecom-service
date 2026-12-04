@@ -39,6 +39,10 @@ var Elite64 = &Map{
 		{Key: "mandatory", Label: "Mandatory log", Pointer: 0x1FC8, Base: 0x2FA0, Entries: 500, RecordSize: 8},
 		{Key: "alarm", Label: "Alarm log", Base: 0x3F40, Entries: 20, RecordSize: 8},
 	},
+	// The keypad screen in live memory: banner, then time and date, updating every second
+	// (checked 2026-12-04). A second copy sits at 0x0EAF; which keypad each one follows is not
+	// checked yet.
+	Display: 0x0C0A,
 	Protected: [][2]int{
 		{0x1668, 0x1680}, // the UDL password and UDL options
 		{0x5CF4, 0x5D14}, // the Unique ID (Texecom Connect pairing) and radio keys

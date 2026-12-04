@@ -1,0 +1,242 @@
+// Package display reads what the panel's keypads show: two lines of 16 characters.
+//
+// Two ways in, tried in this order:
+//   - Connect's Get LCD Display (command 13): no UDL login, so nothing in the panel's log, and it
+//     works while an engineer is in the programming menu.
+//   - The keypad screen buffer in live memory (UDL R), at the address the memory map gives
+//     (0x0C0A on the Elite 64). A UDL login can add a "Download Start" to the panel's log.
+//
+// The text is never logged: it can show names and alarm details.
+package display
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/panelmem"
+	"github.com/danielroy96/texecom-service/internal/udl"
+)
+
+// Size is the screen: two lines of Width characters.
+const (
+	Width = 16
+	Size  = 2 * Width
+)
+
+var ErrNoSession = errors.New("no panel session")
+
+// Screen is one reading of the keypad screen.
+type Screen struct {
+	Lines  [2]string `json:"lines"`
+	Raw    string    `json:"raw"`    // the 32 bytes in hex, for characters the text can't show
+	Source string    `json:"source"` // "connect" or "udl"
+	At     time.Time `json:"at"`
+}
+
+// Linker is the panel service: the link to the panel while a session is up.
+type Linker interface {
+	Link() *link.Link
+}
+
+// Reader reads the screen, remembering which way works.
+type Reader struct {
+	src  Linker
+	mem  *panelmem.Memory
+	addr func() int // the screen buffer in live memory, or 0 when the memory map has none
+	log  *slog.Logger
+
+	mu        sync.Mutex
+	connectOK *bool // nil until tried
+}
+
+func NewReader(src Linker, mem *panelmem.Memory, addr func() int) *Reader {
+	return &Reader{src: src, mem: mem, addr: addr, log: slog.With("component", "display")}
+}
+
+// Read reads the screen once.
+func (r *Reader) Read(ctx context.Context) (Screen, error) {
+	l := r.src.Link()
+	if l == nil {
+		return Screen{}, ErrNoSession
+	}
+	r.mu.Lock()
+	tryConnect := r.connectOK == nil || *r.connectOK
+	r.mu.Unlock()
+	if tryConnect {
+		data, err := l.Request(ctx, link.Low, connect.CmdGetLCDDisplay, nil)
+		ok := err == nil && plausible(data)
+		r.mu.Lock()
+		if r.connectOK == nil {
+			r.connectOK = &ok
+			if ok {
+				r.log.Info("reading the keypad screen over Connect")
+			} else {
+				r.log.Info("Connect's Get LCD Display didn't answer usefully: reading live memory instead", "reply_bytes", len(data), "err", err)
+			}
+		}
+		r.mu.Unlock()
+		if ok {
+			return decode(data[:Size], "connect"), nil
+		}
+		if err != nil && ctx.Err() != nil {
+			return Screen{}, err
+		}
+	}
+	addr := r.addr()
+	if addr == 0 || r.mem == nil {
+		return Screen{}, errors.New("this panel's memory map has no keypad screen")
+	}
+	data, err := r.mem.ReadRaw(ctx, link.Low, udl.Live, addr, Size)
+	if err != nil {
+		return Screen{}, err
+	}
+	return decode(data, "udl"), nil
+}
+
+// plausible: 32 bytes or more, mostly printable (a NAK or an odd reply isn't a screen).
+func plausible(b []byte) bool {
+	if len(b) < Size {
+		return false
+	}
+	n := 0
+	for _, c := range b[:Size] {
+		if c >= 0x20 && c < 0x7F {
+			n++
+		}
+	}
+	return n >= Size/2
+}
+
+func decode(b []byte, source string) Screen {
+	text := func(line []byte) string {
+		var sb strings.Builder
+		for _, c := range line {
+			switch {
+			case c >= 0x20 && c < 0x7F:
+				sb.WriteByte(c)
+			case c == 0:
+				sb.WriteByte(' ')
+			default:
+				sb.WriteRune('·') // a keypad symbol we don't know yet: Raw has it
+			}
+		}
+		return sb.String()
+	}
+	return Screen{Lines: [2]string{text(b[:Width]), text(b[Width:Size])}, Raw: hex.EncodeToString(b[:Size]),
+		Source: source, At: time.Now().UTC()}
+}
+
+// Update is what watchers get: a new screen, or why there isn't one.
+type Update struct {
+	Screen *Screen `json:"screen,omitempty"`
+	Error  string  `json:"error,omitempty"`
+}
+
+// Hub reads the screen every Interval, but only while someone is watching, and passes on
+// changes.
+type Hub struct {
+	reader   *Reader
+	Interval time.Duration
+
+	mu       sync.Mutex
+	watchers map[chan Update]struct{}
+	last     Update
+	cancel   context.CancelFunc
+}
+
+func NewHub(reader *Reader, interval time.Duration) *Hub {
+	return &Hub{reader: reader, Interval: interval, watchers: map[chan Update]struct{}{}}
+}
+
+func (h *Hub) Read(ctx context.Context) (Screen, error) { return h.reader.Read(ctx) }
+
+// Watch starts reading if nobody was watching. The channel gets the latest update first.
+func (h *Hub) Watch() (<-chan Update, func()) {
+	ch := make(chan Update, 4)
+	h.mu.Lock()
+	h.watchers[ch] = struct{}{}
+	if h.last.Screen != nil || h.last.Error != "" {
+		ch <- h.last
+	}
+	if h.cancel == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		h.cancel = cancel
+		go h.poll(ctx)
+	}
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.watchers, ch)
+		if len(h.watchers) == 0 && h.cancel != nil {
+			h.cancel()
+			h.cancel = nil
+			h.last = Update{}
+		}
+	}
+}
+
+// Watchers is how many are watching.
+func (h *Hub) Watchers() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.watchers)
+}
+
+func (h *Hub) poll(ctx context.Context) {
+	t := time.NewTicker(h.Interval)
+	defer t.Stop()
+	failures := 0
+	for {
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		s, err := h.reader.Read(rctx)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		var u Update
+		switch {
+		case err == nil:
+			failures = 0
+			u.Screen = &s
+		default:
+			failures++
+			if failures < 3 { // a blip: keep showing the last screen
+				break
+			}
+			u.Error = err.Error()
+		}
+		if u.Screen != nil || u.Error != "" {
+			h.publish(u)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (h *Hub) publish(u Update) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	same := (u.Screen != nil && h.last.Screen != nil && u.Screen.Raw == h.last.Screen.Raw) ||
+		(u.Error != "" && u.Error == h.last.Error)
+	if same {
+		return
+	}
+	h.last = u
+	for ch := range h.watchers {
+		select {
+		case ch <- u:
+		default: // a slow watcher misses an update, not the panel link
+		}
+	}
+}

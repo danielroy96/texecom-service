@@ -11,10 +11,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/link"
@@ -52,6 +54,8 @@ type Panel struct {
 	Open       map[int]bool // zones reported active by GET_ZONE_STATE; also "not ready"
 	Power      []byte
 	Interleave bool // push a Connect zone event before every UDL read reply, like the real panel can
+	NoLCD      bool // don't answer Connect's Get LCD Display, so the screen comes from live memory
+	Now        func() time.Time
 
 	Received  []int // Connect commands, in order
 	UDLLogins int
@@ -66,7 +70,7 @@ type Panel struct {
 func New(password string) *Panel {
 	p := &Panel{password: []byte(password), Mem: Fixture(password), Live: make([]byte, udl.LiveSize),
 		Open: map[int]bool{}, Power: []byte{0xb0, 0xae, 0xad, 0x1c, 0x01}, // 13.56 V, 252 mA: mains on
-		log: slog.With("component", "fake-panel")}
+		Now: time.Now, log: slog.With("component", "fake-panel")}
 	return p
 }
 
@@ -199,6 +203,12 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		reply(flags[body[0]:min(int(body[0])+int(body[1]), len(flags))]...)
 	case connect.CmdGetSystemPower:
 		reply(p.Power...)
+	case connect.CmdGetLCDDisplay:
+		if p.NoLCD {
+			ack(false)
+			return
+		}
+		reply(p.Screen()...)
 	case connect.CmdGetUser:
 		u := int(body[0])
 		if u >= 50 {
@@ -223,6 +233,18 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 	default:
 		ack(false)
 	}
+}
+
+// ScreenAddr is where live memory holds the keypad screen, as on the Elite 64.
+const ScreenAddr = 0x0C0A
+
+// Screen is what the keypad shows when idle: the banner, then the time and date as the real
+// panel writes them ("19:58.06 Thu 03 ").
+func (p *Panel) Screen() []byte {
+	banner := string(bytes.TrimRight(p.Mem[0x1180:0x1190], " "))
+	t := p.Now()
+	line2 := fmt.Sprintf("%02d:%02d.%02d %s %02d ", t.Hour(), t.Minute(), t.Second(), t.Format("Mon"), t.Day())
+	return []byte(fmt.Sprintf("%-16s%-16s", banner, line2))[:32]
 }
 
 // ----------------------------------------------------------------------------------- UDL
@@ -250,6 +272,7 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 		mem, letter := p.Mem, byte('I')
 		if cmd == 'R' {
 			mem, letter = p.Live, 'W'
+			copy(p.Live[ScreenAddr:], p.Screen())
 		}
 		addr %= len(mem) // the real panel's memory repeats
 		if p.Interleave {

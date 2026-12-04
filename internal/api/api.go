@@ -10,6 +10,8 @@
 //	GET   /v1/config/{res}          every item of a resource, decoded (?fresh=1 skips the cache)
 //	GET   /v1/config/{res}/{n}      one item
 //	PATCH /v1/config/{res}/{n}      {"values": {...}, "expect": {...}}: change verified fields
+//	GET   /v1/display               what the keypad shows: {"lines": [...], "raw", "source", "at"}
+//	GET   /v1/display/stream        server-sent "display" events, read every second while watched
 //	GET   /v1/log[?log=key]         one of the panel's stored logs (schema "logs"), newest first
 //	POST  /v1/raw/read              {"region", "address", "length"}: bytes, secrets zeroed
 //
@@ -35,6 +37,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/display"
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/panel"
@@ -62,14 +65,27 @@ type Server struct {
 	writes    bool
 	protected [][2]int
 	writeMu   sync.Mutex
+	display   *display.Hub // nil when the panel can't be read (tests with a stub panel)
 	log       *slog.Logger
 	// KeepAlive is the SSE comment interval.
 	KeepAlive time.Duration
 }
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
-	return &Server{panel: p, mem: mem, token: token, writes: gw.Writes, protected: gw.Protected,
+	s := &Server{panel: p, mem: mem, token: token, writes: gw.Writes, protected: gw.Protected,
 		log: slog.With("component", "api"), KeepAlive: 15 * time.Second}
+	if l, ok := p.(display.Linker); ok {
+		addr := func() int {
+			if info, ok := p.Info(); ok {
+				if m := memmap.For(info.Model); m != nil {
+					return m.Display
+				}
+			}
+			return 0
+		}
+		s.display = display.NewHub(display.NewReader(l, mem, addr), time.Second)
+	}
+	return s
 }
 
 // WatchChanges clears the config cache when the panel logs that its settings may have changed.
@@ -119,6 +135,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/config/{res}", auth(s.listItems))
 	mux.HandleFunc("GET /v1/config/{res}/{n}", auth(s.getItem))
 	mux.HandleFunc("PATCH /v1/config/{res}/{n}", auth(s.patchItem))
+	mux.HandleFunc("GET /v1/display", auth(s.getDisplay))
+	mux.HandleFunc("GET /v1/display/stream", auth(s.displayStream))
 	mux.HandleFunc("GET /v1/log", auth(s.getLog))
 	mux.HandleFunc("POST /v1/raw/read", auth(s.rawRead))
 	mux.HandleFunc("/", auth(func(w http.ResponseWriter, r *http.Request) error {
@@ -489,6 +507,54 @@ func sortedKeys(m map[string]any) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// ------------------------------------------------------------------------------- display
+
+func (s *Server) getDisplay(w http.ResponseWriter, r *http.Request) error {
+	if s.display == nil {
+		return httpError{http.StatusNotImplemented, "the keypad screen can't be read", nil}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	screen, err := s.display.Read(ctx)
+	if err != nil {
+		return httpError{http.StatusServiceUnavailable, "couldn't read the keypad screen: " + err.Error(), nil}
+	}
+	writeJSON(w, http.StatusOK, screen)
+	return nil
+}
+
+// displayStream sends the keypad screen as it changes. The panel is only read while at least one
+// of these is open.
+func (s *Server) displayStream(w http.ResponseWriter, r *http.Request) error {
+	if s.display == nil {
+		return httpError{http.StatusNotImplemented, "the keypad screen can't be read", nil}
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return httpError{http.StatusInternalServerError, "streaming not supported", nil}
+	}
+	updates, stop := s.display.Watch()
+	defer stop()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+	tick := time.NewTicker(s.KeepAlive)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return nil
+		case u := <-updates:
+			data, _ := json.Marshal(u)
+			fmt.Fprintf(w, "event: display\ndata: %s\n\n", data)
+		case <-tick.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+		}
+		flusher.Flush()
+	}
 }
 
 // ----------------------------------------------------------------------------------- log

@@ -446,3 +446,60 @@ func TestWrongUDLPasswordPausesLogins(t *testing.T) {
 		t.Error("Connect should be unaffected")
 	}
 }
+
+func TestDisplay(t *testing.T) {
+	r := start(t, false)
+	code, s := r.get(t, "/v1/display")
+	lines, _ := s["lines"].([]any)
+	if code != 200 || len(lines) != 2 || lines[0] != "Fake Panel      " || s["source"] != "connect" {
+		t.Fatalf("display %d %v", code, s)
+	}
+	if l2 := lines[1].(string); len(l2) != 16 || l2[2] != ':' || l2[5] != '.' {
+		t.Errorf("second line %q, want the time", l2)
+	}
+}
+
+func TestDisplayFallsBackToLiveMemory(t *testing.T) {
+	r := start(t, false)
+	r.panel.Lock(func(p *fakepanel.Panel) { p.NoLCD = true })
+	code, s := r.get(t, "/v1/display")
+	if code != 200 || s["source"] != "udl" || s["lines"].([]any)[0] != "Fake Panel      " {
+		t.Fatalf("display %d %v", code, s)
+	}
+	// It remembers: the next read goes straight to live memory.
+	before := r.panel.Count(connect.CmdGetLCDDisplay)
+	r.get(t, "/v1/display")
+	if after := r.panel.Count(connect.CmdGetLCDDisplay); after != before {
+		t.Errorf("asked Connect again (%d -> %d)", before, after)
+	}
+}
+
+func TestDisplayStreamReadsOnlyWhileWatched(t *testing.T) {
+	r := start(t, false)
+	req, _ := http.NewRequest("GET", r.url+"/v1/display/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	ctx, cancel := context.WithCancel(context.Background())
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	var got string
+	for sc.Scan() {
+		if line := sc.Text(); strings.HasPrefix(line, "data: ") {
+			got = line
+			break
+		}
+	}
+	if !strings.Contains(got, `"Fake Panel      "`) {
+		t.Fatalf("first update %q", got)
+	}
+	cancel()
+	resp.Body.Close()
+	time.Sleep(1500 * time.Millisecond) // let the hub notice and stop
+	before := r.panel.Count(connect.CmdGetLCDDisplay)
+	time.Sleep(2500 * time.Millisecond)
+	if after := r.panel.Count(connect.CmdGetLCDDisplay); after != before {
+		t.Errorf("still reading the screen with nobody watching (%d -> %d)", before, after)
+	}
+}

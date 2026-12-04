@@ -152,6 +152,9 @@ type Map struct {
 	Firmware  string     // the firmware it was checked on
 	Resources []Resource // in display order
 	Logs      []Log      // the first is the main (system) log
+	// Display is where live memory (UDL R) holds the keypad screen: 32 characters, two lines.
+	// 0 when not known.
+	Display int
 	// Protected are secrets outside any resource (the UDL password, the Unique ID): never read
 	// out or written, like secret fields.
 	Protected [][2]int
