@@ -1,0 +1,166 @@
+# Premier Elite 64 memory map
+
+Everything the panel stores in its 32 KB of config memory (UDL `O`/`I`, mirrored at 0x8000),
+worked out on a Premier Elite 64-W, firmware V6.06.02, on 2026-12-03. The code is
+`internal/memmap/elite64*.go`; this page is the evidence behind it, and what's still missing.
+
+Live state (arm state, zone state, power, the clock) isn't in config memory: the service reads
+it over Connect. See the end of this page.
+
+## How sure each entry is
+
+| Mark | Meaning |
+| --- | --- |
+| **verified** | Checked on this panel: changed at the keypad and diffed, or matched against Connect. Can be written (when `gateway.writes` is on). |
+| **decoded** | Address and layout certain, and the values decode consistently with the manual (INS176) and this panel's settings, without a change to prove it. Shown read-only in the dashboard. |
+| **located** | We know which menu the bytes belong to, but not each field. Not in the dashboard. |
+| **unknown** | Holds data; meaning not known. |
+
+**Secret** bytes never leave the service: secret fields decode to "is one set", and the map's
+own protected ranges are zeroed in raw reads.
+
+Where the Elite 24's layout helped: pytexalarm's Wintex captures show which addresses each
+Wintex screen reads. The global region (0x0C00–0x2000) and the user tables sit at the same
+addresses on the Elite 64; the per-zone tables and zone text don't.
+
+## Zones (64)
+
+| Address | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x000 | 1 × 64 | Zone type | verified |
+| 0x050 | 1 × 64 | Chime (off, chime 1–3) | verified |
+| 0x0A0 | 1 × 64 | Areas (bitmask A–D) | verified |
+| 0x0F0 | 1 × 64 | Wiring (low nibble), bit 7 = Ricochet; on wireless zones the low nibble is the device mode | verified (Hybrid mode decoded) |
+| 0x140 | 2 × 64 | Attributes 1 and 2 | verified |
+| 0x6090 | 32 × 64 | Zone text (two 16-character lines) | verified |
+| 0x1C0–0x5E7 | | More per-zone tables, all at default: custom-zone attributes, zone groups, remote test, seismic | located |
+| 0x768, 0x5BAC | | Per-zone tables, all zeros | located |
+
+## Areas (4; tables sized for 16)
+
+| Address | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x16A0 | 16 × 16 | Area text | verified |
+| 0x0C48, 0x0C68 | 2 × 16 | Exit delay, entry 1 delay (s) | verified |
+| 0x0C88, 0x0CA8 | 2 × 16 | Entry 2 delay, second entry delay (s) | decoded |
+| 0x0CC8, 0x0CE8 | 2 × 16 | Bell delay, bell duration (min): area A 10, the rest 15, with System config 05 on Area bell time | decoded |
+| 0x0D08 | 2 × 16 | Comms delay | decoded |
+| 0x0D28 | 1 × 16 | Part arm bell delay (four set, the rest FF) | decoded |
+| 0x0D38 | 2 × 4 | Confirm PA timer | decoded |
+| 0x0DC8 | 1 × 16 | Arming mode, 0-based in the manual's order: 2 = Timed exit | decoded |
+| 0x0DD8 | 2 × 42 | Area options 00–39 (and two more): an area mask each. Remote arm/disarm, panel speaker and bell output for every area; panel, bell and aux tampers for A | decoded |
+| 0x05E8 | 16 × 4 | Area suite text | decoded (blank) |
+| 0x1830 | 2 × 16 | Area arm suites: areas per suite | decoded (none) |
+| 0x0C00–0x0C1B, 0x1850 | | Probably suite arm modes and time-arm areas | located |
+
+## Users (50)
+
+| Address | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x4000 | 8 × 50 | Name | verified |
+| 0x4190 | 3 × 50 | Code | verified, **secret** |
+| 0x4226 | 4 × 50 | Keyfob (SmartKey) ID: set for users 2–4 | decoded, **secret** |
+| 0x42EE | 2 × 50 | Areas | decoded |
+| 0x4352 | 2 × 50 | Options 1 (A D O R a d Y F) and Options 2 (U E D V S R C O) | decoded |
+| 0x43B6 | 1 × 50 | User config (C Z T S U E A N) | decoded |
+| 0x43E8 | 1 × 50 | Time lock or door control: user 4 has bit 5 set | located |
+| 0x18B0 | 2 × 50 | Time lock / door control (all zero) | located |
+| 0x5E4A | 3 × 8 | A second code table, all unprogrammed (`FF EE DD`): probably the banned-code list | located, **secret** |
+
+The panel doesn't store a user type: it stores options 1, 2 and config, which each type sets.
+Engineer, Master, Manager and Standard all match the manual's table on this panel, so the
+dashboard works the type out from them (Prevent Unset reads as Master; they're identical).
+
+## Keypads (4 usable; tables sized for 16)
+
+| Address | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x0FA0 | 2 × 16 | Areas | verified |
+| 0x0FE0 | 2 × 16 | Options | verified |
+| 0x1000 | 1 × 16 | Speaker volume (stored − 1) | verified |
+| 0x0FC0 | 2 × 16 | Zone mapping: zone 1 and zone 2 (0 = not mapped) | decoded |
+| 0x1010 | 1 × 16 | Sounder options F A F S E X C K (all on) | decoded |
+
+## Expanders (3)
+
+| Address | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x0E50 | 16 × 16 | Location text | decoded (blank) |
+| 0x0F50 | 2 × 16 | Areas | decoded |
+| 0x0F70 | 1 × 16 | Auxiliary input (0 = Not used, the manual's default) | decoded |
+| 0x0F80 | 1 × 16 | Sounder options: 7 tones, all on | decoded |
+| 0x0F90 | 1 × 16 | Speaker volume (stored − 1: 3 reads as 4, the manual's default) | decoded |
+| 0x0990 | 22 | Device types and versions on the network (`C2 S3 Y2…`) | unknown |
+| 0x1A80 | 240 | More expander settings | located |
+
+## Wireless (Ricochet)
+
+| Address | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x51EA | 3 × 32 | Device IDs, in learning order: one contact (`20…`) and three PIRs (`023C…`) | decoded |
+| 0x06E8 | 4 used | Per-device setting: `21` for the contact, `12` for the PIRs | unknown |
+| 0x5518 | 9 × 4 | Per-device diagnostics (signal, battery?); change on their own | unknown |
+
+## Outputs
+
+4-byte records: output type, output group (0 not used, 1 system, 2 area, 3 zone…), areas,
+attributes (U I L 1 2 3 C R). Type numbers follow the manual's lists; the Com channels read as
+a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Confirmed, Abort).
+
+| Address | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x11B0 | 4 × 2 | Panel outputs (Bell SAB, Entry/Exit Mode) | decoded |
+| 0x11D0 | 4 × 8 | Digi outputs | decoded |
+| 0x13F0 | 4 × 4 | Keypad outputs | decoded |
+| 0x1430 | 4 × 16 | Com channels | decoded |
+| 0x11F0–0x12EF | 4 × 64 | Repeating 8-output blocks: probably expander outputs or RedCARE pins | located |
+| 0x1980–0x19CF, 0x5A00 | | Custom outputs, X-10, more output settings | located |
+
+## Global options
+
+| Address | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x1020 | 2 × 32 | System timers 00–31 in the manual's order (keypad lock 90 s, soak test 14 days…) | decoded |
+| 0x1B50 | 2 × 6 | System timers 32–37 (supervision 120 min) | decoded |
+| 0x1070 | 8 | System config 00–58, one bit each: clear = the manual's first choice. Option 01 reads Bell is an SAB (panel output 1 is a Bell SAB), 03 Auto BST, 05 Area bell time, 09 NVM unlocked | decoded |
+| 0x1078 | 8 | System options 0–7: volumes (stored − 1), re-arms, anti-code resets, multiple knocks, clock adjustment (50 = none), quick count, modem level | decoded |
+| 0x1A71 | 1 | Panel speaker tones (all seven on) | decoded |
+| 0x1100–0x11AF | | System text: reset, anti-code and service messages, location text, banners | verified |
+| 0x11A0 | 16 | Printer header | decoded (blank) |
+| 0x1800 | 16 × 3 | Part arm text | verified |
+| 0x1F80 | 16 × 4 | Custom output text | decoded (blank) |
+| 0x1698 | 4 | All FF: possibly Monitor hardware | located |
+| | | Control timers, holiday dates, PC output text, language and country code | not found yet |
+
+## Communications
+
+| Address | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x0D58 | 6 × 4 | Area account numbers | decoded (blank) |
+| 0x1A30 | 16 × 2 | SMS numbers (both set) | decoded |
+| 0x1668 | 24 | UDL password and UDL options | **secret** |
+| 0x1520–0x16A0, 0x17A0, 0x19D0–0x1A2F | | ARC settings, phone numbers, comms text | located |
+| 0x0A60, 0x0A90, 0x5A28–0x5ADF, 0x5C65–0x5CEF, 0x52C0 | | Com ports, ComIP ports (`10001`), second ARC, comms text | located |
+| 0x5CF4 | 32 | Unique ID (Texecom Connect pairing) and radio keys | **secret** |
+| 0x7090–0x7537 | | ComIP / ComWiFi / 4G and DualCom: an IP address and port, APNs, account | located |
+| 0x72C4 | 16 | Module PINs | **secret** |
+| 0x1B80–0x1F6C, 0x5D81, 0x5FFA | | Reporting code tables (Contact ID and SIA codes per event) | decoded as tables, not shown |
+
+## Logs and housekeeping
+
+| Address | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x1FFE / 0x2000 | 8 × 500 | System log and its pointer (next slot) | verified |
+| 0x1FC8 / 0x2FA0 | 8 × 500 | Mandatory log (EN 50131 events: arming, tampers, mains, code and setting changes) and its pointer | decoded |
+| 0x3F40 | 8 × 20 | Alarm log: zone, panel and expander tampers and alarms. No pointer found, so listed by time | decoded |
+| 0x1FC6–0x1FDF | | Panel serial number (BCD) and bytes Wintex reads first | located |
+| 0x5FD9 | 16 | Same bytes as pytexalarm's Elite 24: firmware data | unknown |
+| 0x7800–0x7FEF | 6 × 340 | Repeated default records (`FF FF 21 FD 54 4F`) | unknown |
+| 0x169E, 0x7FFE | 1 | `AA` markers | unknown |
+
+## Live state (not config memory)
+
+| What | Source | Status |
+| --- | --- | --- |
+| Area state, zone state, alarms, tampers, faults, power, panel model and firmware | Connect | shown in the dashboard and HA |
+| Clock, PC control and timer control bits, keypad screen and LEDs | UDL `R`/`W` at the Elite 24 addresses (0x3069, 0x3207, 0x1196) | not checked on the Elite 64 |

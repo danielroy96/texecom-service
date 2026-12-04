@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"slices"
 	"sort"
+	"strconv"
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 )
 
 // Elite64 is the Premier Elite 64's layout, checked on firmware V6.06.02 (2026-12-03).
+// docs/memory-map.md lists every region, including the ones not here yet.
 //
 // How each part was checked:
 //   - Against Connect: zone types at 0x000 (zones 9-12 are 1, 3, 3, 3), zone text at 0x6090,
@@ -26,80 +28,237 @@ import (
 //   - The event log: the pointer at 0x1FFE matches Connect's, and the 500 records at 0x2000
 //     decode in time order around it.
 //
-// Not mapped: 0x1FC8 counts programming sessions (+1 each); three 3-byte records near 0x5520
-// change in each session (timestamps?).
+// Everything marked Inferred was decoded from a dump of this panel against the installation
+// manual (INS176) and the Elite 24 captures, without changing it to prove it: docs/memory-map.md
+// gives the evidence for each. Inferred fields are read-only.
 var Elite64 = &Map{
 	Panel:    "Elite 64",
 	Firmware: "V6.06.02",
-	Log:      Log{Pointer: 0x1FFE, Base: 0x2000, Entries: 500, RecordSize: 8},
-	Resources: []Resource{
-		{Key: "zones", Label: "Zones", Count: 64, First: 1, Fields: []Field{
-			{Key: "name", Label: "Text", Kind: Text, Base: 0x6090, Stride: 32, Size: 32, Status: Verified,
-				Help: "Shown on the keypad (16 characters a line) and in the log."},
-			{Key: "type", Label: "Type", Kind: Enum, Base: 0x000, Stride: 1, Size: 1, Status: Verified,
-				Options: zoneTypes(), Help: "What the zone does when it opens: start the entry timer, alarm when armed, alarm at any time, and so on."},
-			{Key: "areas", Label: "Areas", Kind: Bitmask, Base: 0x0A0, Stride: 1, Size: 1, Status: Verified,
-				Options: areas(4), Help: "The areas this zone belongs to. A zone in several areas only counts when all of them are armed."},
-			{Key: "chime", Label: "Chime", Kind: Enum, Base: 0x050, Stride: 1, Size: 1, Status: Verified,
-				Options: []Option{{0, "Off"}, {1, "Chime 1"}, {2, "Chime 2"}, {3, "Chime 3"}},
-				Help:    "The tone the keypads play when the zone opens while chime is on."},
-			{Key: "attributes_1", Label: "Attributes", Kind: Bitmask, Base: 0x140, Stride: 2, Size: 1, Status: Verified,
-				Options: []Option{{1, "Omittable"}, {2, "Force omit"}, {3, "Part 1 omit"}, {4, "Part 2 omit"},
-					{5, "Part 3 omit"}, {6, "Access"}, {7, "Entry/Exit 2"}, {8, "Guard"}},
-				Help: "Omittable: can be omitted when arming. Force omit: omitted if open at the end of the exit time, rather than failing to arm. Part n omit: left out of part arm n. Access: can be walked past during exit and entry."},
-			{Key: "attributes_2", Label: "More attributes", Kind: Bitmask, Base: 0x141, Stride: 2, Size: 1, Status: Verified,
-				Options: []Option{{1, "Double knock"}, {2, "Beam pair"}, {3, "On test"}, {4, "Activity"},
-					{5, "Reset"}, {6, "Auto re-arm"}, {7, "Quick response"}, {8, "Engineer alarm"}},
-				Help: "Double knock: alarms only on two activations within the double-knock window, or one that lasts it."},
-			{Key: "wireless", Label: "Wireless", Kind: Bool, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x80, Status: Verified,
-				Help: "A Ricochet wireless device is learned to this zone. Set by learning a device, not here."},
-			{Key: "wiring", Label: "Wiring", Kind: Enum, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x0F, Status: Verified,
-				When: &Condition{"wireless", false},
-				Options: []Option{{0, "Normally closed"}, {1, "Normally open"}, {2, "Double pole / EOL"},
-					{3, "Triple EOL"}, {4, "1K/1K (3K)"}, {5, "4K7/6K8 (12K)"}, {6, "2K2/4K7 (6K8)"},
-					{7, "4K7/4K7"}, {8, "WD monitor"}}},
-			{Key: "device_mode", Label: "Device mode", Kind: Enum, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x0F, Status: Inferred,
-				When:    &Condition{"wireless", true},
-				Options: []Option{{0, "Always awake"}, {1, "Hybrid"}, {2, "Auto"}},
-				Help:    "How the wireless device reports. Always awake (contacts) and Auto (motion sensors) are confirmed; Hybrid isn't yet."},
-		}},
-		{Key: "areas", Label: "Areas", Count: 4, First: 1, Fields: []Field{
-			{Key: "name", Label: "Name", Kind: Text, Base: 0x16A0, Stride: 16, Size: 16, Status: Verified},
-			{Key: "exit_time", Label: "Exit time", Kind: Int, Base: 0x0C48, Stride: 2, Size: 2, Min: 0, Max: 300, Unit: "s",
-				Status: Verified, Help: "How long you have to leave after arming."},
-			{Key: "entry_time", Label: "Entry time", Kind: Int, Base: 0x0C68, Stride: 2, Size: 2, Min: 0, Max: 300, Unit: "s",
-				Status: Verified, Help: "How long you have to disarm after opening an entry zone."},
-		}},
-		{Key: "users", Label: "Users", Count: 50, First: 0, Fields: []Field{
-			{Key: "name", Label: "Name", Kind: Text, Base: 0x4000, Stride: 8, Size: 8, Status: Verified,
-				Help: "User 0 is the engineer and user 1 the master user."},
-			{Key: "code", Label: "Code", Kind: Secret, Base: 0x4190, Stride: 3, Size: 3, Status: Verified,
-				IsSet: codeSet, Help: "Never shown. Only whether one is set."},
-		}},
-		{Key: "keypads", Label: "Keypads", Count: 16, First: 1, Fields: []Field{
-			{Key: "areas", Label: "Areas", Kind: Bitmask, Base: 0x0FA0, Stride: 2, Size: 1, Status: Verified,
-				Options: areas(4), Help: "The areas this keypad sounds for, arms and disarms, and raises a tamper for."},
-			{Key: "options", Label: "Options", Kind: Bitmask, Base: 0x0FE0, Stride: 2, Size: 1, Status: Verified,
-				Options: []Option{{1, "PA (1 and 3)"}, {2, "Fire (4 and 6)"}, {3, "Medical (7 and 9)"}, {4, "Tamper"},
-					{5, "PA is audible"}, {6, "PA is delayed"}, {7, "Quick arm"}, {8, "Info LED follows output"}},
-				Help: "PA, Fire, Medical: the key pairs that raise those alarms. Tamper: removing the cover causes a tamper alarm."},
-			{Key: "volume", Label: "Speaker volume", Kind: Int, Base: 0x1000, Stride: 1, Size: 1, Min: 1, Max: 8, Offset: 1,
-				Status: Verified, Help: "Entry, exit and warning tones. Alarms are always full volume."},
-		}},
-		{Key: "messages", Label: "Keypad messages", Count: 1, First: 1, Fields: []Field{
-			{Key: "banner", Label: "Banner", Kind: Text, Base: 0x1180, Size: 16, Status: Verified,
-				Help: "The top line of the keypad when idle."},
-			{Key: "engineer_reset", Label: "Engineer reset message", Kind: Text, Base: 0x1100, Size: 32, Status: Verified,
-				Help: "Shown when an alarm needs an engineer reset."},
-			{Key: "arc_reset", Label: "ARC reset message", Kind: Text, Base: 0x1120, Size: 32, Status: Verified},
-			{Key: "service", Label: "Service message", Kind: Text, Base: 0x1140, Size: 32, Status: Verified},
-			{Key: "location", Label: "Panel location", Kind: Text, Base: 0x1160, Size: 32, Status: Verified},
-			{Key: "part_arm_header", Label: "Part-arm header", Kind: Text, Base: 0x1190, Size: 16, Status: Verified},
-			{Key: "part_arm_1", Label: "Part arm 1 name", Kind: Text, Base: 0x1800, Size: 16, Status: Verified},
-			{Key: "part_arm_2", Label: "Part arm 2 name", Kind: Text, Base: 0x1810, Size: 16, Status: Verified},
-			{Key: "part_arm_3", Label: "Part arm 3 name", Kind: Text, Base: 0x1820, Size: 16, Status: Verified},
-		}},
+	Logs: []Log{
+		{Key: "system", Label: "System log", Pointer: 0x1FFE, Base: 0x2000, Entries: 500, RecordSize: 8},
+		{Key: "mandatory", Label: "Mandatory log", Pointer: 0x1FC8, Base: 0x2FA0, Entries: 500, RecordSize: 8},
+		{Key: "alarm", Label: "Alarm log", Base: 0x3F40, Entries: 20, RecordSize: 8},
 	},
+	Protected: [][2]int{
+		{0x1668, 0x1680}, // the UDL password and UDL options
+		{0x5CF4, 0x5D14}, // the Unique ID (Texecom Connect pairing) and radio keys
+		{0x5E4A, 0x5E62}, // a second code table, all unprogrammed (banned codes?)
+		{0x72C4, 0x72D4}, // comms module PINs
+	},
+	Resources: []Resource{
+		zones(),
+		areasResource(),
+		areaOptions(),
+		suites(),
+		users(),
+		keypads(),
+		expanders(),
+		wireless(),
+		outputs(),
+		systemTimers(),
+		systemConfig(),
+		systemOptions(),
+		messages(),
+		comms(),
+	},
+}
+
+func zones() Resource {
+	return Resource{Key: "zones", Label: "Zones", Count: 64, First: 1, Fields: []Field{
+		{Key: "name", Label: "Zone text", Kind: Text, Base: 0x6090, Stride: 32, Size: 32, Status: Verified,
+			Section: "Zone",
+			Help:    "Shown on the keypad (16 characters a line) and in the log."},
+		{Key: "type", Label: "Zone type", Kind: Enum, Base: 0x000, Stride: 1, Size: 1, Status: Verified,
+			Section: "Zone", Options: zoneTypes(),
+			Help: "What the zone does when it opens: start the entry timer, alarm when armed, alarm at any time, and so on."},
+		{Key: "areas", Label: "Zone areas", Kind: Bitmask, Base: 0x0A0, Stride: 1, Size: 1, Status: Verified,
+			Section: "Zone", Options: areas(4),
+			Help: "The areas this zone belongs to. A zone in several areas only counts when all of them are armed."},
+		{Key: "chime", Label: "Zone chime", Kind: Enum, Base: 0x050, Stride: 1, Size: 1, Status: Verified,
+			Section: "Zone",
+			Options: []Option{{0, "Off"}, {1, "Chime 1"}, {2, "Chime 2"}, {3, "Chime 3"}},
+			Help:    "The tone the keypads play when the zone opens while chime is on."},
+		{Key: "attributes_1", Label: "Zone attributes 1", Kind: Bitmask, Base: 0x140, Stride: 2, Size: 1, Status: Verified,
+			Section: "Attributes",
+			Options: []Option{{1, "Omittable"}, {2, "Force omit"}, {3, "Part 1 omit"}, {4, "Part 2 omit"},
+				{5, "Part 3 omit"}, {6, "Access"}, {7, "Entry/Exit 2"}, {8, "Guard"}},
+			Help: "Omittable: can be omitted when arming. Force omit: omitted if open at the end of the exit time, rather than failing to arm. Part n omit: left out of part arm n. Access: can be walked past during exit and entry."},
+		{Key: "attributes_2", Label: "Zone attributes 2", Kind: Bitmask, Base: 0x141, Stride: 2, Size: 1, Status: Verified,
+			Section: "Attributes",
+			Options: []Option{{1, "Double knock"}, {2, "Beam pair"}, {3, "On test"}, {4, "Activity"},
+				{5, "Reset"}, {6, "Auto re-arm"}, {7, "Quick response"}, {8, "Engineer alarm"}},
+			Help: "Double knock: alarms only on two activations within the double-knock window, or one that lasts it."},
+		{Key: "wireless", Label: "Wireless", Kind: Bool, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x80, Status: Verified,
+			Section: "Device",
+			Help:    "A Ricochet wireless device is learned to this zone. Set by learning a device, not here."},
+		{Key: "wiring", Label: "Zone wiring", Kind: Enum, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x0F, Status: Verified,
+			Section: "Device", When: &Condition{"wireless", false},
+			Options: []Option{{0, "Normally closed"}, {1, "Normally open"}, {2, "Double pole / EOL"},
+				{3, "Triple EOL"}, {4, "1K/1K (3K)"}, {5, "4K7/6K8 (12K)"}, {6, "2K2/4K7 (6K8)"},
+				{7, "4K7/4K7"}, {8, "WD monitor"}}},
+		{Key: "device_mode", Label: "Ricochet device mode", Kind: Enum, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x0F, Status: Inferred,
+			Section: "Device", When: &Condition{"wireless", true},
+			Options: []Option{{0, "Always awake"}, {1, "Hybrid"}, {2, "Auto"}},
+			Help:    "How the wireless device reports. Always awake (contacts) and Auto (motion sensors) are confirmed; Hybrid isn't yet."},
+	}}
+}
+
+func areasResource() Resource {
+	timer := func(key, label string, base, size int, unit, section, help string) Field {
+		return Field{Key: key, Label: label, Kind: Int, Base: base, Stride: size, Size: size, Min: 0, Max: 999,
+			Unit: unit, Status: Inferred, Section: section, Help: help}
+	}
+	exit := timer("exit_time", "Exit delay", 0x0C48, 2, "s", "Delays",
+		"How long you have to leave after arming, when the arming mode is Timed exit.")
+	exit.Status = Verified
+	entry := timer("entry_time", "Entry 1 delay", 0x0C68, 2, "s", "Delays",
+		"How long you have to disarm after opening an Entry/Exit 1 zone. When it runs out, the second entry delay starts.")
+	entry.Status = Verified
+	return Resource{Key: "areas", Label: "Areas", Count: 4, First: 1, Fields: []Field{
+		{Key: "name", Label: "Area text", Kind: Text, Base: 0x16A0, Stride: 16, Size: 16, Status: Verified,
+			Section: "Area", Help: "Lets people pick the area by name instead of letter."},
+		{Key: "arming_mode", Label: "Arming mode", Kind: Enum, Base: 0x0DC8, Stride: 1, Size: 1, Status: Inferred,
+			Section: "Area",
+			Options: []Option{{0, "Entry/Exit"}, {1, "Exit terminator"}, {2, "Timed exit"}, {3, "Instant"}, {4, "Deferred"}},
+			Help: "Entry/Exit: arms once the entry/exit door closes and the exit settle time passes. Exit terminator: also needs the exit button pressed. " +
+				"Timed exit: arms when the exit delay runs out. Instant: arms straight away. Deferred: like timed exit, but activity off the exit route restarts the delay."},
+		exit,
+		entry,
+		timer("entry_2_time", "Entry 2 delay", 0x0C88, 2, "s", "Delays",
+			"The same, for zones with the Entry/Exit 2 attribute."),
+		timer("second_entry_time", "Second entry delay", 0x0CA8, 2, "s", "Delays",
+			"Starts when an entry delay runs out, with an internal alarm. If nobody disarms before it ends, a full intruder alarm follows."),
+		timer("comms_delay", "Comms delay", 0x0D08, 2, "s", "Delays",
+			"The wait between an intruder alarm and reporting it to the alarm receiving centre."),
+		timer("confirm_pa_time", "Confirm PA timer", 0x0D38, 2, "min", "Delays",
+			"After a panic alarm, a second PA (or a tamper) in the same area within this time raises a confirmed PA alarm."),
+		timer("bell_delay", "Bell delay", 0x0CC8, 2, "min", "Bells",
+			"The wait between an intruder alarm and the external bell starting. Used when System config option 05 is Area bell time."),
+		timer("bell_duration", "Bell duration", 0x0CE8, 2, "min", "Bells",
+			"How long the external bell sounds after an intruder alarm. Used when System config option 05 is Area bell time."),
+		timer("part_bell_delay", "Part arm bell delay", 0x0D28, 1, "s", "Bells",
+			"When part armed: the wait between an intruder alarm and the external bell, while the internal sounders warn."),
+	}}
+}
+
+func users() Resource {
+	options1 := []Option{{1, "Arming"}, {2, "Disarming"}, {3, "Omitting"}, {4, "Engineer reset"},
+		{5, "Local arming"}, {6, "Local disarm"}, {7, "Auto 'Yes'"}, {8, "Disarm first"}}
+	options2 := []Option{{1, "User menu"}, {2, "Engineer programming"}, {3, "Dual code"}, {4, "Vacation"},
+		{5, "Door strike"}, {6, "Call remote PC"}, {7, "Duress code"}, {8, "Open/close reporting"}}
+	config := []Option{{1, "Change code"}, {2, "Chime zones"}, {3, "Change timers"}, {4, "System tests"},
+		{5, "Setup users"}, {6, "Engineer access"}, {7, "Add engineer code"}, {8, "NVM locking"}}
+	return Resource{Key: "users", Label: "Users", Count: 50, First: 0, Fields: []Field{
+		{Key: "name", Label: "User name text", Kind: Text, Base: 0x4000, Stride: 8, Size: 8, Status: Verified,
+			Section: "User", Help: "Shown when the code is used and in the log. User 0 is the engineer and user 1 the master user."},
+		{Key: "code", Label: "User code", Kind: Secret, Base: 0x4190, Stride: 3, Size: 3, Status: Verified,
+			Section: "User", IsSet: codeSet, Help: "Never shown: only whether one is set."},
+		{Key: "keyfob", Label: "Keyfob", Kind: Secret, Base: 0x4226, Stride: 4, Size: 4, Status: Inferred,
+			Section: "User", IsSet: func(b []byte) bool { return !bytes.Equal(b, []byte{0xFF, 0xFF, 0xFF, 0xFF}) },
+			Help: "Whether a Ricochet keyfob (SmartKey) is learned to this user. The fob's ID is never shown."},
+		{Key: "type", Label: "User type", Kind: Text, Status: Inferred, Section: "User", Derive: userType,
+			Help: "What the user can do. The panel keeps the options below rather than the type, so this is worked out from them. " +
+				"Master: arm, disarm, reset and set up users. Manager: the same, without setting up users. Standard: arm, disarm, omit and change their own code."},
+		{Key: "areas", Label: "User areas", Kind: Bitmask, Base: 0x42EE, Stride: 2, Size: 2, Status: Inferred,
+			Section: "User", Options: areas(4),
+			Help: "The areas this user can arm, disarm and reset, and whose zones they can omit."},
+		{Key: "options_1", Label: "User options 1", Kind: Bitmask, Base: 0x4352, Stride: 2, Size: 1, Status: Inferred,
+			Section: "Options", Options: options1,
+			Help: "Local arming and local disarm: only the areas of the keypad used. Auto 'Yes': no need to press Yes after the code. Disarm first: if the area is armed, the code offers to disarm it."},
+		{Key: "options_2", Label: "User options 2", Kind: Bitmask, Base: 0x4353, Stride: 2, Size: 1, Status: Inferred,
+			Section: "Options", Options: options2,
+			Help: "Dual code: needs a second dual-code user to open the area. Vacation: deleted the first time the master code disarms after it's been used. Duress code: also sets off duress outputs. Open/close reporting: arming and disarming are reported to the alarm receiving centre."},
+		{Key: "config", Label: "User config", Kind: Bitmask, Base: 0x43B6, Stride: 1, Size: 1, Status: Inferred,
+			Section: "Options", Options: config,
+			Help: "The User menu options this user can reach. Change timers covers overriding and altering timers, part arms, holiday dates and phone numbers. Engineer access: can let an engineer, or remote UDL, in."},
+	}}
+}
+
+// userType names the manual's user types from their options (INS176 "User Functions and
+// Options"). Prevent Unset has the same options as Master, so it reads as Master.
+func userType(v map[string]any) any {
+	bits := func(key string) int {
+		n := 0
+		list, _ := v[key].([]int)
+		for _, b := range list {
+			n |= 1 << (b - 1)
+		}
+		return n
+	}
+	o1, o2, cfg := bits("options_1"), bits("options_2"), bits("config")
+	for _, t := range []struct {
+		name        string
+		o1, o2, cfg int
+	}{
+		{"Engineer", 0x8F, 0xB3, 0xFF},
+		{"Master", 0x87, 0xB1, 0x3F},
+		{"Manager", 0x87, 0xA1, 0x2F},
+		{"Standard", 0x87, 0x81, 0x23},
+		{"Local", 0xB7, 0x81, 0x23},
+		{"Duress", 0x87, 0xC0, 0x00},
+		{"Arm only", 0x01, 0x81, 0x20},
+		{"Door strike", 0x00, 0x10, 0x00},
+		{"Vacation", 0x87, 0x89, 0x20},
+	} {
+		if o1 == t.o1 && o2 == t.o2 && cfg == t.cfg {
+			return t.name
+		}
+	}
+	return "Custom"
+}
+
+func keypads() Resource {
+	zoneMap := []Option{{0, "Not mapped"}}
+	for z := 1; z <= 64; z++ {
+		zoneMap = append(zoneMap, Option{z, "Zone " + strconv.Itoa(z)})
+	}
+	return Resource{Key: "keypads", Label: "Keypads", Count: 4, First: 1, Fields: []Field{
+		{Key: "areas", Label: "Keypad areas", Kind: Bitmask, Base: 0x0FA0, Stride: 2, Size: 1, Status: Verified,
+			Section: "Keypad", Options: areas(4),
+			Help: "The areas this keypad sounds for, arms and disarms (for codes with local arming), and raises a tamper for."},
+		{Key: "options", Label: "Keypad options", Kind: Bitmask, Base: 0x0FE0, Stride: 2, Size: 1, Status: Verified,
+			Section: "Keypad",
+			Options: []Option{{1, "PA enabled (1 and 3)"}, {2, "Fire enabled (4 and 6)"}, {3, "Medical enabled (7 and 9)"}, {4, "Tamper enabled"},
+				{5, "PA is audible"}, {6, "PA is delayed"}, {7, "Quick arm"}, {8, "Info LED follows output"}},
+			Help: "PA, Fire, Medical: the key pairs that raise those alarms. Tamper: removing the cover causes a tamper alarm. PA is delayed: a code entered within the keypad PA delay cancels it. Quick arm: Area and Part arm without a code."},
+		{Key: "zone_1", Label: "Keypad zone 1", Kind: Enum, Base: 0x0FC0, Stride: 2, Size: 1, Status: Inferred,
+			Section: "Zone mapping", Options: zoneMap,
+			Help: "The system zone the keypad's first zone input works as. Until mapped, the keypad's zones do nothing."},
+		{Key: "zone_2", Label: "Keypad zone 2", Kind: Enum, Base: 0x0FC1, Stride: 2, Size: 1, Status: Inferred,
+			Section: "Zone mapping", Options: zoneMap,
+			Help: "The system zone the keypad's second zone input works as. A mapped zone needs programming like any other."},
+		{Key: "volume", Label: "Keypad speaker volume", Kind: Int, Base: 0x1000, Stride: 1, Size: 1, Min: 1, Max: 8, Offset: 1,
+			Status: Verified, Section: "Sound", Help: "Entry, exit and warning tones: 1 quietest, 8 loudest. Alarms are always full volume."},
+		{Key: "sounder", Label: "Keypad sounder options", Kind: Bitmask, Base: 0x1010, Stride: 1, Size: 1, Status: Inferred,
+			Section: "Sound", Options: append(tones(), Option{8, "Use keypad areas"}),
+			Help: "The tones this keypad plays. Use keypad areas: when off, keypad n becomes the controller for area arm suite n."},
+	}}
+}
+
+func messages() Resource {
+	text := func(key, label string, base, size int, status Status, section, help string) Field {
+		return Field{Key: key, Label: label, Kind: Text, Base: base, Size: size, Status: status, Section: section, Help: help}
+	}
+	fields := []Field{
+		text("banner", "Banner message", 0x1180, 16, Verified, "System text", "Above the time and date while unarmed or fully armed."),
+		text("part_arm_banner", "Part arm banner", 0x1190, 16, Verified, "System text", "Above the time and date while part armed."),
+		text("engineer_reset", "Reset message", 0x1100, 32, Verified, "System text", "Shown when the panel needs an engineer reset."),
+		text("anti_code_reset", "Anti-code message", 0x1120, 32, Verified, "System text", "Shown when the panel needs an anti-code reset."),
+		text("service", "Service message", 0x1140, 32, Verified, "System text", "Shown when the panel needs a daytime (service) reset."),
+		text("location", "Location text", 0x1160, 32, Verified, "System text", "Where the panel is. The engineer sees it in Engineer utilities."),
+		text("printer_header", "Printer header", 0x11A0, 16, Inferred, "System text", "Printed at the top of log printouts and sent with SMS messages."),
+	}
+	for i := range 3 {
+		n := strconv.Itoa(i + 1)
+		fields = append(fields, text("part_arm_"+n, "Part arm "+n+" text", 0x1800+16*i, 16, Verified, "Part arm text",
+			"The name people pick part arm "+n+" by. The same for every area."))
+	}
+	for i := range 4 {
+		n := strconv.Itoa(i + 1)
+		fields = append(fields, text("custom_output_"+n, "Custom output "+n+" text", 0x1F80+16*i, 16, Inferred, "Custom output text",
+			"Shown on the keypads while custom output "+n+" is on. Outputs 3 and 4 also beep every 30 seconds for 3 minutes."))
+	}
+	return Resource{Key: "messages", Label: "Text", Count: 1, First: 1, Fields: fields}
 }
 
 func zoneTypes() []Option {
@@ -121,6 +280,12 @@ func areas(n int) []Option {
 		out[i] = Option{i + 1, string(rune('A' + i))}
 	}
 	return out
+}
+
+// tones are the sounder options the panel, keypads and expanders share, in key order.
+func tones() []Option {
+	return []Option{{1, "Fire tones"}, {2, "Alarm tones"}, {3, "Fault tones"}, {4, "Service tones"},
+		{5, "Entry tones"}, {6, "Exit tones"}, {7, "Chime tones"}}
 }
 
 // codeSet: an unprogrammed code is FF EE DD (pialarm's Wintex captures), or blank memory.

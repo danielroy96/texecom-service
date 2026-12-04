@@ -58,6 +58,20 @@ type Field struct {
 	// 0-7 and shown 1-8). Min and Max are in the shown values.
 	Offset int    `json:"-"`
 	Status Status `json:"status"`
+	// Ref is where the manual (INS176) and the keypad menu describe the setting, with its option
+	// number: "Area options 05", "System config 37".
+	Ref string `json:"ref,omitempty"`
+	// Section groups fields in the dashboard's editor ("Delays", "Bells"...).
+	Section string `json:"section,omitempty"`
+	// Addrs gives each item's address when they aren't evenly spaced (output banks), instead of
+	// Base + i*Stride.
+	Addrs []int `json:"-"`
+	// DecodeFn decodes fields whose bytes need more than a mask (an output's function). Such
+	// fields are read-only.
+	DecodeFn func([]byte) any `json:"-"`
+	// Derive computes a read-only value from the item's other fields (a user's type from their
+	// options). Derived fields have no bytes of their own (Size 0) and are decoded last.
+	Derive func(values map[string]any) any `json:"-"`
 	// When limits the field to items where another field has a value: wiring only applies to
 	// wired zones, device mode only to wireless ones.
 	When *Condition `json:"when,omitempty"`
@@ -71,17 +85,38 @@ type Condition struct {
 }
 
 // Addr is the field's address for item i (0-based).
-func (f Field) Addr(i int) int { return f.Base + i*f.Stride }
+func (f Field) Addr(i int) int {
+	if f.Addrs != nil {
+		return f.Addrs[i]
+	}
+	return f.Base + i*f.Stride
+}
+
+// Stored reports whether the field has bytes of its own (derived fields don't).
+func (f Field) Stored() bool { return f.Derive == nil }
+
+// Span is the [start, end) of the field's bytes across every item.
+func (f Field) Span(count int) (int, int) {
+	lo, hi := f.Addr(0), f.Addr(0)+f.Size
+	for i := 1; i < count; i++ {
+		lo, hi = min(lo, f.Addr(i)), max(hi, f.Addr(i)+f.Size)
+	}
+	return lo, hi
+}
 
 // Writable reports whether the API may change the field (writes also need gateway.writes on).
-func (f Field) Writable() bool { return f.Status == Verified && f.Kind != Secret }
+func (f Field) Writable() bool {
+	return f.Status == Verified && f.Kind != Secret && f.DecodeFn == nil && f.Derive == nil
+}
 
 type Resource struct {
-	Key    string  `json:"key"`
-	Label  string  `json:"label"`
-	Count  int     `json:"count"`
-	First  int     `json:"first"` // the number of item 0 as the panel shows it (zone 1, user 0)
-	Fields []Field `json:"fields"`
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Count int    `json:"count"`
+	First int    `json:"first"` // the number of item 0 as the panel shows it (zone 1, user 0)
+	// Names, when set, name each item (outputs come in banks: "Digi output 3").
+	Names  []string `json:"names,omitempty"`
+	Fields []Field  `json:"fields"`
 }
 
 func (r Resource) Field(key string) (Field, bool) {
@@ -99,9 +134,12 @@ func (r Resource) Index(number int) (int, bool) {
 	return i, i >= 0 && i < r.Count
 }
 
-// Log is the panel's event log: a ring of fixed-size records and a pointer to the next one
-// to be written (so also the oldest).
+// Log is one of the panel's event logs: a ring of fixed-size records and a pointer to the next
+// one to be written (so also the oldest). With no pointer (0), the records are listed in slot
+// order.
 type Log struct {
+	Key        string
+	Label      string
 	Pointer    int
 	Base       int
 	Entries    int
@@ -113,7 +151,19 @@ type Map struct {
 	Panel     string     // the model, as Connect reports it
 	Firmware  string     // the firmware it was checked on
 	Resources []Resource // in display order
-	Log       Log
+	Logs      []Log      // the first is the main (system) log
+	// Protected are secrets outside any resource (the UDL password, the Unique ID): never read
+	// out or written, like secret fields.
+	Protected [][2]int
+}
+
+func (m *Map) Log(key string) (Log, bool) {
+	for _, l := range m.Logs {
+		if l.Key == key {
+			return l, true
+		}
+	}
+	return Log{}, false
 }
 
 func (m *Map) Resource(key string) (Resource, bool) {
@@ -127,7 +177,7 @@ func (m *Map) Resource(key string) (Resource, bool) {
 
 // SecretRanges are the [start, end) addresses of every secret field.
 func (m *Map) SecretRanges() [][2]int {
-	var out [][2]int
+	out := slices.Clone(m.Protected)
 	for _, r := range m.Resources {
 		for _, f := range r.Fields {
 			if f.Kind == Secret {
@@ -175,6 +225,9 @@ func shift(mask uint16) int {
 
 // Decode turns the field's bytes into a JSON value.
 func (f Field) Decode(b []byte) any {
+	if f.DecodeFn != nil {
+		return f.DecodeFn(b)
+	}
 	switch f.Kind {
 	case Text:
 		s := strings.Map(func(r rune) rune {
@@ -204,6 +257,9 @@ func (f Field) Decode(b []byte) any {
 
 // Encode returns the field's new bytes, given its current ones (bits outside Mask are kept).
 func (f Field) Encode(current []byte, value any) ([]byte, error) {
+	if f.DecodeFn != nil || f.Derive != nil {
+		return nil, fmt.Errorf("%w: %s can't be written", ErrInvalid, f.Key)
+	}
 	out := slices.Clone(current)
 	put := func(v uint16) {
 		m := f.mask()

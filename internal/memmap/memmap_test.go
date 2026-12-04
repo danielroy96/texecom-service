@@ -2,6 +2,7 @@ package memmap_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
@@ -54,6 +55,30 @@ func TestDecodeFixture(t *testing.T) {
 		{"areas", "entry_time", 1, 45},
 		{"messages", "part_arm_1", 1, "Evening Arm"},
 		{"messages", "banner", 1, "Fake Panel"},
+		// From the real panel's tables (fakepanel/regions.go).
+		{"areas", "arming_mode", 1, 2},    // timed exit
+		{"areas", "bell_duration", 1, 10}, // area A's own, with area bell time on
+		{"areas", "bell_duration", 2, 15},
+		{"keypads", "zone_1", 1, 0},
+		{"expanders", "volume", 1, 4},
+		{"expanders", "aux_input", 1, 0},
+		{"system_timers", "soak_test", 1, 14},
+		{"system_timers", "keypad_lockout", 1, 90},
+		{"system_timers", "supervision", 1, 120},
+		{"system_config", "bell_type", 1, 0},   // SAB
+		{"system_config", "summer_time", 1, 0}, // automatic
+		{"system_config", "bell_timers", 1, 1}, // area bell time
+		{"system_config", "nvm", 1, 0},         // unlocked
+		{"system_config", "grade", 1, 0},       // grade 2
+		{"system_options", "clock_adjust", 1, 0},
+		{"users", "keyfob", 2, true},
+		{"users", "keyfob", 1, false},
+		{"wireless", "device_id", 1, "200001"},
+		{"wireless", "device_id", 5, ""},
+		{"outputs", "function", 1, "Area: Bell SAB"},
+		{"outputs", "function", 4, "System: Mains Power Off"}, // digi output 2
+		{"outputs", "function", 15, "Area: Fire Alarm"},       // com channel 1
+		{"comms", "sms_1", 1, "07700900123"},
 	} {
 		if got := decode(t, mem, tc.res, tc.key, tc.number); !memmap.Equal(got, tc.want) {
 			t.Errorf("%s %d %s: got %v, want %v", tc.res, tc.number, tc.key, got, tc.want)
@@ -70,6 +95,65 @@ func TestDecodeFixture(t *testing.T) {
 	}
 	if got := decode(t, mem, "zones", "attributes_2", 10).([]int); len(got) != 1 || got[0] != 6 {
 		t.Errorf("zone 10 attributes 2: %v, want [6] (auto re-arm, bit 5)", got)
+	}
+}
+
+func TestAreaOptionsAndTones(t *testing.T) {
+	mem := fakepanel.Fixture("udl123")
+	for key, want := range map[string][]int{"remote_arm": {1, 2, 3, 4}, "panel_tamper": {1}, "auto_arm": {}, "part_arm_enabled": {1, 2, 3, 4}} {
+		if got := decode(t, mem, "area_options", key, 1); !memmap.Equal(got, want) {
+			t.Errorf("area option %s: %v, want %v", key, got, want)
+		}
+	}
+	for _, c := range []struct{ res, key string }{{"system_options", "speaker_tones"}, {"expanders", "sounder"}} {
+		if got := decode(t, mem, c.res, c.key, 1).([]int); len(got) != 7 {
+			t.Errorf("%s.%s: %v, want every tone", c.res, c.key, got)
+		}
+	}
+}
+
+func TestUserTypes(t *testing.T) {
+	mem := fakepanel.Fixture("udl123")
+	r, _ := memmap.Elite64.Resource("users")
+	typ, _ := r.Field("type")
+	for number, want := range map[int]string{0: "Engineer", 1: "Master", 2: "Manager", 3: "Manager", 4: "Standard"} {
+		values := map[string]any{}
+		for _, f := range r.Fields {
+			if f.Stored() {
+				values[f.Key] = f.Decode(mem[f.Addr(number) : f.Addr(number)+f.Size])
+			}
+		}
+		if got := typ.Derive(values); got != want {
+			t.Errorf("user %d: %v, want %s", number, got, want)
+		}
+	}
+}
+
+func TestNothingNewIsWritable(t *testing.T) {
+	for _, r := range memmap.Elite64.Resources {
+		for _, f := range r.Fields {
+			if f.Writable() && (f.DecodeFn != nil || f.Derive != nil || f.Status != memmap.Verified) {
+				t.Errorf("%s.%s is writable", r.Key, f.Key)
+			}
+		}
+	}
+}
+
+func TestFieldsDontOverlapSecrets(t *testing.T) {
+	secrets := memmap.Elite64.SecretRanges()
+	for _, r := range memmap.Elite64.Resources {
+		for _, f := range r.Fields {
+			if f.Kind == memmap.Secret || !f.Stored() {
+				continue
+			}
+			for i := range r.Count {
+				for _, s := range secrets {
+					if f.Addr(i) < s[1] && s[0] < f.Addr(i)+f.Size {
+						t.Errorf("%s.%s item %d overlaps secret %x", r.Key, f.Key, i, s)
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -121,7 +205,7 @@ func TestEncodeValidates(t *testing.T) {
 		{name, cur, 5.0},
 		{typ, []byte{0}, 99.0},
 		{typ, []byte{0}, 1.5},
-		{exit, []byte{0, 0}, 301.0},
+		{exit, []byte{0, 0}, 1000.0},
 		{areas, []byte{0}, []any{5.0}},
 		{code, []byte{0, 0, 0}, "1234"},
 	} {
@@ -151,16 +235,32 @@ func TestOnlyVerifiedFieldsAreWritable(t *testing.T) {
 
 func TestSecretRangesCoverEveryCode(t *testing.T) {
 	rs := memmap.Ranges(memmap.Elite64.SecretRanges())
-	if len(rs) != 1 || rs[0] != [2]int{0x4190, 0x4190 + 50*3} {
+	// Codes, then keyfobs straight after: one range. Plus the map's own protected ranges.
+	want := [][2]int{{0x1668, 0x1680}, {0x4190, 0x4226 + 50*4}, {0x5CF4, 0x5D14}, {0x5E4A, 0x5E62}, {0x72C4, 0x72D4}}
+	if !slices.Equal(rs, want) {
 		t.Errorf("got %x", rs)
 	}
 }
 
 func TestEveryFieldFitsInConfigMemory(t *testing.T) {
 	for _, r := range memmap.Elite64.Resources {
+		if r.Names != nil && len(r.Names) != r.Count {
+			t.Errorf("%s: %d names for %d items", r.Key, len(r.Names), r.Count)
+		}
+		keys := map[string]bool{}
 		for _, f := range r.Fields {
-			if end := f.Addr(r.Count-1) + f.Size; end > 0x8000 || f.Addr(0) < 0 {
-				t.Errorf("%s.%s ends at %#x", r.Key, f.Key, end)
+			if keys[f.Key] {
+				t.Errorf("%s.%s twice", r.Key, f.Key)
+			}
+			keys[f.Key] = true
+			if f.Addrs != nil && len(f.Addrs) != r.Count {
+				t.Errorf("%s.%s: %d addresses for %d items", r.Key, f.Key, len(f.Addrs), r.Count)
+			}
+			if !f.Stored() {
+				continue
+			}
+			if lo, hi := f.Span(r.Count); hi > 0x8000 || lo < 0 {
+				t.Errorf("%s.%s spans %#x-%#x", r.Key, f.Key, lo, hi)
 			}
 		}
 	}

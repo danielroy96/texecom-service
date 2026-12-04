@@ -10,6 +10,7 @@ package fakepanel
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"log/slog"
 	"net"
 	"slices"
@@ -284,6 +285,35 @@ func put(mem []byte, addr int, s string, size int) {
 // codes and the given UDL password in its real place.
 func Fixture(password string) []byte {
 	m := make([]byte, udl.ConfigSize)
+	for _, r := range realRegions {
+		b, err := hex.DecodeString(r.hex)
+		if err != nil {
+			panic(err)
+		}
+		copy(m[r.addr:], b)
+	}
+	// Text that's blank on the real panel: spaces, not zeros.
+	for _, t := range [][2]int{{0x05E8, 64}, {0x0D58, 30}, {0x0E50, 256}, {0x11A0, 16}, {0x1A30, 32}, {0x1F80, 64}} {
+		put(m, t[0], "", t[1])
+	}
+	put(m, 0x1A30, "07700900123", 16) // an SMS number (Ofcom's drama range)
+	// Keyfobs for users 2-4, none for the rest; four learned Ricochet devices.
+	for u := range 50 {
+		copy(m[0x4226+4*u:], []byte{0xFF, 0xFF, 0xFF, 0xFF})
+	}
+	for u, id := range map[int][]byte{2: {0xA1, 0xB2, 0xC3, 0xD4}, 3: {0xA1, 0xB2, 0xC3, 0xD5}, 4: {0xA1, 0xB2, 0xC3, 0xD6}} {
+		copy(m[0x4226+4*u:], id)
+	}
+	for i := range 32 {
+		copy(m[0x51EA+3*i:], []byte{0xFF, 0xFF, 0xFF})
+	}
+	copy(m[0x51EA:], []byte{0x20, 0x00, 0x01, 0x02, 0x3C, 0x01, 0x02, 0x3C, 0x02, 0x02, 0x3C, 0x03})
+	// Secrets outside any resource: the Unique ID, the second code table and module PINs.
+	copy(m[0x5CF4:], []byte("UNIQUE-ID-AND-RADIO-KEY-32-BYTES"))
+	for i := range 8 {
+		copy(m[0x5E4A+3*i:], []byte{0x12, 0x34, 0xDD})
+	}
+	copy(m[0x72C4:], []byte("999999\x00\x004321"))
 	for z := range 80 {
 		m[zoneAreas+z] = 0x01 // area A
 		m[0xF0+z] = 0x02      // double pole / EOL
@@ -341,5 +371,13 @@ func Fixture(password string) []byte {
 		copy(m[0x2000+8*i:], bytes.Repeat([]byte{0xFF}, 8))
 	}
 	binary.LittleEndian.PutUint16(m[0x1FFE:], 3)
+	// The mandatory log (arming and disarming, pointer after two) and the alarm log (one tamper).
+	for i := range 520 {
+		copy(m[0x2FA0+8*i:], bytes.Repeat([]byte{0xFF}, 8))
+	}
+	copy(m[0x2FA0:], append([]byte{37, 6, 2, 1}, stamp(26, 12, 2, 8, 24, 15)...))
+	copy(m[0x2FA8:], append([]byte{37, 5, 2, 1}, stamp(26, 12, 2, 17, 2, 9)...))
+	binary.LittleEndian.PutUint16(m[0x1FC8:], 2)
+	copy(m[0x3F40:], append([]byte{68, 11, 10, 0}, stamp(26, 2, 2, 17, 58, 26)...))
 	return m
 }

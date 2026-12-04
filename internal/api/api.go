@@ -10,7 +10,7 @@
 //	GET   /v1/config/{res}          every item of a resource, decoded (?fresh=1 skips the cache)
 //	GET   /v1/config/{res}/{n}      one item
 //	PATCH /v1/config/{res}/{n}      {"values": {...}, "expect": {...}}: change verified fields
-//	GET   /v1/log                   the panel's stored event log, newest first
+//	GET   /v1/log[?log=key]         one of the panel's stored logs (schema "logs"), newest first
 //	POST  /v1/raw/read              {"region", "address", "length"}: bytes, secrets zeroed
 //
 // Safety: secrets never leave the service (secret fields decode to "is it set"; raw reads zero
@@ -255,8 +255,12 @@ func (s *Server) schema(w http.ResponseWriter, r *http.Request) error {
 		}
 		out = append(out, rr)
 	}
+	logs := []map[string]any{}
+	for _, l := range m.Logs {
+		logs = append(logs, map[string]any{"key": l.Key, "label": l.Label, "capacity": l.Entries})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"panel": m.Panel, "firmware": m.Firmware,
-		"writes": s.writes, "resources": out})
+		"writes": s.writes, "resources": out, "logs": logs})
 	return nil
 }
 
@@ -294,11 +298,19 @@ func maxAge(r *http.Request) time.Duration {
 func (s *Server) readItem(ctx context.Context, res memmap.Resource, i int, age time.Duration, p link.Priority) (map[string]any, error) {
 	values := map[string]any{}
 	for _, f := range res.Fields {
+		if !f.Stored() {
+			continue
+		}
 		b, err := s.mem.Read(ctx, p, f.Addr(i), f.Size, age)
 		if err != nil {
 			return nil, err
 		}
 		values[f.Key] = f.Decode(b)
+	}
+	for _, f := range res.Fields {
+		if !f.Stored() {
+			values[f.Key] = f.Derive(values)
+		}
 	}
 	return map[string]any{"number": res.First + i, "values": values}, nil
 }
@@ -311,7 +323,11 @@ func (s *Server) listItems(w http.ResponseWriter, r *http.Request) error {
 	age := maxAge(r)
 	// Read each field's whole table in one go: far fewer requests than item by item.
 	for _, f := range res.Fields {
-		if _, err := s.mem.Read(r.Context(), link.Normal, f.Addr(0), f.Addr(res.Count-1)+f.Size-f.Addr(0), age); err != nil {
+		if !f.Stored() {
+			continue
+		}
+		lo, hi := f.Span(res.Count)
+		if _, err := s.mem.Read(r.Context(), link.Normal, lo, hi-lo, age); err != nil {
 			return err
 		}
 	}
@@ -482,20 +498,33 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	lg := m.Log
+	key := r.URL.Query().Get("log")
+	if key == "" {
+		key = m.Logs[0].Key
+	}
+	lg, ok := m.Log(key)
+	if !ok {
+		return httpError{http.StatusNotFound, "no such log", nil}
+	}
 	age := maxAge(r)
-	ptr, err := s.mem.Read(r.Context(), link.Normal, lg.Pointer, 2, age)
-	if err != nil {
-		return err
+	next := 0
+	if lg.Pointer != 0 {
+		ptr, err := s.mem.Read(r.Context(), link.Normal, lg.Pointer, 2, age)
+		if err != nil {
+			return err
+		}
+		next = int(ptr[0]) | int(ptr[1])<<8
 	}
 	data, err := s.mem.Read(r.Context(), link.Low, lg.Base, lg.Entries*lg.RecordSize, age)
 	if err != nil {
 		return err
 	}
-	next := int(ptr[0]) | int(ptr[1])<<8
 	entries := []map[string]any{}
 	for k := 1; k <= lg.Entries; k++ { // newest first: the one before the pointer
 		i := ((next-k)%lg.Entries + lg.Entries) % lg.Entries
+		if lg.Pointer == 0 {
+			i = k - 1
+		}
 		rec := data[i*lg.RecordSize : (i+1)*lg.RecordSize]
 		if blank(rec) {
 			continue
@@ -504,7 +533,8 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) error {
 		entries = append(entries, map[string]any{"slot": i, "code": e.Code, "name": e.Name,
 			"group": e.Group, "parameter": e.Parameter, "areas": e.Areas, "panel_time": e.Timestamp})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"pointer": next, "capacity": lg.Entries, "entries": entries})
+	writeJSON(w, http.StatusOK, map[string]any{"log": lg.Key, "label": lg.Label, "ordered": lg.Pointer != 0,
+		"pointer": next, "capacity": lg.Entries, "entries": entries})
 	return nil
 }
 

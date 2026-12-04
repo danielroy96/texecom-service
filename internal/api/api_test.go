@@ -234,8 +234,14 @@ func TestSecretsNeverLeave(t *testing.T) {
 	if string(data[0x6190:0x619A]) != "Front Door" {
 		t.Error("the rest should be intact")
 	}
+	for _, secret := range [][]byte{[]byte("UNIQUE-ID"), []byte("999999"), {0xA1, 0xB2, 0xC3}, {0x12, 0x34, 0xDD}} {
+		if bytes.Contains(data, secret) {
+			t.Errorf("%q in the raw read", secret)
+		}
+	}
+	// The UDL password, codes and keyfobs, the Unique ID, the second code table, module PINs.
 	red := raw["redacted"].([]any)
-	if len(red) != 2 {
+	if len(red) != 5 {
 		t.Errorf("redacted %v", red)
 	}
 	if code, _ := r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "flash", "address": 0, "length": 1}, token); code != 400 {
@@ -247,6 +253,41 @@ func TestSecretsNeverLeave(t *testing.T) {
 	code, live := r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "live", "address": 0, "length": 16}, token)
 	if code != 200 || len(live["redacted"].([]any)) != 0 {
 		t.Errorf("live read %d %v", code, live)
+	}
+}
+
+func TestOtherLogs(t *testing.T) {
+	r := start(t, false)
+	_, schema := r.get(t, "/v1/schema")
+	if logs := schema["logs"].([]any); len(logs) != 3 {
+		t.Fatalf("logs %v", logs)
+	}
+	_, m := r.get(t, "/v1/log?log=mandatory")
+	entries := m["entries"].([]any)
+	if len(entries) != 2 || entries[0].(map[string]any)["panel_time"] != "2026-12-02 17:02:09" || m["ordered"] != true {
+		t.Errorf("mandatory log %v", m)
+	}
+	_, a := r.get(t, "/v1/log?log=alarm")
+	if entries := a["entries"].([]any); len(entries) != 1 || a["ordered"] != false {
+		t.Errorf("alarm log %v", a)
+	}
+	if code, _ := r.get(t, "/v1/log?log=nope"); code != 404 {
+		t.Errorf("unknown log: %d", code)
+	}
+}
+
+func TestDerivedAndBankedFields(t *testing.T) {
+	r := start(t, false)
+	_, users := r.get(t, "/v1/config/users")
+	if v := users["items"].([]any)[2].(map[string]any)["values"].(map[string]any); v["type"] != "Manager" || v["keyfob"] != true {
+		t.Errorf("user 2 %v", v)
+	}
+	_, outs := r.get(t, "/v1/config/outputs")
+	if items := outs["items"].([]any); len(items) != 30 || items[0].(map[string]any)["values"].(map[string]any)["function"] != "Area: Bell SAB" {
+		t.Errorf("outputs %v", items[0])
+	}
+	if code, _ := r.call(t, "PATCH", "/v1/config/users/2", map[string]any{"values": map[string]any{"type": "Master"}}, token); code == 200 {
+		t.Error("a derived field was written")
 	}
 }
 

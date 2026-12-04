@@ -1,0 +1,254 @@
+package memmap
+
+import (
+	"fmt"
+	"strconv"
+)
+
+// Area programming, global options and communications on the Elite 64. All inferred: decoded
+// from this panel's memory against the manual (INS176 sections 5.2, 5.3 and 5.7), with the
+// evidence in docs/memory-map.md.
+
+// areaOptions: 2-byte area masks from 0x0DD8, one per option, in the manual's order. The
+// defaults fit: Remote arm and disarm, Panel speaker and Bell output for every area, the panel,
+// bell and aux tampers for area A.
+func areaOptions() Resource {
+	type opt struct {
+		n                     int
+		key, label, sec, help string
+	}
+	opts := []opt{
+		{30, "part_arm_enabled", "Part arm enabled", "Part arming", "These areas can be part armed."},
+		{0, "auto_part_arm", "Auto part arm", "Part arming", "Arms fully if an entry/exit zone opens during the exit time, and part arm 1 if not."},
+		{1, "part_arm_instant", "Part arm instant", "Part arming", "Part arming is instant instead of using the exit delay."},
+		{2, "part_arm_silent", "Part arm silent", "Part arming", "No exit tones when part arming."},
+		{24, "log_part_omits", "Log part omits", "Part arming", "When part armed, the zones left out are written to the log."},
+		{22, "auto_arm", "Auto arm areas", "Arming", "After disarming, the area arms itself once nothing has moved for the auto arm delay (System timers)."},
+		{23, "area_a_foyer", "Area A foyer", "Arming", "Area A arms itself once all these areas are armed, and disarms when any of them disarms."},
+		{25, "multi_knock", "Multi knock area", "Arming", "Double-knock zones need the System options' multiple knock count instead of two."},
+		{32, "fob_after_entry", "FOB after entry", "Arming", "A keyfob can only disarm once the entry delay has started."},
+		{39, "no_arming_before", "No arming before B, C, D", "Arming", "Area A can't arm until these areas are armed (a vault before the strong room, before reception, for instance)."},
+		{3, "remote_arm", "Remote arm", "Remote control", "Can be armed from Wintex or an app."},
+		{4, "remote_disarm", "Remote disarm", "Remote control", "Can be disarmed from Wintex or an app."},
+		{26, "udl_keypad", "UDL keypad", "Remote control", "Can be controlled from Wintex's on-line keypad."},
+		{5, "panel_tamper", "Panel tamper", "Tampers", "Opening the panel's lid causes a tamper alarm in these areas."},
+		{6, "bell_tamper", "Bell tamper", "Tampers", "A break in the bell tamper loop causes a tamper alarm in these areas."},
+		{7, "aux_tamper", "Auxiliary tamper", "Tampers", "A break in the auxiliary tamper loop causes a tamper alarm in these areas."},
+		{8, "panel_speaker", "Panel speaker", "Sounders", "The panel's speaker sounds for these areas' alarms, entry and exit."},
+		{9, "bell_output", "Bell & strobe output", "Sounders", "The panel's Bell and Strobe outputs work for these areas' alarms."},
+		{31, "bell_squawk", "Bell squawk", "Sounders", "The bell sounds once when these areas fully arm, twice on disarming, and five times on disarming after an alarm."},
+		{27, "auto_chime", "Auto chime (C2A)", "Sounders", "Chime only works while custom output 2 stage A is on, rather than when someone turns chime on."},
+		{34, "two_wire_smoke", "2-wire smoke", "Sounders", "A 2-wire smoke detector raises a fire alarm in these areas."},
+		{10, "alarms_engineer_reset", "Alarms engineer reset", "Resets", "After an intruder alarm, only an engineer code (or the anti-code, if allowed) can reset these areas."},
+		{11, "confirmed_reset", "Confirmed reset", "Resets", "After a confirmed alarm, only an engineer code (or the anti-code, if allowed) can reset these areas."},
+		{12, "tamper_engineer_reset", "Tamper engineer reset", "Resets", "After a tamper alarm while unarmed, only an engineer code (or the anti-code) can reset these areas."},
+		{13, "anti_code_reset", "Anti-code reset", "Resets", "The anti-code can reset these areas as well as an engineer code. Needs Alarms engineer reset too."},
+		{35, "faults_engineer_reset", "Faults engineer reset", "Resets", "After any fault, only an engineer code (or the anti-code) can reset these areas."},
+		{36, "no_ats_engineer_reset", "No ATS engineer reset", "Resets", "After a No ATS available fault, only an engineer code (or the anti-code) can reset these areas."},
+		{37, "ac_fail_engineer_reset", "AC fail engineer reset", "Resets", "After a mains failure, only an engineer code (or the anti-code) can reset these areas."},
+		{16, "ac_mains_fail", "AC mains fail", "Faults", "A mains failure shows on the keypads and gives a service tone every minute in these areas until someone acknowledges it."},
+		{17, "arm_with_ac_fail", "Arm with AC fail", "Faults", "These areas can still be armed during a mains failure."},
+		{14, "ats_path_faults", "ATS path faults", "Faults", "A fault on the alarm transmission system shows on the keypads and gives a service tone every 30 seconds in these areas."},
+		{15, "arm_with_no_ats", "Arm with no ATS", "Faults", "These areas can still be armed during an alarm transmission system fault."},
+		{38, "mask_when_armed", "Mask when armed", "Faults", "A detector being masked while armed registers a masking fault."},
+		{18, "full_arm_comms", "Full arm coms", "Reporting", "Intruder alarms while fully armed are reported to the alarm receiving centre."},
+		{19, "part_arm_comms", "Part arm coms", "Reporting", "Intruder alarms while part armed are reported to the alarm receiving centre."},
+		{20, "unarmed_fire_comms", "Unarm fire coms", "Reporting", "Fire alarms while unarmed are reported. They're always reported while armed."},
+		{21, "unarmed_tamper_comms", "Unarm tamper coms", "Reporting", "24-hour and tamper alarms and faults while unarmed are reported. They're always reported while armed."},
+		{28, "confirm_in_entry", "Confirm in entry", "Reporting", "Confirmed alarms during the entry delay are reported. DD 243 needs this off."},
+		{29, "confirm_after_entry", "Confirm after entry", "Reporting", "Confirmation is turned back on once the entry delay ends. DD 243 allows it only when people disarm with a fob, tag or similar."},
+		{33, "armed_means_comms", "Armed = coms", "Reporting", "Reporting and alarm outputs for every area only work once all of these areas are armed."},
+	}
+	fields := make([]Field, 0, len(opts))
+	for _, o := range opts {
+		fields = append(fields, Field{Key: o.key, Label: o.label, Kind: Bitmask, Base: 0x0DD8 + 2*o.n, Size: 2,
+			Options: areas(4), Status: Inferred, Section: o.sec, Help: o.help, Ref: fmt.Sprintf("Area options %02d", o.n)})
+	}
+	return Resource{Key: "area_options", Label: "Area options", Count: 1, First: 1, Fields: fields}
+}
+
+func suites() Resource {
+	return Resource{Key: "suites", Label: "Arm suites", Count: 4, First: 1, Fields: []Field{
+		{Key: "name", Label: "Area suite text", Kind: Text, Base: 0x05E8, Stride: 16, Size: 16, Status: Inferred,
+			Ref: "Area suite text", Help: "Lets people pick the suite by name, such as Bedtime setting."},
+		{Key: "areas", Label: "Areas", Kind: Bitmask, Base: 0x1830, Stride: 2, Size: 2, Options: areas(4), Status: Inferred,
+			Ref: "Area arm suites", Help: "The areas the suite arms together. A keypad without Use keypad areas controls the suite with its number."},
+	}}
+}
+
+func systemTimers() Resource {
+	type timer struct {
+		n                           int
+		key, label, unit, sec, help string
+	}
+	timers := []timer{
+		{0, "exit_settle", "Exit settle time", "s", "Arming", "With Entry/Exit or Exit terminator arming, how long detectors on the way out get to settle before the area arms."},
+		{8, "defer_arming", "Defer arming by", "min", "Arming", "When someone enters a code as an area starts to time-arm, how long to put it off."},
+		{9, "auto_arm", "Auto arm delay", "min", "Arming", "For Auto arm areas: how long with no movement before the area arms itself."},
+		{1, "global_bell_delay", "Global bell delay", "min", "Bells and alarms", "The wait between an intruder alarm and the bell. Used when System config option 05 is Global bell time."},
+		{2, "global_bell_duration", "Global bell duration", "min", "Bells and alarms", "How long the bell sounds. Used when System config option 05 is Global bell time."},
+		{6, "abort", "Abort delay", "s", "Bells and alarms", "Disarming within this time after an intruder alarm reports an abort."},
+		{26, "confirmation", "Confirmation delay", "min", "Bells and alarms", "After an intruder alarm, a second zone within this time is a confirmed alarm."},
+		{34, "confirmed_pa", "Confirmed PA timer", "min", "Bells and alarms", "After a panic alarm, a second PA zone within this time is a confirmed PA."},
+		{30, "fire_bell", "Fire bell delay", "s", "Bells and alarms", "After a fire alarm in one area, the sounders in every area start once this time passes."},
+		{31, "forced_entry", "Forced entry delay", "s", "Bells and alarms", "After a guard zone activates, entry/exit zones with the Entry/Exit 2 attribute act as guard zones for this long."},
+		{3, "double_knock", "Double knock delay", "s", "Zones", "Double-knock zones alarm when they activate twice within this time, or stay active for all of it."},
+		{4, "beam_pair", "Beam pair time", "s", "Zones", "Beam-pair zones alarm when another in the same area activates within this time."},
+		{5, "activity", "Activity delay", "h", "Zones", "Zones with the Activity attribute must activate within this time, or a fault shows when arming."},
+		{24, "zone_response", "Zone response", "", "Zones", "How long a Quick response zone has to be active to count."},
+		{27, "warning", "Warning delay", "s", "Zones", "A custom zone with Warning required that's still active after this time gives a warning tone or alarm."},
+		{18, "soak_test", "Soak test time", "days", "Zones", "How long zones with the On test attribute stay on test."},
+		{7, "courtesy", "Courtesy time", "s", "Outputs", "How long the Courtesy output stays on after the keypad is used or entry starts."},
+		{11, "pulse_1", "Pulse period 1", "s", "Outputs", "How long outputs with the Pulse period 1 attribute stay on."},
+		{12, "pulse_2", "Pulse period 2", "s", "Outputs", "How long outputs with the Pulse period 2 attribute stay on."},
+		{13, "pulse_3", "Pulse period 3", "s", "Outputs", "How long outputs with the Pulse period 3 attribute stay on."},
+		{21, "min_random", "Min. random time", "min", "Outputs", "The shortest time an output with the Random attribute stays on."},
+		{22, "max_random", "Max. random time", "min", "Outputs", "The longest time an output with the Random attribute stays on."},
+		{23, "door_strike", "Door strike time", "s", "Outputs", "How long Door strike outputs open for when a door-strike code is entered."},
+		{15, "ac_off", "AC off delay", "min", "Power and service", "The wait between a mains failure and the keypads warning about it."},
+		{16, "battery_test_period", "Battery test period", "h", "Power and service", "How often the panel tests the standby battery."},
+		{17, "battery_test_time", "Battery test time", "min", "Power and service", "How long each battery test lasts."},
+		{19, "service_interval", "Service interval", "", "Power and service", "How often the panel asks for a service. 0 turns it off."},
+		{14, "ats_fault", "ATS fault delay", "s", "Communications", "The wait between a line or transmission fault and the keypads warning about it."},
+		{20, "test_call", "Test call every", "h", "Communications", "How often to send a test call to the alarm receiving centre: 24 is daily. 0 turns it off."},
+		{33, "poll_ip", "Poll IP every", "s", "Communications", "How often a ComIP polls the alarm receiving centre."},
+		{10, "menu_timeout", "Menu time out", "s", "Keypads", "How long a keypad stays in a menu with nothing pressed."},
+		{25, "keypad_pa_delay", "Keypad PA delay", "s", "Keypads", "For keypads with PA is delayed: a code within this time cancels a 1 and 3 panic alarm."},
+		{28, "keypad_lockout", "Keypad lock time", "s", "Keypads", "How long a keypad locks after too many wrong codes, when code tampers lock the keypad."},
+		{29, "engineer_logoff", "Engineer log off delay", "min", "Keypads", "The engineer is logged off automatically after this long, unless there are tamper faults."},
+		{32, "supervision", "Supervision time", "min", "Wireless", "How often Ricochet devices must report in before they're missing."},
+	}
+	fields := make([]Field, 0, len(timers))
+	for _, t := range timers {
+		addr := 0x1020 + 2*t.n
+		if t.n >= 32 {
+			addr = 0x1B50 + 2*(t.n-32)
+		}
+		fields = append(fields, Field{Key: t.key, Label: t.label, Kind: Int, Base: addr, Size: 2, Min: 0, Max: 999,
+			Unit: t.unit, Status: Inferred, Section: t.sec, Help: t.help, Ref: fmt.Sprintf("System timers %02d", t.n)})
+	}
+	return Resource{Key: "system_timers", Label: "System timers", Count: 1, First: 1, Fields: fields}
+}
+
+// systemConfig: 59 two-way options as bits from 0x1070. A clear bit is the manual's first
+// choice: option 01 reads Bell is an SAB (panel output 1 is a Bell SAB), 03 Auto BST, 05 Area
+// bell time (area A's bell duration differs from the global one), 09 NVM unlocked.
+func systemConfig() Resource {
+	type cfg struct {
+		n                  int
+		key, label, sec    string
+		first, second, hlp string
+	}
+	opts := []cfg{
+		{0, "arm_fail_bell", "Arm fail", "Bells and sounders", "No bell on arm fail", "Bell on arm fail", "If an area fails to arm: an internal alarm and the strobe, or also the bell for 10 seconds."},
+		{1, "bell_type", "Bell type", "Bells and sounders", "SAB (applies 0 V when active)", "SCB (removes 0 V when active)", "How the panel's Bell output drives the external sounder."},
+		{5, "bell_timers", "Bell timers", "Bells and sounders", "Global bell time", "Area bell time", "Global: the global bell delay and duration in System timers. Area: each area's own, in Areas."},
+		{26, "bell_trigger", "Bell starts on", "Bells and sounders", "First alarm", "Confirmed (second) alarm", ""},
+		{27, "sounder_trigger", "Internal sounders start on", "Bells and sounders", "First alarm", "Confirmed (second) alarm", ""},
+		{55, "part_arm_squawk", "Bell squawk on part arm", "Bells and sounders", "Yes", "No", ""},
+		{2, "clock", "Clock", "Clock", "24-hour", "12-hour", ""},
+		{3, "summer_time", "Summer time", "Clock", "Automatic BST/GMT", "Manual", "Automatic: an hour forward on the last Sunday in March and back on the last Sunday in October."},
+		{31, "clock_source", "Clock source", "Clock", "Mains (50 Hz)", "Crystal", ""},
+		{4, "armed_areas", "When part armed", "Keypads", "Show armed areas", "Hide armed areas", "Whether armed areas and alarm information show before a code is entered."},
+		{11, "chime_display", "Chime 2 and 3", "Keypads", "Tone only", "Tone and zone number", ""},
+		{18, "area_names", "Area names", "Keypads", "A to H and I to P", "1 to 8 and I to P", ""},
+		{20, "text_entry", "Text editing", "Keypads", "Predictive", "Manual", ""},
+		{33, "armed_text", "Armed areas show as", "Keypads", "Letters", "Area text", "On the keypad's bottom line, such as Armed: AB.D or Armed: Garage."},
+		{34, "en50131", "EN 50131 display", "Keypads", "Enabled", "Disabled", "Enabled: keypads show only the time, date and banner, and alerts only after a code. The bell doesn't sound for an alarm during entry."},
+		{36, "keypad_scope", "Keypads show", "Keypads", "All areas", "Their own areas", ""},
+		{56, "open_zones", "Open zones on keypads", "Keypads", "Hidden", "Shown", ""},
+		{6, "omit_24h", "Omitting 24-hour zones", "Omitting and arming", "From any keypad", "Only from keypads in the zone's areas", ""},
+		{7, "omits", "Omitted zones", "Omitting and arming", "Reinstated on disarm", "Stay omitted", "Whether omitted zones come back automatically when their area is next disarmed."},
+		{12, "omit_tampers", "Omitting tampers", "Omitting and arming", "Allowed", "Not allowed", "EN 50131 grades 2 and 3 need Not allowed."},
+		{14, "activity_fault", "Activity faults", "Omitting and arming", "Warn, still arm", "Prevent arming", "When a zone with the Activity attribute hasn't activated within the activity delay."},
+		{15, "exit_errors", "Open zones when arming", "Omitting and arming", "Exit carries on with a warning", "Exit waits until they close", ""},
+		{43, "soak_warning", "Soak test warning when arming", "Omitting and arming", "Shown", "Not shown", ""},
+		{44, "fob_battery", "Low keyfob battery when arming", "Omitting and arming", "Warn and ask to confirm", "Only log it", ""},
+		{58, "remote_arming", "Remote arming", "Omitting and arming", "Instant", "Timed (exit delay)", "From Wintex or the apps. IA1501 and PD 6662 need Timed."},
+		{9, "nvm", "Factory reset (NVM)", "Security", "Unlocked", "Locked", "Locked: the factory restart button can't reload defaults, so a lost engineer code means a new board."},
+		{10, "engineer_access", "Engineer access", "Security", "Needs a user to authorise it", "Engineer code alone", ""},
+		{16, "code_tampers", "Code tampers", "Security", "Enabled (24 wrong key presses)", "Disabled", ""},
+		{17, "code_tamper_response", "Code tamper response", "Security", "Tamper alarm", "Keypad lockout", "Keypad lockout uses the keypad lock time in System timers."},
+		{19, "engineer_areas", "Engineer area select", "Security", "Automatic: all zones and tampers off", "Manual: only the chosen areas", "What's disabled while the engineer is in the programming menu."},
+		{37, "grade", "Panel grade", "Security", "Grade 2", "Grade 3", "Grade 3 makes codes 5 or 6 digits and the anti-code 6 digits."},
+		{52, "code_lockout", "Wrong codes", "Security", "Lock the keypad for 90 s after 10", "No lockout", ""},
+		{53, "pd6662_2010", "PD 6662:2010", "Security", "Enabled", "Disabled (PD 6662:2004)", ""},
+		{21, "short_circuit", "Zone short circuit", "Zones", "Tamper", "Active", ""},
+		{35, "confirm_zones", "Confirmation after entry", "Zones", "One more zone", "Two more zones", "How many more zones must activate after the entry delay for a confirmed alarm."},
+		{39, "armed_mask", "Masking while armed", "Zones", "Fault", "Alarm", ""},
+		{42, "expander_loss", "Lost expander", "Zones", "Tamper alarm, and its zones", "Tamper or fault only", ""},
+		{45, "entry_stray", "Entry stray", "Zones", "Enabled", "Disabled", "For BS 8243 or EN 50131-1; option 46 chooses which."},
+		{46, "bs_entry_stray", "BS entry stray", "Zones", "Enabled", "Disabled", "A second alarm during the notification period ends it at once, sending a confirmed alarm."},
+		{47, "tamper_confirm", "Tamper after an alarm from the same device", "Zones", "Doesn't confirm", "Confirms", ""},
+		{50, "confirmed_holdup", "Confirmed hold-up (PA)", "Zones", "Enabled", "Disabled", "A second PA, a tamper or a multi-action PA within the confirmed PA timer gives a confirmed PA."},
+		{8, "comms_delay", "Comms delay when fully armed", "Reporting", "Report at once", "Wait for the comms delay", ""},
+		{24, "test_call", "Test calls", "Reporting", "Every Test call period", "When control timer 4 starts", ""},
+		{28, "confirmed_report", "Confirmed alarms are reported", "Reporting", "At once", "After the abort delay", ""},
+		{29, "abort_reset", "An aborted alarm can be reset by", "Reporting", "Engineer or anti-code", "Any user", ""},
+		{51, "log_limit", "Log events from one source", "Reporting", "At most 3", "No limit", ""},
+		{38, "fob_pa", "Keyfob panic (buttons 1 and 2)", "Wireless", "Disabled", "Enabled", ""},
+		{40, "fob_pa_sound", "Keyfob panic alarm", "Wireless", "Audible", "Silent", ""},
+		{48, "fob_arming", "Keyfob arming", "Wireless", "Two steps", "One step", ""},
+		{49, "fob_second_step", "Keyfob arming's second step", "Wireless", "A guard access zone", "Confirm on a keypad", "Only with two-step keyfob arming."},
+		{25, "battery_test", "Battery test", "Power", "Timed", "On disarm, or when timed", ""},
+		{41, "psu_battery", "PSU200XP battery faults", "Power", "Monitored", "Not monitored", ""},
+		{54, "aux_input", "Panel aux input", "Power", "Tamper", "Fault", ""},
+		{57, "battery_replacement", "Battery replacement mode", "Power", "Off", "In the master user's menu", ""},
+		{13, "printing", "Printing", "Other", "As events happen", "Only when asked", ""},
+		{32, "print_width", "Printer", "Other", "80 columns", "40 columns", ""},
+		{22, "rr_input", "R/R input", "Other", "Reset only", "Silence, then reset", ""},
+		{23, "user_code_output", "User code outputs", "Other", "Pulse for the door strike time", "Toggle on and off", ""},
+		{30, "av_output", "AV module outputs", "Other", "On automatically", "On manually", "Whether choosing a microphone remotely turns its output on."},
+	}
+	fields := make([]Field, 0, len(opts))
+	for _, o := range opts {
+		fields = append(fields, Field{Key: o.key, Label: o.label, Kind: Enum, Base: 0x1070 + o.n/8, Size: 1,
+			Mask: 1 << (o.n % 8), Options: []Option{{0, o.first}, {1, o.second}}, Status: Inferred,
+			Section: o.sec, Help: o.hlp, Ref: fmt.Sprintf("System config %02d", o.n)})
+	}
+	return Resource{Key: "system_config", Label: "System config", Count: 1, First: 1, Fields: fields}
+}
+
+func systemOptions() Resource {
+	opt := func(n int, key, label, sec, help string) Field {
+		return Field{Key: key, Label: label, Kind: Int, Base: 0x1078 + n, Size: 1, Min: 0, Max: 255,
+			Status: Inferred, Section: sec, Help: help, Ref: "System options " + strconv.Itoa(n)}
+	}
+	advisory := opt(0, "advisory_volume", "Advisory volume", "Panel speaker", "Entry, exit and warning tones from the panel's loudspeakers: 1 quietest, 8 loudest. Alarms are always full volume.")
+	advisory.Offset, advisory.Min, advisory.Max = 1, 1, 8
+	chime := opt(1, "chime_volume", "Chime volume", "Panel speaker", "Chime tones from every loudspeaker: 1 quietest, 8 loudest.")
+	chime.Offset, chime.Min, chime.Max = 1, 1, 8
+	clock := opt(5, "clock_adjust", "Clock adjustment", "Clock", "Corrects the clock by this many seconds every midnight.")
+	clock.Offset, clock.Min, clock.Max, clock.Unit = -50, -50, 50, "s a day"
+	return Resource{Key: "system_options", Label: "System options", Count: 1, First: 1, Fields: []Field{
+		advisory,
+		chime,
+		{Key: "speaker_tones", Label: "Speaker tones", Kind: Bitmask, Base: 0x1A71, Size: 1, Options: tones(), Status: Inferred,
+			Section: "Panel speaker", Ref: "Speaker tones", Help: "The tones the panel's own speaker plays."},
+		opt(2, "rearms", "Number of re-arms", "Alarms", "How many times a zone re-arms after alarms before it's locked out."),
+		opt(3, "anti_code_resets", "Anti-code resets", "Alarms", "How many anti-code resets are allowed before only an engineer can reset. The count clears monthly or when the engineer code is used."),
+		opt(4, "multiple_knocks", "Multiple knocks", "Alarms", "How many times a double-knock zone in a Multi knock area must activate before it alarms."),
+		opt(6, "quick_count", "Quick count", "Alarms", "How many 10 ms pulses within 30 seconds set off a Quick response zone."),
+		clock,
+		{Key: "modem_level", Label: "Modem level", Kind: Enum, Base: 0x107F, Size: 1, Status: Inferred,
+			Options: []Option{{2, "+4 dB"}, {1, "+2 dB"}, {0, "0 dB"}, {7, "-2 dB"}, {6, "-4 dB"}, {5, "-6 dB"}, {4, "-8 dB"}, {3, "-10 dB"}},
+			Section: "Communications", Ref: "System options 7", Help: "The Com2400 modem's level."},
+	}}
+}
+
+func comms() Resource {
+	fields := []Field{}
+	for i := range 4 {
+		a := string(rune('A' + i))
+		fields = append(fields, Field{Key: "account_" + string(rune('a'+i)), Label: "Area " + a + " account", Kind: Text,
+			Base: 0x0D58 + 6*i, Size: 6, Status: Inferred, Section: "Area accounts", Ref: "Area accounts",
+			Help: "The account number the alarm receiving centre knows area " + a + " by."})
+	}
+	for i := range 2 {
+		n := strconv.Itoa(i + 1)
+		fields = append(fields, Field{Key: "sms_" + n, Label: "SMS number " + n, Kind: Text,
+			Base: 0x1A30 + 16*i, Size: 16, Status: Inferred, Section: "Phone numbers", Ref: "Edit phone numbers",
+			Help: "A phone a ComGSM or 4G communicator sends text messages to."})
+	}
+	return Resource{Key: "comms", Label: "Communications", Count: 1, First: 1, Fields: fields}
+}

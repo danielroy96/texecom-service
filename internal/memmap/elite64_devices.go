@@ -1,0 +1,144 @@
+package memmap
+
+import (
+	"bytes"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// Expanders, wireless devices and outputs on the Elite 64. All inferred: decoded from this
+// panel's memory against the manual (INS176 sections 5.5, 5.6 and 5.11), with the evidence in
+// docs/memory-map.md.
+
+func expanders() Resource {
+	return Resource{Key: "expanders", Label: "Expanders", Count: 3, First: 1, Fields: []Field{
+		{Key: "name", Label: "Expander location text", Kind: Text, Base: 0x0E50, Stride: 16, Size: 16, Status: Inferred,
+			Section: "Expander", Help: "Where the expander is in the building."},
+		{Key: "areas", Label: "Expander areas", Kind: Bitmask, Base: 0x0F50, Stride: 2, Size: 2, Options: areas(4), Status: Inferred,
+			Section: "Expander", Help: "The areas the expander's speaker sounds for, and raises a tamper for when its cover is removed."},
+		{Key: "aux_input", Label: "Expander auxiliary input", Kind: Enum, Base: 0x0F70, Stride: 1, Size: 1, Status: Inferred,
+			Section: "Expander",
+			Options: []Option{{0, "Not used"}, {1, "Auxiliary tamper"}, {2, "Bell tamper"}, {3, "Remote reset"},
+				{4, "Line fault +ve"}, {5, "Line fault -ve"}, {6, "Silence sounders"}, {7, "Global omit key"},
+				{8, "Local omit key"}, {9, "PSU monitor"}, {10, "Defer auto arming"}},
+			Help: "What the expander's input does. Global omit key omits omittable zones in the expander's areas; local omit key only those wired to it."},
+		{Key: "volume", Label: "Expander speaker volume", Kind: Int, Base: 0x0F90, Stride: 1, Size: 1, Min: 1, Max: 8, Offset: 1,
+			Status: Inferred, Section: "Sound", Help: "Entry, exit and warning tones: 1 quietest, 8 loudest. Alarms are always full volume."},
+		{Key: "sounder", Label: "Expander sounder options", Kind: Bitmask, Base: 0x0F80, Stride: 1, Size: 1, Options: tones(), Status: Inferred,
+			Section: "Sound", Help: "The tones the expander's speaker plays."},
+	}}
+}
+
+// wireless: the Ricochet devices learned to the panel's built-in receiver, 3-byte IDs from
+// 0x51EA in the order they were learned (the Elite 24 keeps 16 at the same address).
+func wireless() Resource {
+	return Resource{Key: "wireless", Label: "Wireless devices", Count: 32, First: 1, Fields: []Field{
+		{Key: "device_id", Label: "Device ID", Kind: Text, Base: 0x51EA, Stride: 3, Size: 3, Status: Inferred,
+			DecodeFn: func(b []byte) any {
+				if bytes.Equal(b, []byte{0xFF, 0xFF, 0xFF}) || bytes.Equal(b, []byte{0, 0, 0}) {
+					return ""
+				}
+				return strings.ToUpper(fmt.Sprintf("%x", b))
+			},
+			Help: "The Ricochet device's ID. Devices are numbered in the order they were learned; learning or deleting one is done at the keypad."},
+	}}
+}
+
+// Output banks: 4-byte records of output type, output group, areas and attributes.
+var outputBanks = []struct {
+	label string
+	base  int
+	count int
+}{
+	{"Panel output", 0x11B0, 2},
+	{"Digi output", 0x11D0, 8},
+	{"Keypad output", 0x13F0, 4},
+	{"Com channel", 0x1430, 16},
+}
+
+func outputs() Resource {
+	var names []string
+	var addrs []int
+	for _, b := range outputBanks {
+		for i := range b.count {
+			names = append(names, b.label+" "+strconv.Itoa(i+1))
+			addrs = append(addrs, b.base+4*i)
+		}
+	}
+	at := func(offset int) []int {
+		out := make([]int, len(addrs))
+		for i, a := range addrs {
+			out[i] = a + offset
+		}
+		return out
+	}
+	return Resource{Key: "outputs", Label: "Outputs", Count: len(addrs), First: 1, Names: names, Fields: []Field{
+		{Key: "function", Label: "Output type", Kind: Text, Addrs: at(0), Size: 2, Status: Inferred, DecodeFn: outputFunction,
+			Help: "What turns the output on: the output group and the type within it, as the keypad's System outputs menu lists them."},
+		{Key: "group", Label: "Output group", Kind: Enum, Addrs: at(1), Size: 1, Status: Inferred, Options: outputGroups,
+			Help: "System types follow the whole panel; Area types follow the areas below."},
+		{Key: "areas", Label: "Areas", Kind: Bitmask, Addrs: at(2), Size: 1, Options: areas(4), Status: Inferred,
+			When: &Condition{"group", 2}, Help: "The areas an Area-group output follows."},
+		{Key: "attributes", Label: "Output attributes", Kind: Bitmask, Addrs: at(3), Size: 1, Status: Inferred,
+			Options: []Option{{1, "User test"}, {2, "Inverted"}, {3, "Latching"}, {4, "Pulse period 1"},
+				{5, "Pulse period 2"}, {6, "Pulse period 3"}, {7, "Only with custom output 1A"}, {8, "Random"}},
+			Help: "Inverted: 12 V when active instead of 0 V. Latching: stays on until a code and reset. Pulse period n: on for that System timer. Random: on and off at random, within the random times."},
+	}}
+}
+
+var outputGroups = []Option{{0, "Not used"}, {1, "System"}, {2, "Area"}, {3, "Zone"}, {4, "User code entered"},
+	{5, "Control timer"}, {6, "PC control"}, {7, "Door control"}}
+
+func outputFunction(b []byte) any {
+	t, group := int(b[0]), int(b[1])
+	name := func(list []string) string {
+		if t < len(list) {
+			return list[t]
+		}
+		return "Type " + strconv.Itoa(t)
+	}
+	switch group {
+	case 0:
+		return "Not used"
+	case 1:
+		return "System: " + name(systemOutputTypes)
+	case 2:
+		return "Area: " + name(areaOutputTypes)
+	}
+	for _, g := range outputGroups {
+		if g.Value == group {
+			return g.Label + " " + strconv.Itoa(t)
+		}
+	}
+	return fmt.Sprintf("Group %d, type %d", group, t)
+}
+
+// The manual's output types (INS176 5.6), numbered as on the keypad.
+var systemOutputTypes = []string{
+	"ATS Path Fault", "Mains Power Off", "Aux Fuse Blown", "Bell Tamper", "Auxiliary Tamper", "Panel Lid Tamper",
+	"Engineer Working", "Confirm Devices", "Service Required", "Bell Fuse Blown", "Battery Fault", "Battery Test On",
+	"Courtesy Light", "System Open", "Fully Arm", "Digi Failed", "Digi Successful", "Digi Active", "UDL Lockout",
+	"UDL Call Active", "UDL Enabled", "Confirmed Alarm", "Custom1 Stage A", "Custom1 Stage B", "Custom1 Stage AB",
+	"Custom2 Stage A", "Custom2 Stage B", "Custom2 Stage AB", "Radio-Pad Failed", "Radio Successful", "No Radio Signal",
+	"Radio-Pad Lost", "Custom3 Stage A", "Custom3 Stage B", "Custom3 Stage AB", "Custom4 Stage A", "Custom4 Stage B",
+	"Custom4 Stage AB", "Com 1 Fault", "Com 2 Fault", "Com 3 Fault", "Com 1 No Signal", "Com 2 No Signal",
+	"Com 3 No Signal", "Coms Fault", "Radio Jamming", "Radio RX Tamper", "Detector Test", "ATS Remote Test",
+	"No ATS Available", "CIE Fault", "PSU Fuse Blown", "PSU Battery Flt", "WD Test Active", "PSU Mains Fault",
+	"Com 1 Power On", "Com 2 Power On", "Com 3 Power On", "IP Path Fault", "Low Fob Battery", "PS Failure",
+	"Charger Fault", "ComGSM Tamper", "Aux Fault",
+}
+
+var areaOutputTypes = []string{
+	"Alarm", "Guard Alarm", "Guard Access Alarm", "Entry Alarm", "Confirmed Intruder", "24Hr Audible", "24Hr Silent",
+	"24Hr Gas", "PA Alarm", "PA Silent", "Duress", "Fire Alarm", "Medical", "Auxiliary Alarm", "Tamper Alarm",
+	"Alarm Abort", "Ready", "Entry Mode", "2nd Entry Mode", "Exit Mode", "Entry/Exit Mode", "Armed", "Full Armed",
+	"Part Armed", "Part Arming", "Force Armable", "Force Armed", "Arm Failed", "Bell SAB", "Bell SCB", "Strobe",
+	"Detector Latch", "Detector Reset", "Walk Test Active", "Zones Omitted", "24Hr Zones Omit", "Reset Required",
+	"Door Strike", "Chime Mimic", "Chime Enabled", "DK First Knock", "BP First Knock", "On Test", "Test Fail",
+	"Internal Alarm", "Auto Arming", "Time Arming", "1st Code Entered", "2nd Code Entered", "Area Secured",
+	"Part Armed 1", "Part Armed 2", "Part Armed 3", "Custom Alarm", "Zone Warning", "Arm Fail Warning",
+	"Forced Entry", "Zones Locked Out", "All Areas Armed", "Time Arm Disabled", "Armed/Alarm", "Intruder Alarm",
+	"Speaker Mimic", "Full Armed/Exit", "Detector Fault", "Detector Masked", "Fault Present", "LED Control",
+	"Full Arm Entry", "Fire Sounder", "Confirmed PA", "Confirmed Alarm", "Seismic Alarm",
+}
