@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -58,7 +57,7 @@ gateway:
 	timing.Idle, timing.Power, timing.Settle = 100*time.Millisecond, 100*time.Millisecond, 0
 	timing.Link = link.Options{CmdTimeout: 500 * time.Millisecond, UDLTimeout: 500 * time.Millisecond}
 	svc := panel.New(cfg, config.Secrets{UDLPassword: "udl123"}, testutil.NewBroker(), timing)
-	mem := panelmem.New(svc, "udl123", panelmem.Timing{Heartbeat: 100 * time.Millisecond, Hold: time.Minute, LoginBackoff: time.Minute})
+	mem := panelmem.New(svc, "udl123", panelmem.Timing{Heartbeat: 100 * time.Millisecond, Hold: time.Minute, LoginBackoff: time.Minute, BusyWait: time.Minute})
 	srv := api.New(svc, mem, token, cfg.Gateway)
 	srv.KeepAlive = 100 * time.Millisecond
 	ts := httptest.NewServer(srv.Handler())
@@ -536,8 +535,7 @@ func TestDisplayFollowsKeypresses(t *testing.T) {
 	}
 }
 
-// The wired keypad's screen comes from live memory, read-only, and isn't tried while an area is
-// set (the panel takes no UDL logins then).
+// The wired keypad's screen comes from live memory, read-only, set or not.
 func TestWiredKeypadScreen(t *testing.T) {
 	r := start(t, false, "  keypad: true", "  keypad_names: [Hall]")
 	r.panel.Lock(func(p *fakepanel.Panel) { p.WiredScreen = []byte(" Alarm Engineer Working On Site.") })
@@ -546,7 +544,7 @@ func TestWiredKeypadScreen(t *testing.T) {
 		t.Fatalf("screens: %d %v", code, body)
 	}
 	screens, _ := json.Marshal(body["screens"])
-	want := `[{"id":"app","keys":true,"label":"This app","needs_unset":false},{"id":"keypad1","keys":false,"label":"Hall","needs_unset":true}]`
+	want := `[{"id":"app","keys":true,"label":"This app"},{"id":"keypad1","keys":false,"label":"Hall"}]`
 	if string(screens) != want {
 		t.Errorf("screens %s", screens)
 	}
@@ -564,22 +562,42 @@ func TestWiredKeypadScreen(t *testing.T) {
 		t.Errorf("no such keypad: %d", code)
 	}
 
+	// Being set doesn't stop UDL on the real panel: the hall screen still reads.
 	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = true })
-	testutil.Eventually(t, 5*time.Second, "area set", func() bool {
-		st := r.svc.Snapshot()["areas"].(map[int]any)[1].(map[string]any)
-		return st["state"] != "disarmed"
-	})
 	r.mem.Invalidate()
-	logins := r.mem.Logins()
-	code, body = r.get(t, "/v1/display?screen=keypad1")
-	if code != 503 || !strings.Contains(fmt.Sprint(body), "area is set") {
+	if code, body = r.get(t, "/v1/display?screen=keypad1"); code != 200 {
 		t.Errorf("hall screen while set: %d %v", code, body)
 	}
-	if r.mem.Logins() != logins {
-		t.Error("tried a UDL login while an area was set")
+}
+
+// While the panel ignores UDL logins (someone's typing at a keypad), requests say so at once,
+// with a code the app can show and a time to try again, instead of each waiting on a login.
+func TestUDLBusyAnswersAtOnce(t *testing.T) {
+	r := start(t, false, "  keypad: true")
+	r.panel.Lock(func(p *fakepanel.Panel) { p.IgnoreLogins = 1000 })
+	code, body := r.get(t, "/v1/config/areas?fresh=1")
+	if code != 503 || body["code"] != "udl_busy" || body["retry_after"] == nil {
+		t.Fatalf("first read while busy: %d %v", code, body)
 	}
-	if code, _ = r.get(t, "/v1/display"); code != 200 {
-		t.Errorf("the app's screen while set (over Connect): %d", code)
+	var challenges int
+	r.panel.Lock(func(p *fakepanel.Panel) { challenges = p.IgnoreLogins })
+	began := time.Now()
+	for _, p := range []string{"/v1/config/zones?fresh=1", "/v1/log?log=system&fresh=1", "/v1/display?screen=keypad1"} {
+		if code, body := r.get(t, p); code != 503 || body["code"] != "udl_busy" {
+			t.Errorf("%s while busy: %d %v", p, code, body)
+		}
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("three requests while busy took %v: they waited on logins", took)
+	}
+	var left int
+	r.panel.Lock(func(p *fakepanel.Panel) { left = p.IgnoreLogins })
+	if left != challenges {
+		t.Errorf("%d more login attempts while busy", challenges-left)
+	}
+	_, panelInfo := r.get(t, "/v1/panel")
+	if panelInfo["udl"].(map[string]any)["busy_until"] == nil {
+		t.Errorf("panel doesn't say UDL is busy: %v", panelInfo["udl"])
 	}
 }
 

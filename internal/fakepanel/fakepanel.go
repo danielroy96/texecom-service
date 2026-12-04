@@ -283,7 +283,7 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 			p.IgnoreLogins--
 			return
 		}
-		if time.Since(p.keyAt) < p.KeyLockout || p.Armed { // the real panel ignores UDL while set
+		if time.Since(p.keyAt) < p.KeyLockout {
 			return
 		}
 		reply('Z', 0x05, 1, 0, 7, 9, 4, 7, 1)

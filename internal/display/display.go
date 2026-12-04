@@ -42,29 +42,18 @@ type Screen struct {
 	At     time.Time `json:"at"`
 }
 
-// ErrAreaSet: a wired keypad's screen is only in live memory, and the panel takes no UDL logins
-// while an area is set.
-var ErrAreaSet = errors.New("an area is set, and the panel takes no UDL logins then: this keypad can be shown once it's unset")
-
 // ScreenReader reads one keypad's screen.
 type ScreenReader interface {
 	Read(ctx context.Context) (Screen, error)
 }
 
-// MemoryReader reads a wired keypad's screen from live memory. Blocked says when it can't be
-// read just now (an area is set), so it doesn't keep knocking on UDL.
+// MemoryReader reads a wired keypad's screen from live memory (UDL R).
 type MemoryReader struct {
-	Mem     *panelmem.Memory
-	Addr    int
-	Blocked func() error
+	Mem  *panelmem.Memory
+	Addr int
 }
 
 func (r MemoryReader) Read(ctx context.Context) (Screen, error) {
-	if r.Blocked != nil {
-		if err := r.Blocked(); err != nil {
-			return Screen{}, err
-		}
-	}
 	data, err := r.Mem.ReadRaw(ctx, link.Low, udl.Live, r.Addr, Size)
 	if err != nil {
 		return Screen{}, err
@@ -272,7 +261,7 @@ func (h *Hub) poll(ctx context.Context) {
 			u.Screen = &s
 		default:
 			failures++
-			if failures < 3 && !errors.Is(err, ErrAreaSet) { // a blip: keep showing the last screen
+			if failures < 3 && !errors.Is(err, panelmem.ErrBusy) { // a blip: keep showing the last screen
 				break
 			}
 			u.Error = err.Error()

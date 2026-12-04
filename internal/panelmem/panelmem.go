@@ -24,6 +24,9 @@ var (
 	ErrLoginPaused  = errors.New("UDL login paused after the panel refused one")
 	ErrNotAcked     = errors.New("the panel didn't acknowledge the write")
 	errBadLogin     = errors.New("unexpected UDL login reply")
+	// ErrBusy: the panel ignored a UDL login, so for a short while every request gets this at
+	// once instead of waiting on another login that won't be answered.
+	ErrBusy = errors.New("the panel isn't taking UDL logins just now: it ignores them for about a minute after someone types at a keypad, while an engineer is in the menu, and just after this service restarts")
 )
 
 const block = 256
@@ -36,10 +39,12 @@ type Timing struct {
 	LoginRetry   time.Duration // the wait before asking again when a login gets no reply
 	Hold         time.Duration // keep the login this long after the last use
 	LoginBackoff time.Duration // after a refused login: wrong passwords can lock UDL out
+	BusyWait     time.Duration // after an unanswered login: answer ErrBusy at once for this long
 }
 
 func DefaultTiming() Timing {
-	return Timing{Heartbeat: 8 * time.Second, Hold: 5 * time.Minute, LoginBackoff: 10 * time.Minute, LoginRetry: 3 * time.Second}
+	return Timing{Heartbeat: 8 * time.Second, Hold: 5 * time.Minute, LoginBackoff: 10 * time.Minute, LoginRetry: 3 * time.Second,
+		BusyWait: 15 * time.Second}
 }
 
 type Memory struct {
@@ -53,6 +58,7 @@ type Memory struct {
 	banner      string
 	lastUsed    time.Time
 	pausedUntil time.Time
+	busyUntil   time.Time
 	logins      int
 
 	cacheMu sync.Mutex
@@ -62,6 +68,16 @@ type Memory struct {
 
 func New(src Source, password string, timing Timing) *Memory {
 	return &Memory{src: src, password: password, timing: timing, log: slog.With("component", "udl")}
+}
+
+// BusyUntil is when UDL will next be tried, after an unanswered login (zero when it isn't).
+func (m *Memory) BusyUntil() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if time.Now().Before(m.busyUntil) {
+		return m.busyUntil
+	}
+	return time.Time{}
 }
 
 // Status reports whether a UDL login is up, and the panel's UDL banner.
@@ -91,6 +107,9 @@ func (m *Memory) login(ctx context.Context, l *link.Link) error {
 	if time.Now().Before(m.pausedUntil) {
 		return ErrLoginPaused
 	}
+	if time.Now().Before(m.busyUntil) {
+		return ErrBusy
+	}
 	m.session = nil
 	challenge, err := l.UDL(ctx, link.Normal, []byte{udl.Login}, 0)
 	if errors.Is(err, link.ErrTimeout) {
@@ -104,9 +123,14 @@ func (m *Memory) login(ctx context.Context, l *link.Link) error {
 		challenge, err = l.UDL(ctx, link.Normal, []byte{udl.Login}, 0)
 	}
 	if errors.Is(err, link.ErrTimeout) {
-		// Seen 2026-12-03: just after the engineer menu, the panel ignores UDL until the
-		// engineer has logged off at the keypad, while Connect carries on.
-		return fmt.Errorf("%w (is an engineer logged on at a keypad? The panel ignores UDL until they log off)", err)
+		// The panel ignores new UDL logins (Connect carries on) for about a minute after a key is
+		// pressed at any keypad, virtual ones included, while an engineer is in the menu, and
+		// just after the service reconnects. Being set doesn't stop it (checked 2026-12-04).
+		// Requests meanwhile get ErrBusy at once rather than queueing behind more logins.
+		if m.timing.BusyWait > 0 {
+			m.busyUntil = time.Now().Add(m.timing.BusyWait)
+		}
+		return ErrBusy
 	}
 	if err != nil {
 		return err

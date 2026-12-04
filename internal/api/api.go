@@ -173,6 +173,12 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	case errors.As(err, &he):
 	case errors.Is(err, memmap.ErrInvalid):
 		he = httpError{http.StatusBadRequest, err.Error(), nil}
+	case errors.Is(err, panelmem.ErrBusy):
+		retry := 15
+		if until := s.mem.BusyUntil(); !until.IsZero() {
+			retry = max(1, int(time.Until(until).Seconds()+0.999))
+		}
+		he = httpError{http.StatusServiceUnavailable, err.Error(), map[string]any{"code": "udl_busy", "retry_after": retry}}
 	case errors.Is(err, panel.ErrNoSession), errors.Is(err, panelmem.ErrNoSession),
 		errors.Is(err, panelmem.ErrLoginRefused), errors.Is(err, panelmem.ErrLoginPaused),
 		errors.Is(err, link.ErrTimeout), errors.Is(err, link.ErrHangup), errors.Is(err, link.ErrClosed):
@@ -221,9 +227,12 @@ func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
 	loggedIn, banner := s.mem.Status()
 	out := map[string]any{
 		"link": s.panel.Alive(), "panel": nil, "memory_map": nil,
-		"udl":         map[string]any{"logged_in": loggedIn, "banner": banner},
+		"udl":         map[string]any{"logged_in": loggedIn, "banner": banner, "busy_until": nil},
 		"writes":      s.writes,
 		"config_size": udl.ConfigSize, "live_size": udl.LiveSize,
+	}
+	if until := s.mem.BusyUntil(); !until.IsZero() {
+		out["udl"].(map[string]any)["busy_until"] = until.UTC()
 	}
 	if known {
 		out["panel"] = info
@@ -528,9 +537,7 @@ type screenInfo struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Keys  bool   `json:"keys"` // whether POST /v1/keypad presses its keys
-	// Wired keypads are read over UDL, which the panel refuses while an area is set.
-	NeedsUnset bool `json:"needs_unset"`
-	addr       int
+	addr  int
 }
 
 // screens lists the virtual keypad, then the wired keypads the memory map knows.
@@ -548,7 +555,7 @@ func (s *Server) screens() []screenInfo {
 		if i < len(s.keypadNames) && s.keypadNames[i] != "" {
 			label = s.keypadNames[i]
 		}
-		out = append(out, screenInfo{ID: fmt.Sprintf("keypad%d", i+1), Label: label, NeedsUnset: true, addr: addr})
+		out = append(out, screenInfo{ID: fmt.Sprintf("keypad%d", i+1), Label: label, addr: addr})
 	}
 	return out
 }
@@ -573,26 +580,13 @@ func (s *Server) screenHub(r *http.Request) (*display.Hub, error) {
 			defer s.wiredMu.Unlock()
 			h := s.wired[sc.addr]
 			if h == nil {
-				h = display.NewHub(display.MemoryReader{Mem: s.mem, Addr: sc.addr, Blocked: s.areaSet}, time.Second)
+				h = display.NewHub(display.MemoryReader{Mem: s.mem, Addr: sc.addr}, time.Second)
 				s.wired[sc.addr] = h
 			}
 			return h, nil
 		}
 	}
 	return nil, httpError{http.StatusNotFound, "no such keypad", nil}
-}
-
-// areaSet is display.ErrAreaSet while any area isn't disarmed (as last reported over Connect).
-func (s *Server) areaSet() error {
-	areas, _ := s.panel.Snapshot()["areas"].(map[int]any)
-	for _, a := range areas {
-		if m, ok := a.(map[string]any); ok {
-			if st, _ := m["state"].(string); st != "" && st != "disarmed" {
-				return display.ErrAreaSet
-			}
-		}
-	}
-	return nil
 }
 
 func (s *Server) getDisplay(w http.ResponseWriter, r *http.Request) error {
@@ -604,7 +598,7 @@ func (s *Server) getDisplay(w http.ResponseWriter, r *http.Request) error {
 	defer cancel()
 	screen, err := hub.Read(ctx)
 	if err != nil {
-		return httpError{http.StatusServiceUnavailable, "couldn't read the keypad screen: " + err.Error(), nil}
+		return fmt.Errorf("couldn't read the keypad screen: %w", err)
 	}
 	writeJSON(w, http.StatusOK, screen)
 	return nil
