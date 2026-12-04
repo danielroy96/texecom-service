@@ -560,11 +560,52 @@ func TestKeypadOverConnect(t *testing.T) {
 	if !bytes.Equal(keys, []byte{0x0C, 0x0F}) {
 		t.Errorf("Connect keys % x", keys)
 	}
-	if r.mem.Logins() != logins {
-		t.Error("a Connect keypress logged in over UDL")
+	if r.mem.Logins() != logins+1 {
+		t.Errorf("%d UDL logins for two keypresses, want one (before the first)", r.mem.Logins()-logins)
 	}
 	if code, _ := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no", "via": "carrier pigeon"}, token); code != 400 {
 		t.Errorf("bad via: %d", code)
+	}
+}
+
+// After a keypress the panel ignores new UDL logins for about a minute, so the service logs in
+// before pressing: the settings pages carry on working straight after.
+func TestKeypressLogsInFirst(t *testing.T) {
+	for _, via := range []string{"connect", "udl"} {
+		t.Run(via, func(t *testing.T) {
+			r := start(t, false, "  keypad: true")
+			r.panel.Lock(func(p *fakepanel.Panel) { p.KeyLockout = time.Hour })
+			if code, body := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "1", "via": via}, token); code != 200 {
+				t.Fatalf("press: %d %v", code, body)
+			}
+			if code, body := r.get(t, "/v1/config/areas"); code != 200 {
+				t.Fatalf("settings straight after a keypress: %d %v", code, body)
+			}
+			if r.mem.Logins() != 1 {
+				t.Errorf("%d logins, want 1", r.mem.Logins())
+			}
+		})
+	}
+}
+
+// A keypress still goes through when the panel won't take a UDL login (someone's typing at a
+// keypad), without waiting for the login every time.
+func TestKeypressWithoutLogin(t *testing.T) {
+	r := start(t, false, "  keypad: true")
+	r.panel.Lock(func(p *fakepanel.Panel) { p.IgnoreLogins = 100 })
+	for i, k := range []string{"no", "no"} {
+		began := time.Now()
+		if code, body := r.call(t, "POST", "/v1/keypad", map[string]any{"key": k}, token); code != 200 {
+			t.Fatalf("press %d: %d %v", i, code, body)
+		}
+		if took := time.Since(began); i == 1 && took > time.Second {
+			t.Errorf("second press took %v: it waited for a login again", took)
+		}
+	}
+	var keys []byte
+	r.panel.Lock(func(p *fakepanel.Panel) { keys = slices.Clone(p.ConnectKeys) })
+	if len(keys) != 2 {
+		t.Errorf("Connect keys % x", keys)
 	}
 }
 

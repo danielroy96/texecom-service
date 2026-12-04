@@ -61,17 +61,18 @@ type Panel interface {
 }
 
 type Server struct {
-	panel     Panel
-	mem       *panelmem.Memory
-	token     string
-	writes    bool
-	protected [][2]int
-	writeMu   sync.Mutex
-	keypad    bool
-	keyMu     sync.Mutex
-	lastKey   time.Time
-	display   *display.Hub // nil when the panel can't be read (tests with a stub panel)
-	log       *slog.Logger
+	panel      Panel
+	mem        *panelmem.Memory
+	token      string
+	writes     bool
+	protected  [][2]int
+	writeMu    sync.Mutex
+	keypad     bool
+	keyMu      sync.Mutex
+	lastKey    time.Time
+	udlRetryAt time.Time    // keypresses: no UDL login attempt before then (guarded by keyMu)
+	display    *display.Hub // nil when the panel can't be read (tests with a stub panel)
+	log        *slog.Logger
 	// KeepAlive is the SSE comment interval.
 	KeepAlive time.Duration
 }
@@ -521,25 +522,6 @@ func (s *Server) getDisplay(w http.ResponseWriter, r *http.Request) error {
 	if s.display == nil {
 		return httpError{http.StatusNotImplemented, "the keypad screen can't be read", nil}
 	}
-	// ?area=n asks Get LCD Display for that area's virtual keypad (while we find the format).
-	if a := r.URL.Query().Get("area"); a != "" {
-		n, err := strconv.Atoi(a)
-		if err != nil || n < 1 || n > 8 {
-			return httpError{http.StatusBadRequest, "area must be 1 to 8", nil}
-		}
-		lk, ok := s.panel.(display.Linker)
-		if !ok || lk.Link() == nil {
-			return httpError{http.StatusServiceUnavailable, "no panel session", nil}
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		data, err := lk.Link().Request(ctx, link.Low, connect.CmdGetLCDDisplay, []byte{byte(1 << (n - 1))})
-		if err != nil {
-			return httpError{http.StatusServiceUnavailable, err.Error(), nil}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"area": n, "reply_bytes": len(data), "screen": display.Decode(data, "connect")})
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	screen, err := s.display.Read(ctx)
@@ -599,13 +581,9 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusForbidden, "keypresses are turned off (gateway.keypad)", nil}
 	}
 	var body struct {
-		Key string `json:"key"`
-		Via string `json:"via"` // "connect" (the default) or "udl"
-		// Connect only, while we find the format: the area of the virtual keypad (1-8, sent as a
-		// mask byte) and whether it goes after the key rather than before.
-		Area     int  `json:"area"`
-		AreaLast bool `json:"area_last"`
-		Keypad   *int `json:"keypad"` // UDL only: which keypad the press is for; 1 (Wintex's) when left out
+		Key    string `json:"key"`
+		Via    string `json:"via"`    // "connect" (the default) or "udl"
+		Keypad *int   `json:"keypad"` // UDL only: which keypad the press is for; 1 (Wintex's) when left out
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
@@ -627,9 +605,6 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 	if body.Via != "connect" && body.Via != "udl" {
 		return httpError{http.StatusBadRequest, "via must be connect or udl", nil}
 	}
-	if body.Area < 0 || body.Area > 8 {
-		return httpError{http.StatusBadRequest, "area must be 1 to 8", nil}
-	}
 	// One at a time, spaced out: a stuck client can't hammer the panel.
 	s.keyMu.Lock()
 	defer s.keyMu.Unlock()
@@ -638,20 +613,23 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+	// Be logged in to UDL first: once a key's been pressed the panel ignores new UDL logins for
+	// about a minute (an existing one carries on), which would stall the settings pages and logs.
+	// A login that can't happen now (someone's already typing at a keypad) doesn't stop the press,
+	// and isn't tried again for a minute so it doesn't slow every key down.
+	if time.Now().After(s.udlRetryAt) {
+		lctx, lcancel := context.WithTimeout(ctx, 3*time.Second)
+		if err := s.mem.Ensure(lctx); err != nil {
+			s.log.Warn("keypad press without a UDL login", "err", err)
+			s.udlRetryAt = time.Now().Add(time.Minute)
+		}
+		lcancel()
+	}
 	var err error
 	if body.Via == "udl" {
 		err = s.mem.Key(ctx, byte(keypad), code)
 	} else {
-		payload := []byte{code}
-		if body.Area > 0 {
-			mask := byte(1 << (body.Area - 1))
-			if body.AreaLast {
-				payload = []byte{code, mask}
-			} else {
-				payload = []byte{mask, code}
-			}
-		}
-		err = s.connectKey(ctx, payload)
+		err = s.connectKey(ctx, []byte{code})
 	}
 	s.lastKey = time.Now()
 	if err != nil {

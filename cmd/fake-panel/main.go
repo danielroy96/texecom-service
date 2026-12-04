@@ -23,9 +23,11 @@ func main() {
 	password := flag.String("password", "udl123", "the panel's UDL password")
 	memFile := flag.String("mem", "", "config memory to load (32 KB); default: the built-in fixture")
 	activity := flag.Duration("activity", 0, "if set, toggle the living room motion zone this often")
+	keyLockout := flag.Duration("key-lockout", time.Minute, "how long after a keypress new UDL logins go unanswered, as on the real panel")
 	flag.Parse()
 
 	p := fakepanel.New(*password)
+	p.KeyLockout = *keyLockout
 	if *memFile != "" {
 		data, err := os.ReadFile(*memFile)
 		if err != nil || len(data) < udl.ConfigSize {

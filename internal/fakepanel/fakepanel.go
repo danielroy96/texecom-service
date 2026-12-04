@@ -58,7 +58,10 @@ type Panel struct {
 	// IgnoreLogins is how many UDL login challenges to leave unanswered, as the real panel did
 	// just after the service reconnected.
 	IgnoreLogins int
-	Now          func() time.Time
+	// KeyLockout is how long after a keypress the panel ignores new UDL logins (about a minute on
+	// the real one, while a code might be part-typed). A login that's already up isn't affected.
+	KeyLockout time.Duration
+	Now        func() time.Time
 
 	Received    []int // Connect commands, in order
 	UDLLogins   int
@@ -67,6 +70,7 @@ type Panel struct {
 	ConnectKeys []byte // Connect keypresses, in order
 	UDLWrites   []Write
 	udlIn       bool
+	keyAt       time.Time
 	conn        net.Conn
 	msgSeq      byte
 	log         *slog.Logger
@@ -210,11 +214,12 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 	case connect.CmdGetSystemPower:
 		reply(p.Power...)
 	case connect.CmdKeyPress:
-		if len(body) < 1 || len(body) > 2 {
+		if len(body) != 1 { // the Elite 64 NAKs anything else
 			ack(false)
 			return
 		}
-		p.ConnectKeys = append(p.ConnectKeys, body[len(body)-1]) // the key last, after any area
+		p.ConnectKeys = append(p.ConnectKeys, body[0])
+		p.keyAt = time.Now()
 		ack(true)
 	case connect.CmdGetLCDDisplay:
 		if p.NoLCD {
@@ -271,6 +276,9 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 			p.IgnoreLogins--
 			return
 		}
+		if time.Since(p.keyAt) < p.KeyLockout {
+			return
+		}
 		reply('Z', 0x05, 1, 0, 7, 9, 4, 7, 1)
 	case cmd == 'Z':
 		p.udlIn = bytes.Equal(rest, p.password)
@@ -287,6 +295,7 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 	case cmd == udl.Key && len(rest) == 2:
 		p.Keys = append(p.Keys, rest[1])
 		p.KeyPads = append(p.KeyPads, rest[0])
+		p.keyAt = time.Now()
 		reply(connect.ACK)
 	case (cmd == 'O' || cmd == 'R') && len(rest) == 4:
 		addr, n := int(rest[0])<<16|int(rest[1])<<8|int(rest[2]), int(rest[3])

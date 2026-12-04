@@ -144,6 +144,15 @@ func (m *Memory) Logins() int {
 	return m.logins
 }
 
+// Ensure logs in to UDL now, if it isn't already, and counts as a use (so the login is held).
+// Call it before pressing keys: while someone is part-way through typing at a keypad (about a
+// minute after a digit), the panel ignores new UDL logins, though one that's already up carries
+// on working.
+func (m *Memory) Ensure(ctx context.Context) error {
+	_, err := m.acquire(ctx)
+	return err
+}
+
 // Heartbeat keeps a recently used login alive and lets an idle one lapse. It doesn't hang up:
 // H might also end the Connect session, which hasn't been tested.
 func (m *Memory) Heartbeat(ctx context.Context) {
