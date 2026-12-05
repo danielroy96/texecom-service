@@ -219,6 +219,34 @@ func TestSystemTimersMatchTheKeypad(t *testing.T) {
 	}
 }
 
+// Keypad Setup on keypad 1, 2026-12-05: zone mapping Z1 063 and Z2 064 (saved together once Z2 is
+// confirmed), and sounder options with tones 4 and 7 turned off.
+func TestKeypadSetupMatchesTheKeypad(t *testing.T) {
+	for _, c := range []struct {
+		key  string
+		addr int
+		val  any
+		want string
+	}{
+		{"zone_1", 0x0FC0, float64(63), "3f"},
+		{"zone_2", 0x0FC1, float64(64), "40"},
+		{"sounder", 0x1010, []any{float64(1), float64(2), float64(3), float64(5), float64(6), float64(8)}, "b7"},
+	} {
+		r, f := field(t, "keypads", c.key)
+		i, _ := r.Index(1)
+		if f.Addr(i) != c.addr {
+			t.Errorf("%s at %#x, want %#x", c.key, f.Addr(i), c.addr)
+		}
+		b, err := f.Encode(make([]byte, f.Size), c.val)
+		if got := fmt.Sprintf("%x", b); err != nil || got != c.want {
+			t.Errorf("%s = %v: %s %v, want %s", c.key, c.val, got, err, c.want)
+		}
+		if !f.Writable() {
+			t.Errorf("%s isn't writable", c.key)
+		}
+	}
+}
+
 // What the keypad wrote on the real panel on 2026-12-05 (docs/memory-map.md): each value typed in
 // area A's engineer menu, and the bytes that changed.
 func TestAreaTimersMatchTheKeypad(t *testing.T) {

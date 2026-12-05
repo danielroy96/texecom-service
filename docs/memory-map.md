@@ -100,8 +100,17 @@ dashboard works the type out from them (Prevent Unset reads as Master; they're i
 | 0x0FA0 | 2 × 16 | Areas | verified |
 | 0x0FE0 | 2 × 16 | Options | verified |
 | 0x1000 | 1 × 16 | Speaker volume (stored − 1) | verified |
-| 0x0FC0 | 2 × 16 | Zone mapping: zone 1 and zone 2 (0 = not mapped) | decoded |
-| 0x1010 | 1 × 16 | Sounder options F A F S E X C K (all on) | decoded |
+| 0x0FC0 | 2 × 16 | Zone mapping: zone 1 and zone 2 (0 = not mapped) | verified (2026-12-05) |
+| 0x1010 | 1 × 16 | Sounder options F A F S E X C K (all on) | verified (2026-12-05) |
+
+**Keypad Setup, checked at the keypad, 2026-12-05** (alarm roadmap 11). Keypad Setup opens on
+keypad 1 ("RKP*1,1") and Yes steps through Areas, Mapping, Options, Volume and Sounds, then wraps.
+On keypad 1: Mapping "Z1- 000, Z2- 000" set to 063 and 064 wrote 0x0FC0 `3f` and 0x0FC1 `40`, but
+only once Z2 was confirmed (Yes on Z1 moves the cursor to Z2 without saving). Digits there don't
+shift like a timer's: a number past 64 shows `080`, and one more 0 gives `000`. Sounds: No opens
+the flags (line 1 names the one under the cursor), keys 4 and 7 turned Service and Chime off, and
+Yes wrote 0x1010 `ff` → `b7`. A snapshot diff showed only those three fields; both were set back,
+and the snapshot after logging off matched the one before.
 
 ## Expanders (3)
 

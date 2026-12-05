@@ -241,6 +241,8 @@ func keypads() Resource {
 	for z := 1; z <= 64; z++ {
 		zoneMap = append(zoneMap, Option{z, "Zone " + strconv.Itoa(z)})
 	}
+	// Every field checked at the keypad: areas, options and volume on 2026-12-03; zone mapping and
+	// sounder options on 2026-12-05 (docs/memory-map.md).
 	return Resource{Key: "keypads", Label: "Keypads", Count: 4, First: 1, Fields: []Field{
 		{Key: "areas", Label: "Keypad areas", Kind: Bitmask, Base: 0x0FA0, Stride: 2, Size: 1, Status: Verified,
 			Section: "Keypad", Options: areas(4),
@@ -250,15 +252,15 @@ func keypads() Resource {
 			Options: []Option{{1, "PA enabled (1 and 3)"}, {2, "Fire enabled (4 and 6)"}, {3, "Medical enabled (7 and 9)"}, {4, "Tamper enabled"},
 				{5, "PA is audible"}, {6, "PA is delayed"}, {7, "Quick arm"}, {8, "Info LED follows output"}},
 			Help: "PA, Fire, Medical: the key pairs that raise those alarms. Tamper: removing the cover causes a tamper alarm. PA is delayed: a code entered within the keypad PA delay cancels it. Quick arm: Area and Part arm without a code."},
-		{Key: "zone_1", Label: "Keypad zone 1", Kind: Enum, Base: 0x0FC0, Stride: 2, Size: 1, Status: Inferred,
+		{Key: "zone_1", Label: "Keypad zone 1", Kind: Enum, Base: 0x0FC0, Stride: 2, Size: 1, Status: Verified,
 			Section: "Zone mapping", Options: zoneMap,
 			Help: "The system zone the keypad's first zone input works as. Until mapped, the keypad's zones do nothing."},
-		{Key: "zone_2", Label: "Keypad zone 2", Kind: Enum, Base: 0x0FC1, Stride: 2, Size: 1, Status: Inferred,
+		{Key: "zone_2", Label: "Keypad zone 2", Kind: Enum, Base: 0x0FC1, Stride: 2, Size: 1, Status: Verified,
 			Section: "Zone mapping", Options: zoneMap,
 			Help: "The system zone the keypad's second zone input works as. A mapped zone needs programming like any other."},
 		{Key: "volume", Label: "Keypad speaker volume", Kind: Int, Base: 0x1000, Stride: 1, Size: 1, Min: 1, Max: 8, Offset: 1,
 			Status: Verified, Section: "Sound", Help: "Entry, exit and warning tones: 1 quietest, 8 loudest. Alarms are always full volume."},
-		{Key: "sounder", Label: "Keypad sounder options", Kind: Bitmask, Base: 0x1010, Stride: 1, Size: 1, Status: Inferred,
+		{Key: "sounder", Label: "Keypad sounder options", Kind: Bitmask, Base: 0x1010, Stride: 1, Size: 1, Status: Verified,
 			Section: "Sound", Options: append(tones(), Option{8, "Use keypad areas"}),
 			Help: "The tones this keypad plays. Use keypad areas: when off, keypad n becomes the controller for area arm suite n."},
 	}}
