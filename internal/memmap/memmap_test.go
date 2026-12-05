@@ -219,6 +219,38 @@ func TestSystemTimersMatchTheKeypad(t *testing.T) {
 	}
 }
 
+// System Outputs → Digi Channels on 2026-12-05: channel 1 (type, areas) wrote 0x1430/0x1432 and
+// its attributes 0x1510; channel 9 wrote 0x5A02 and 0x5A20.
+func TestDigiChannelsMatchTheKeypad(t *testing.T) {
+	r, f := field(t, "outputs", "areas")
+	_, attrs := field(t, "outputs", "attributes")
+	_, fn := field(t, "outputs", "function")
+	for _, c := range []struct {
+		name               string
+		fn, areas, attrsAt int
+	}{
+		{"Digi channel 1", 0x1430, 0x1432, 0x1510},
+		{"Digi channel 8", 0x144C, 0x144E, 0x1517},
+		{"Digi channel 9", 0x5A00, 0x5A02, 0x5A20},
+		{"Digi channel 16", 0x5A1C, 0x5A1E, 0x5A27},
+		{"Panel output 1", 0x11B0, 0x11B2, 0x11B3},
+	} {
+		i := slices.Index(r.Names, c.name)
+		if i < 0 {
+			t.Fatalf("no %s in %v", c.name, r.Names)
+		}
+		if fn.Addr(i) != c.fn || f.Addr(i) != c.areas || attrs.Addr(i) != c.attrsAt {
+			t.Errorf("%s: function %#x, areas %#x, attributes %#x", c.name, fn.Addr(i), f.Addr(i), attrs.Addr(i))
+		}
+	}
+	mem := fakepanel.Fixture("udl123")
+	for n, want := range map[int]string{15: "Area: Fire Alarm", 23: "Area: Tamper Alarm", 24: "System: Mains Power Off", 25: "Not used"} {
+		if got := decode(t, mem, "outputs", "function", n); got != want {
+			t.Errorf("output %d (%s): %v, want %s", n, r.Names[n-1], got, want)
+		}
+	}
+}
+
 // Area Options on 2026-12-05: area D toggled on 31 of the 40, each read back at 0x0DD8 + 2n.
 func TestAreaOptionsMatchTheKeypad(t *testing.T) {
 	r, ok := memmap.Elite64.Resource("area_options")

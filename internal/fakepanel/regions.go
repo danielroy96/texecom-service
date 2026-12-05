@@ -54,6 +54,8 @@ var realRegions = []struct {
 	{0x14b0, "00000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
 	{0x14e0, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffff"},
 	{0x1510, "00000000000000000000000000000000"},
+	// digi channels 9-16 and their attributes (read 2026-12-05)
+	{0x5a00, "0e020f00010100000000000000000000000000000000000000000000000000000000000000000000"},
 	// speaker tones
 	{0x1a71, "7f"},
 	// system timers 32-37

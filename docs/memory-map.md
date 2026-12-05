@@ -157,7 +157,7 @@ and the snapshot after logging off matched the one before.
 ## Outputs
 
 4-byte records: output type, output group (0 not used, 1 system, 2 area, 3 zone…), areas,
-attributes (U I L 1 2 3 C R). Type numbers follow the manual's lists; the Com channels read as
+attributes (U I L 1 2 3 C R), except the digi channels, which keep attributes in tables of their own. Type numbers follow the manual's lists; the digi channels read as
 a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Confirmed, Abort).
 
 | Address | Size | What | Status |
@@ -165,9 +165,25 @@ a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Co
 | 0x11B0 | 4 × 2 | Panel outputs (Bell SAB, Entry/Exit Mode) | decoded |
 | 0x11D0 | 4 × 8 | Digi outputs | decoded |
 | 0x13F0 | 4 × 4 | Keypad outputs | decoded |
-| 0x1430 | 4 × 16 | Com channels | decoded |
+| 0x1430 | 4 × 8 | Digi channels 1–8: type, group, areas (the fourth byte isn't attributes, and isn't known) | addresses checked (2026-12-05) |
+| 0x1510 | 1 × 8 | Digi channels 1–8: attributes | addresses checked (2026-12-05) |
+| 0x5A00 | 4 × 8 | Digi channels 9–16: type, group, areas (9 Tamper Alarm, 10 Mains Power Off, 11–16 not used) | addresses checked (2026-12-05) |
+| 0x5A20 | 1 × 8 | Digi channels 9–16: attributes | addresses checked (2026-12-05) |
+| 0x1450, 0x1518 | 4 × 8, 1 × 8 | Near-copies of channels 1–8 and their attributes, once taken for channels 9–16: perhaps RedCARE pins | located |
 | 0x11F0–0x12EF | 4 × 64 | Repeating 8-output blocks: probably expander outputs or RedCARE pins | located |
 | 0x1980–0x19CF, 0x5A00 | | Custom outputs, X-10, more output settings | located |
+
+**Digi channels, checked at the keypad, 2026-12-05** (alarm roadmap 11). System Outputs →
+Digi Channels (item 2) lists 16 channels, Down stepping through them; 1–8 matched the records at
+0x1430, but 9 showed Tamper Alarm and 10 Mains Power Off, which the records at 0x1450 don't hold.
+Yes on a channel opens its attributes (No opens the flags, a digit toggles, Yes saves, Yes again
+leaves); No on the type picks the group ("> Area type"), then Yes gives "Area:11<ABCD": digits type
+the type number (two digits, shifting), Yes moves the cursor to the areas, a digit toggles one, Yes
+saves. Channel 1: type 11 → 14 and area D off wrote 0x1430 `0b020f00` → `0e020700`; Pulse 1 wrote
+0x1510 `00` → `08`. Channel 9: area D off wrote 0x5A02 `0f` → `07`; Pulse 1 wrote 0x5A20 (after
+leaving the attributes screen). Snapshot diffs showed nothing else; all were set back and the
+snapshot after logging off matched the one before. The output fields stay inferred: they also
+cover the panel, digi and keypad outputs, which weren't changed (panel output 1 is the bell).
 
 ## Global options
 

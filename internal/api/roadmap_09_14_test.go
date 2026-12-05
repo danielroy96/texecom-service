@@ -212,8 +212,8 @@ func TestOutputs(t *testing.T) {
 	if o := output(out, "Digi output 1"); o["on"] != nil || o["location"] != 1.0 || o["bit"] != 0.0 {
 		t.Errorf("digi output 1 before any message: %v", o)
 	}
-	if o := output(out, "Com channel 10"); o["location"] != 3.0 || o["bit"] != 1.0 {
-		t.Errorf("com channel 10: %v", o)
+	if o := output(out, "Digi channel 10"); o["location"] != 3.0 || o["bit"] != 1.0 {
+		t.Errorf("digi channel 10: %v", o)
 	}
 	if o := output(out, "Keypad output 1"); o["location"] != nil {
 		t.Errorf("keypad output 1: %v", o)

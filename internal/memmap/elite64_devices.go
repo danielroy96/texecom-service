@@ -45,21 +45,30 @@ func wireless() Resource {
 	}}
 }
 
-// Output banks: 4-byte records of output type, output group, areas and attributes. `location`
-// is the Connect OUTPUT message location whose bits are the bank's outputs, from the first
-// (alarm roadmap 13; from texecomConnect.py's location list, unchecked here): the panel's own,
-// the digi outputs, then the digi (com) channels, 8 to a location. -1: not known (keypad outputs
-// come from network devices, network<<4 | device).
+// Output banks: 4-byte records of output type, output group and areas (the fourth byte isn't
+// known), and each output's attributes: at the record's fourth byte unless the bank keeps them in
+// a table of their own (`attrs`). `location` is the Connect OUTPUT message location whose bits are
+// the bank's outputs, from the first (alarm roadmap 13; from texecomConnect.py's location list,
+// unchecked here): the panel's own, the digi outputs, then the digi channels, 8 to a location.
+// -1: not known (keypad outputs come from network devices, network<<4 | device).
+//
+// The digi channels (the keypad's System Outputs → Digi Channels, once taken for 16 records from
+// 0x1430) were checked at the keypad on 2026-12-05: channels 1-8 are at 0x1430 with attributes
+// at 0x1510, and 9-16 at 0x5A00 with attributes at 0x5A20 (docs/memory-map.md). The eight records
+// at 0x1450 and the bytes at 0x1518 are something else.
 var outputBanks = []struct {
 	label    string
 	base     int
 	count    int
+	first    int // the number of the bank's first output in its label (0: 1)
+	attrs    int // the attributes table, or 0 for the record's fourth byte
 	location int
 }{
-	{"Panel output", 0x11B0, 2, 0},
-	{"Digi output", 0x11D0, 8, 1},
-	{"Keypad output", 0x13F0, 4, -1},
-	{"Com channel", 0x1430, 16, 2},
+	{"Panel output", 0x11B0, 2, 0, 0, 0},
+	{"Digi output", 0x11D0, 8, 0, 0, 1},
+	{"Keypad output", 0x13F0, 4, 0, 0, -1},
+	{"Digi channel", 0x1430, 8, 1, 0x1510, 2},
+	{"Digi channel", 0x5A00, 8, 9, 0x5A20, 3},
 }
 
 // outputBits is where each output's on/off comes in Connect's OUTPUT messages, by item.
@@ -79,11 +88,17 @@ func outputBits() []OutputBit {
 
 func outputs() Resource {
 	var names []string
-	var addrs []int
+	var addrs, attrs []int
 	for _, b := range outputBanks {
+		first := max(b.first, 1)
 		for i := range b.count {
-			names = append(names, b.label+" "+strconv.Itoa(i+1))
+			names = append(names, b.label+" "+strconv.Itoa(first+i))
 			addrs = append(addrs, b.base+4*i)
+			if b.attrs != 0 {
+				attrs = append(attrs, b.attrs+i)
+			} else {
+				attrs = append(attrs, b.base+4*i+3)
+			}
 		}
 	}
 	at := func(offset int) []int {
@@ -100,7 +115,7 @@ func outputs() Resource {
 			Help: "System types follow the whole panel; Area types follow the areas below."},
 		{Key: "areas", Label: "Areas", Kind: Bitmask, Addrs: at(2), Size: 1, Options: areas(4), Status: Inferred,
 			When: &Condition{"group", 2}, Help: "The areas an Area-group output follows."},
-		{Key: "attributes", Label: "Output attributes", Kind: Bitmask, Addrs: at(3), Size: 1, Status: Inferred,
+		{Key: "attributes", Label: "Output attributes", Kind: Bitmask, Addrs: attrs, Size: 1, Status: Inferred,
 			Options: []Option{{1, "User test"}, {2, "Inverted"}, {3, "Latching"}, {4, "Pulse period 1"},
 				{5, "Pulse period 2"}, {6, "Pulse period 3"}, {7, "Only with custom output 1A"}, {8, "Random"}},
 			Help: "Inverted: 12 V when active instead of 0 V. Latching: stays on until a code and reset. Pulse period n: on for that System timer. Random: on and off at random, within the random times."},
