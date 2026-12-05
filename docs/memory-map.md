@@ -49,9 +49,18 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | 0x1830 | 2 × 16 | Part arm bell delay (s; four set, the rest FF) | verified (2026-12-05) |
 | 0x0D38 | 2 × 4 | Confirm PA timer: not on the keypad's area timers page on V6.06 | decoded |
 | 0x0DC8 | 1 × 16 | `02` for areas A–D, FF after: once taken for arming mode, but it didn't move when area A's mode changed. Maybe suite arm modes | unknown |
-| 0x0DD8 | 2 × 42 | Area options 00–39 (and two more): an area mask each. Remote arm/disarm, panel speaker and bell output for every area; panel, bell and aux tampers for A | decoded |
+| 0x0DD8 | 2 × 42 | Area options 00–39 (and two more): an area mask each, area A = bit 0. Remote arm/disarm, panel speaker and bell output for every area; panel, bell and aux tampers for A | verified (2026-12-05), except 00, 03–07, 22, 26, 34 |
 | 0x05E8 | 16 × 4 | Probably area suite text (blank) | located |
 | 0x0C00–0x0C1B, 0x1850 | | Probably suite arm modes, suite areas and time-arm areas | located |
+
+**Area Options, checked at the keypad, 2026-12-05.** Area Programming → Area Options (item 5)
+shows one option a screen, the label on line 1 and its areas on line 2 ("A..D"); Down steps to the
+next option in number order (Yes stays put). A read-only walk matched all 40 to the map. No opens
+the areas (">A***<"), a digit toggles that area, Yes saves at once. Area D (no zones, no keypads)
+was toggled on 31 options and each read back at 0x0DD8 + 2n (bit 3: `0800`, `0900`, `0700`); a
+snapshot diff showed only those 31 changes, all area D. All were set back and the snapshot after
+logging off matched the one before. Not touched, so still inferred: 00 auto part arm, 03 remote
+arm, 04 remote disarm, 05–07 the tampers, 22 auto arm, 26 UDL keypad, 34 2-wire smoke.
 
 **Checked at the keypad, 2026-12-05** (alarm roadmap 11). The engineer menu was driven from the
 virtual keypad, one key at a time with the screen read after each. Area A's values were changed

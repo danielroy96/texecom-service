@@ -219,6 +219,38 @@ func TestSystemTimersMatchTheKeypad(t *testing.T) {
 	}
 }
 
+// Area Options on 2026-12-05: area D toggled on 31 of the 40, each read back at 0x0DD8 + 2n.
+func TestAreaOptionsMatchTheKeypad(t *testing.T) {
+	r, ok := memmap.Elite64.Resource("area_options")
+	if !ok {
+		t.Fatal("no area_options")
+	}
+	held := map[string]bool{"remote_arm": true, "remote_disarm": true, "udl_keypad": true, "panel_tamper": true,
+		"bell_tamper": true, "aux_tamper": true, "auto_arm": true, "auto_part_arm": true, "two_wire_smoke": true}
+	verified := 0
+	for _, f := range r.Fields {
+		var n int
+		fmt.Sscanf(f.Ref, "Area options %d", &n)
+		if f.Addr(0) != 0x0DD8+2*n {
+			t.Errorf("%s (%02d) at %#x", f.Key, n, f.Addr(0))
+		}
+		if f.Writable() == held[f.Key] {
+			t.Errorf("%s writable: %v", f.Key, f.Writable())
+		}
+		if f.Status == memmap.Verified {
+			verified++
+		}
+	}
+	if verified != 31 {
+		t.Errorf("%d verified, want 31", verified)
+	}
+	// Area D alone is bit 3: "...D" was 0800 on the panel.
+	_, f := field(t, "area_options", "part_arm_instant")
+	if b, err := f.Encode(make([]byte, 2), []any{float64(4)}); err != nil || fmt.Sprintf("%x", b) != "0800" {
+		t.Errorf("area D: %x %v", b, err)
+	}
+}
+
 // Setup Users on user 5 (no code), 2026-12-05: area B on, Eng. Reset (options 1, 4), Door Strike
 // (options 2, 5) and System tests (config 4). Verified, but not writable until roadmap 18.
 func TestUserFieldsMatchTheKeypad(t *testing.T) {

@@ -59,10 +59,19 @@ func areaOptions() Resource {
 		{29, "confirm_after_entry", "Confirm after entry", "Reporting", "Confirmation is turned back on once the entry delay ends. DD 243 allows it only when people disarm with a fob, tag or similar."},
 		{33, "armed_means_comms", "Armed = coms", "Reporting", "Reporting and alarm outputs for every area only work once all of these areas are armed."},
 	}
+	// Each was changed at the keypad (area D toggled) and read back on 2026-12-05 (docs/memory-map.md),
+	// except these, left alone because they could cut remote access, raise a tamper, arm an area by
+	// themselves, or drive a smoke detector's power.
+	notChecked := map[string]bool{"remote_arm": true, "remote_disarm": true, "udl_keypad": true, "panel_tamper": true,
+		"bell_tamper": true, "aux_tamper": true, "auto_arm": true, "auto_part_arm": true, "two_wire_smoke": true}
 	fields := make([]Field, 0, len(opts))
 	for _, o := range opts {
+		status := Verified
+		if notChecked[o.key] {
+			status = Inferred
+		}
 		fields = append(fields, Field{Key: o.key, Label: o.label, Kind: Bitmask, Base: 0x0DD8 + 2*o.n, Size: 2,
-			Options: areas(4), Status: Inferred, Section: o.sec, Help: o.help, Ref: fmt.Sprintf("Area options %02d", o.n)})
+			Options: areas(4), Status: status, Section: o.sec, Help: o.help, Ref: fmt.Sprintf("Area options %02d", o.n)})
 	}
 	return Resource{Key: "area_options", Label: "Area options", Count: 1, First: 1, Fields: fields}
 }
