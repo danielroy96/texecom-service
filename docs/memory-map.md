@@ -142,8 +142,8 @@ a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Co
 
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
-| 0x1020 | 2 × 32 | System timers 00–31 in the manual's order (keypad lock 90 s, soak test 14 days…) | decoded |
-| 0x1B50 | 2 × 6 | System timers 32–37 (supervision 120 min) | decoded |
+| 0x1020 | 2 × 32 | System timers 00–31 in the manual's order (keypad lock 90 s, soak test 14 days…) | verified (2026-12-05), except 14 ATS fault, 19 service interval and 20 test call |
+| 0x1B50 | 2 × 6 | System timers 32–37: supervision 120 min, poll IP, confirmed PA 8 h, seismic timers 1–3 | verified (2026-12-05), except 33 poll IP |
 | 0x1070 | 8 | System config 00–58, one bit each: clear = the manual's first choice. Option 01 reads Bell is an SAB (panel output 1 is a Bell SAB), 03 Auto BST, 05 Area bell time, 09 NVM unlocked | decoded |
 | 0x1078 | 8 | System options 0–7: volumes (stored − 1), re-arms, anti-code resets, multiple knocks, clock adjustment (50 = none), quick count, modem level | decoded |
 | 0x1A71 | 1 | Panel speaker tones (all seven on) | decoded |
@@ -153,6 +153,22 @@ a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Co
 | 0x1F80 | 16 × 4 | Custom output text | decoded (blank) |
 | 0x1698 | 4 | All FF: possibly Monitor hardware | located |
 | | | Control timers, holiday dates, PC output text, language and country code | not found yet |
+
+**System timers, checked at the keypad, 2026-12-05** (alarm roadmap 11). Global Options → System
+Timers lists 38 timers in number order (00 Exit Settle Time … 34 Conf PA Timer, then Seismic
+Timer 1–3), Yes moving to the next. First a walk with Yes only: every value on screen matched the
+map. Then each timer except four was raised (+3, or 0 → 3), and memory read straight after each
+save showed the new value, little-endian, at 0x1020 + 2n (0x1B50 + 2(n − 32) from timer 32), for
+all 34. A full snapshot diff then showed those 31 mapped fields and three unmapped bytes (0x1B56,
+0x1B58, 0x1B5A: the seismic timers, now mapped) and nothing else. All were set back, and the
+snapshot after logging off had the same hash as the one before. Not changed, so still inferred:
+14 ATS fault delay, 19 service interval, 20 test call every, 33 poll IP every (communications, and
+a service interval could set a service date).
+
+The keypad's units corrected the map's guesses: pulse period 3, ATS fault delay, warning delay,
+fire bell delay and poll IP are in minutes; battery test time and the min. and max. random times
+in seconds; the confirmed PA timer in hours; the service interval in weeks; zone response in
+steps of 8 ms (shown "x8mSec").
 
 ## Communications
 

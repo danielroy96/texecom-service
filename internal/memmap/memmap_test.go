@@ -180,6 +180,45 @@ func TestEncodeKeepsOtherBits(t *testing.T) {
 	}
 }
 
+// The keypad's System Timers page on 2026-12-05: 38 timers in number order, each changed and read
+// back at 0x1020 + 2n (0x1B50 + 2(n-32) from 32), with the units the screen showed.
+func TestSystemTimersMatchTheKeypad(t *testing.T) {
+	r, ok := memmap.Elite64.Resource("system_timers")
+	if !ok {
+		t.Fatal("no system_timers")
+	}
+	if len(r.Fields) != 38 {
+		t.Errorf("%d system timers, the keypad shows 38", len(r.Fields))
+	}
+	units := map[string]string{"pulse_3": "min", "ats_fault": "min", "battery_test_time": "s", "service_interval": "weeks",
+		"min_random": "s", "max_random": "s", "zone_response": "× 8 ms", "warning": "min", "fire_bell": "min",
+		"poll_ip": "min", "confirmed_pa": "h", "activity": "h", "soak_test": "days", "seismic_1": "s"}
+	skipped := map[string]bool{"ats_fault": true, "service_interval": true, "test_call": true, "poll_ip": true}
+	for _, f := range r.Fields {
+		var n int
+		fmt.Sscanf(f.Ref, "System timers %d", &n)
+		want := 0x1020 + 2*n
+		if n >= 32 {
+			want = 0x1B50 + 2*(n-32)
+		}
+		if f.Addr(0) != want {
+			t.Errorf("%s (%02d) at %#x, want %#x", f.Key, n, f.Addr(0), want)
+		}
+		if u, ok := units[f.Key]; ok && f.Unit != u {
+			t.Errorf("%s in %q, the keypad says %q", f.Key, f.Unit, u)
+		}
+		if f.Writable() == skipped[f.Key] {
+			t.Errorf("%s writable: %v", f.Key, f.Writable())
+		}
+	}
+	mem := fakepanel.Fixture("udl123")
+	for key, want := range map[string]int{"seismic_1": 120, "seismic_2": 180, "seismic_3": 60, "confirmed_pa": 8, "engineer_logoff": 60} {
+		if got := decode(t, mem, "system_timers", key, 1); !memmap.Equal(got, want) {
+			t.Errorf("%s: %v, want %d", key, got, want)
+		}
+	}
+}
+
 // What the keypad wrote on the real panel on 2026-12-05 (docs/memory-map.md): each value typed in
 // area A's engineer menu, and the bytes that changed.
 func TestAreaTimersMatchTheKeypad(t *testing.T) {

@@ -80,43 +80,53 @@ func systemTimers() Resource {
 		{2, "global_bell_duration", "Global bell duration", "min", "Bells and alarms", "How long the bell sounds. Used when System config option 05 is Global bell time."},
 		{6, "abort", "Abort delay", "s", "Bells and alarms", "Disarming within this time after an intruder alarm reports an abort."},
 		{26, "confirmation", "Confirmation delay", "min", "Bells and alarms", "After an intruder alarm, a second zone within this time is a confirmed alarm."},
-		{34, "confirmed_pa", "Confirmed PA timer", "min", "Bells and alarms", "After a panic alarm, a second PA zone within this time is a confirmed PA."},
-		{30, "fire_bell", "Fire bell delay", "s", "Bells and alarms", "After a fire alarm in one area, the sounders in every area start once this time passes."},
+		{34, "confirmed_pa", "Confirmed PA timer", "h", "Bells and alarms", "After a panic alarm, a second PA zone within this time is a confirmed PA."},
+		{30, "fire_bell", "Fire bell delay", "min", "Bells and alarms", "After a fire alarm in one area, the sounders in every area start once this time passes."},
 		{31, "forced_entry", "Forced entry delay", "s", "Bells and alarms", "After a guard zone activates, entry/exit zones with the Entry/Exit 2 attribute act as guard zones for this long."},
 		{3, "double_knock", "Double knock delay", "s", "Zones", "Double-knock zones alarm when they activate twice within this time, or stay active for all of it."},
 		{4, "beam_pair", "Beam pair time", "s", "Zones", "Beam-pair zones alarm when another in the same area activates within this time."},
 		{5, "activity", "Activity delay", "h", "Zones", "Zones with the Activity attribute must activate within this time, or a fault shows when arming."},
-		{24, "zone_response", "Zone response", "", "Zones", "How long a Quick response zone has to be active to count."},
-		{27, "warning", "Warning delay", "s", "Zones", "A custom zone with Warning required that's still active after this time gives a warning tone or alarm."},
+		{24, "zone_response", "Zone response", "× 8 ms", "Zones", "How long a Quick response zone has to be active to count."},
+		{27, "warning", "Warning delay", "min", "Zones", "A custom zone with Warning required that's still active after this time gives a warning tone or alarm."},
 		{18, "soak_test", "Soak test time", "days", "Zones", "How long zones with the On test attribute stay on test."},
 		{7, "courtesy", "Courtesy time", "s", "Outputs", "How long the Courtesy output stays on after the keypad is used or entry starts."},
 		{11, "pulse_1", "Pulse period 1", "s", "Outputs", "How long outputs with the Pulse period 1 attribute stay on."},
 		{12, "pulse_2", "Pulse period 2", "s", "Outputs", "How long outputs with the Pulse period 2 attribute stay on."},
-		{13, "pulse_3", "Pulse period 3", "s", "Outputs", "How long outputs with the Pulse period 3 attribute stay on."},
-		{21, "min_random", "Min. random time", "min", "Outputs", "The shortest time an output with the Random attribute stays on."},
-		{22, "max_random", "Max. random time", "min", "Outputs", "The longest time an output with the Random attribute stays on."},
+		{13, "pulse_3", "Pulse period 3", "min", "Outputs", "How long outputs with the Pulse period 3 attribute stay on."},
+		{21, "min_random", "Min. random time", "s", "Outputs", "The shortest time an output with the Random attribute stays on."},
+		{22, "max_random", "Max. random time", "s", "Outputs", "The longest time an output with the Random attribute stays on."},
 		{23, "door_strike", "Door strike time", "s", "Outputs", "How long Door strike outputs open for when a door-strike code is entered."},
 		{15, "ac_off", "AC off delay", "min", "Power and service", "The wait between a mains failure and the keypads warning about it."},
 		{16, "battery_test_period", "Battery test period", "h", "Power and service", "How often the panel tests the standby battery."},
-		{17, "battery_test_time", "Battery test time", "min", "Power and service", "How long each battery test lasts."},
-		{19, "service_interval", "Service interval", "", "Power and service", "How often the panel asks for a service. 0 turns it off."},
-		{14, "ats_fault", "ATS fault delay", "s", "Communications", "The wait between a line or transmission fault and the keypads warning about it."},
+		{17, "battery_test_time", "Battery test time", "s", "Power and service", "How long each battery test lasts."},
+		{19, "service_interval", "Service interval", "weeks", "Power and service", "How often the panel asks for a service. 0 turns it off."},
+		{14, "ats_fault", "ATS fault delay", "min", "Communications", "The wait between a line or transmission fault and the keypads warning about it."},
 		{20, "test_call", "Test call every", "h", "Communications", "How often to send a test call to the alarm receiving centre: 24 is daily. 0 turns it off."},
-		{33, "poll_ip", "Poll IP every", "s", "Communications", "How often a ComIP polls the alarm receiving centre."},
+		{33, "poll_ip", "Poll IP every", "min", "Communications", "How often a ComIP polls the alarm receiving centre."},
 		{10, "menu_timeout", "Menu time out", "s", "Keypads", "How long a keypad stays in a menu with nothing pressed."},
 		{25, "keypad_pa_delay", "Keypad PA delay", "s", "Keypads", "For keypads with PA is delayed: a code within this time cancels a 1 and 3 panic alarm."},
 		{28, "keypad_lockout", "Keypad lock time", "s", "Keypads", "How long a keypad locks after too many wrong codes, when code tampers lock the keypad."},
 		{29, "engineer_logoff", "Engineer log off delay", "min", "Keypads", "The engineer is logged off automatically after this long, unless there are tamper faults."},
 		{32, "supervision", "Supervision time", "min", "Wireless", "How often Ricochet devices must report in before they're missing."},
+		{35, "seismic_1", "Seismic timer 1", "s", "Zones", "For custom zones with seismic attributes (vault and safe detectors)."},
+		{36, "seismic_2", "Seismic timer 2", "s", "Zones", "For custom zones with seismic attributes."},
+		{37, "seismic_3", "Seismic timer 3", "s", "Zones", "For custom zones with seismic attributes."},
 	}
+	notChecked := map[string]bool{"ats_fault": true, "service_interval": true, "test_call": true, "poll_ip": true}
 	fields := make([]Field, 0, len(timers))
 	for _, t := range timers {
 		addr := 0x1020 + 2*t.n
 		if t.n >= 32 {
 			addr = 0x1B50 + 2*(t.n-32)
 		}
+		// Every timer was changed at the keypad and read back on 2026-12-05 (docs/memory-map.md), except
+		// the four left alone for safety (communications and the service interval).
+		status := Verified
+		if notChecked[t.key] {
+			status = Inferred
+		}
 		fields = append(fields, Field{Key: t.key, Label: t.label, Kind: Int, Base: addr, Size: 2, Min: 0, Max: 999,
-			Unit: t.unit, Status: Inferred, Section: t.sec, Help: t.help, Ref: fmt.Sprintf("System timers %02d", t.n)})
+			Unit: t.unit, Status: status, Section: t.sec, Help: t.help, Ref: fmt.Sprintf("System timers %02d", t.n)})
 	}
 	return Resource{Key: "system_timers", Label: "System timers", Count: 1, First: 1, Fields: fields}
 }

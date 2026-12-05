@@ -60,6 +60,8 @@ Secrets never leave the service: codes and keyfob IDs decode to "is one set", an
 
 On 2026-12-05, with the engineer menu driven from the virtual keypad (each screen read back before the next key) and memory read straight after each save, it confirmed area A's entry 2, second entry, bell delay, bell duration, comms delay and part arm bell delay, and its arming mode. It also showed two earlier guesses were wrong: the arming mode is at 0x0D28 and the part arm bell delay at 0x1830 (once taken for arm suites, which aren't mapped now).
 
+The same evening, all 38 system timers were walked and 34 of them changed and set back the same way (the four left alone are communications timers and the service interval). That added the three seismic timers and corrected eleven units.
+
 Reading the keypad also confirmed that attribute and option screens are 8 flags (key *n* = bit *n*−1). On wireless (Ricochet) zones, the wiring byte has bit 7 set and holds the device mode. Only Ricochet "Hybrid" mode is still unconfirmed.
 
 Each programming session also logs "Site Data Changed" in the mandatory log (moving its pointer at 0x1FC8), updates the Ricochet records near 0x5520, and adds log entries. Exclude those when diffing. Just after the engineer menu, the panel ignores UDL until the engineer logs off at the keypad.
