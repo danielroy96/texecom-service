@@ -16,6 +16,8 @@ var realRegions = []struct {
 	{0xcf0, "0f000f000f000f000f000f000f000f000f000f000f000f00000000000000000000000000000000000000000000000000"},
 	{0xd20, "000000000000000000000000ffffffffffffffffffffffff0000000000000000ffffffffffffffffffffffffffffffff"},
 	{0xd50, "ffffffffffffffff"},
+	// part arm bell delays (read 2026-12-05)
+	{0x1830, "0000000000000000ffffffffffffffffffffffffffffffffffffffffffffffff"},
 	// area options
 	{0xd76, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
 	{0xda6, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff02020202ffffffffffffffffffff"},

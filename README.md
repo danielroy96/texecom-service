@@ -47,7 +47,7 @@ Tested on an Elite 64, firmware V6.06.02, on 2026-12-03:
 
 ## The memory map (`internal/memmap`)
 
-The panel's settings are raw bytes in config memory. The memory map says where each one lives and what it means: zones, areas and their options, arm suites, users, keypads, expanders, wireless devices, outputs, system timers, config and options, text, communications, and the three logs (system, mandatory and alarm). [docs/memory-map.md](docs/memory-map.md) covers every region of memory, mapped or not, with the evidence for each. Each field has a type, its allowed values, help text, the manual's name for it (`ref`, such as "System config 37"), a section, and a status:
+The panel's settings are raw bytes in config memory. The memory map says where each one lives and what it means: zones, areas and their options, users, keypads, expanders, wireless devices, outputs, system timers, config and options, text, communications, and the three logs (system, mandatory and alarm). [docs/memory-map.md](docs/memory-map.md) covers every region of memory, mapped or not, with the evidence for each. Each field has a type, its allowed values, help text, the manual's name for it (`ref`, such as "System config 37"), a section, and a status:
 
 - **verified:** checked against the real panel, by matching what Connect reports or changing it at the keypad and diffing memory. Only verified fields can be written.
 - **inferred:** decoded from the panel's memory against the installation manual (INS176) and the Elite 24 layout in pialarm's Wintex captures. Read-only until checked.
@@ -57,6 +57,8 @@ Secrets never leave the service: codes and keyfob IDs decode to "is one set", an
 **How fields get verified:** snapshot config memory (`POST /v1/raw/read`, all 32 KB), change settings at the keypad (installation manual INS176 for the keys), snapshot again, and diff. Every changed byte should be one you predicted. Then change them back and check memory returns to the first snapshot. On 2026-12-03 this confirmed, on the lab's Elite 64:
 - zone chime, areas, wiring, both attribute screens, and the 32-character zone text;
 - keypad areas, options and speaker volume (stored one less than the keypad shows).
+
+On 2026-12-05, with the engineer menu driven from the virtual keypad (each screen read back before the next key) and memory read straight after each save, it confirmed area A's entry 2, second entry, bell delay, bell duration, comms delay and part arm bell delay, and its arming mode. It also showed two earlier guesses were wrong: the arming mode is at 0x0D28 and the part arm bell delay at 0x1830 (once taken for arm suites, which aren't mapped now).
 
 Reading the keypad also confirmed that attribute and option screens are 8 flags (key *n* = bit *n*−1). On wireless (Ricochet) zones, the wiring byte has bit 7 set and holds the device mode. Only Ricochet "Hybrid" mode is still unconfirmed.
 

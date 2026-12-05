@@ -2,6 +2,7 @@ package memmap_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -56,9 +57,15 @@ func TestDecodeFixture(t *testing.T) {
 		{"messages", "part_arm_1", 1, "Evening Arm"},
 		{"messages", "banner", 1, "Fake Panel"},
 		// From the real panel's tables (fakepanel/regions.go).
-		{"areas", "arming_mode", 1, 2},    // timed exit
+		{"areas", "arming_mode", 1, 0},    // Entry/Exit, as the keypad shows it
 		{"areas", "bell_duration", 1, 10}, // area A's own, with area bell time on
 		{"areas", "bell_duration", 2, 15},
+		{"areas", "entry_2_time", 1, 45},
+		{"areas", "second_entry_time", 1, 30},
+		{"areas", "bell_delay", 1, 0},
+		{"areas", "comms_delay", 1, 0},
+		{"areas", "part_bell_delay", 1, 0},
+		{"areas", "part_bell_delay", 4, 0},
 		{"keypads", "zone_1", 1, 0},
 		{"expanders", "volume", 1, 4},
 		{"expanders", "aux_input", 1, 0},
@@ -170,6 +177,38 @@ func TestEncodeKeepsOtherBits(t *testing.T) {
 	b, err = wireless.Encode(b, false)
 	if err != nil || b[0] != 0x02 {
 		t.Fatalf("wireless: % x %v", b, err)
+	}
+}
+
+// What the keypad wrote on the real panel on 2026-12-05 (docs/memory-map.md): each value typed in
+// area A's engineer menu, and the bytes that changed.
+func TestAreaTimersMatchTheKeypad(t *testing.T) {
+	for _, c := range []struct {
+		key  string
+		addr int
+		val  float64
+		want string
+	}{
+		{"entry_2_time", 0x0C88, 47, "2f00"},
+		{"second_entry_time", 0x0CA8, 33, "2100"},
+		{"bell_delay", 0x0CC8, 3, "0300"},
+		{"bell_duration", 0x0CE8, 13, "0d00"},
+		{"comms_delay", 0x0D08, 5, "0500"},
+		{"part_bell_delay", 0x1830, 300, "2c01"},
+		{"arming_mode", 0x0D28, 2, "02"}, // Timed Exit
+	} {
+		r, f := field(t, "areas", c.key)
+		i, _ := r.Index(1)
+		if f.Addr(i) != c.addr {
+			t.Errorf("%s at %#x, want %#x", c.key, f.Addr(i), c.addr)
+		}
+		b, err := f.Encode(make([]byte, f.Size), c.val)
+		if got := fmt.Sprintf("%x", b); err != nil || got != c.want {
+			t.Errorf("%s = %v: %s %v, want %s", c.key, c.val, got, err, c.want)
+		}
+		if !f.Writable() {
+			t.Errorf("%s isn't writable", c.key)
+		}
 	}
 }
 

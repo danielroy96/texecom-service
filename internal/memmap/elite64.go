@@ -74,7 +74,8 @@ var Elite64 = &Map{
 		zones(),
 		areasResource(),
 		areaOptions(),
-		suites(),
+		// No arm suites: 0x1830, once read as suite areas, is the part arm bell delay (2026-12-05).
+		// Where suites live isn't known yet (alarm roadmap 17).
 		users(),
 		keypads(),
 		expanders(),
@@ -139,30 +140,33 @@ func areasResource() Resource {
 	entry := timer("entry_time", "Entry 1 delay", 0x0C68, 2, "s", "Delays",
 		"How long you have to disarm after opening an Entry/Exit 1 zone. When it runs out, the second entry delay starts.")
 	entry.Status = Verified
+	// Checked at the keypad on 2026-12-05 (docs/memory-map.md).
+	verified := func(f Field) Field { f.Status = Verified; return f }
 	return Resource{Key: "areas", Label: "Areas", Count: 4, First: 1, Fields: []Field{
 		{Key: "name", Label: "Area text", Kind: Text, Base: 0x16A0, Stride: 16, Size: 16, Status: Verified,
 			Section: "Area", Help: "Lets people pick the area by name instead of letter."},
-		{Key: "arming_mode", Label: "Arming mode", Kind: Enum, Base: 0x0DC8, Stride: 1, Size: 1, Status: Inferred,
+		{Key: "arming_mode", Label: "Arming mode", Kind: Enum, Base: 0x0D28, Stride: 1, Size: 1, Status: Verified,
 			Section: "Area",
 			Options: []Option{{0, "Entry/Exit"}, {1, "Exit terminator"}, {2, "Timed exit"}, {3, "Instant"}, {4, "Deferred"}},
 			Help: "Entry/Exit: arms once the entry/exit door closes and the exit settle time passes. Exit terminator: also needs the exit button pressed. " +
 				"Timed exit: arms when the exit delay runs out. Instant: arms straight away. Deferred: like timed exit, but activity off the exit route restarts the delay."},
 		exit,
 		entry,
-		timer("entry_2_time", "Entry 2 delay", 0x0C88, 2, "s", "Delays",
-			"The same, for zones with the Entry/Exit 2 attribute."),
-		timer("second_entry_time", "Second entry delay", 0x0CA8, 2, "s", "Delays",
-			"Starts when an entry delay runs out, with an internal alarm. If nobody disarms before it ends, a full intruder alarm follows."),
-		timer("comms_delay", "Comms delay", 0x0D08, 2, "s", "Delays",
-			"The wait between an intruder alarm and reporting it to the alarm receiving centre."),
+		verified(timer("entry_2_time", "Entry 2 delay", 0x0C88, 2, "s", "Delays",
+			"The same, for zones with the Entry/Exit 2 attribute.")),
+		verified(timer("second_entry_time", "Second entry delay", 0x0CA8, 2, "s", "Delays",
+			"Starts when an entry delay runs out, with an internal alarm. If nobody disarms before it ends, a full intruder alarm follows.")),
+		verified(timer("comms_delay", "Comms delay", 0x0D08, 2, "s", "Delays",
+			"The wait between an intruder alarm and reporting it to the alarm receiving centre.")),
+		// Not on the keypad's area timers page on V6.06 (it wraps after part bell delay), so still a guess.
 		timer("confirm_pa_time", "Confirm PA timer", 0x0D38, 2, "min", "Delays",
 			"After a panic alarm, a second PA (or a tamper) in the same area within this time raises a confirmed PA alarm."),
-		timer("bell_delay", "Bell delay", 0x0CC8, 2, "min", "Bells",
-			"The wait between an intruder alarm and the external bell starting. Used when System config option 05 is Area bell time."),
-		timer("bell_duration", "Bell duration", 0x0CE8, 2, "min", "Bells",
-			"How long the external bell sounds after an intruder alarm. Used when System config option 05 is Area bell time."),
-		timer("part_bell_delay", "Part arm bell delay", 0x0D28, 1, "s", "Bells",
-			"When part armed: the wait between an intruder alarm and the external bell, while the internal sounders warn."),
+		verified(timer("bell_delay", "Bell delay", 0x0CC8, 2, "min", "Bells",
+			"The wait between an intruder alarm and the external bell starting. Used when System config option 05 is Area bell time.")),
+		verified(timer("bell_duration", "Bell duration", 0x0CE8, 2, "min", "Bells",
+			"How long the external bell sounds after an intruder alarm. Used when System config option 05 is Area bell time.")),
+		verified(timer("part_bell_delay", "Part arm bell delay", 0x1830, 2, "s", "Bells",
+			"When part armed: the wait between an intruder alarm and the external bell, while the internal sounders warn.")),
 	}}
 }
 

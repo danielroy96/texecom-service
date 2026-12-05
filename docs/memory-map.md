@@ -42,16 +42,38 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | --- | --- | --- | --- |
 | 0x16A0 | 16 × 16 | Area text | verified |
 | 0x0C48, 0x0C68 | 2 × 16 | Exit delay, entry 1 delay (s) | verified |
-| 0x0C88, 0x0CA8 | 2 × 16 | Entry 2 delay, second entry delay (s) | decoded |
-| 0x0CC8, 0x0CE8 | 2 × 16 | Bell delay, bell duration (min): area A 10, the rest 15, with System config 05 on Area bell time | decoded |
-| 0x0D08 | 2 × 16 | Comms delay | decoded |
-| 0x0D28 | 1 × 16 | Part arm bell delay (four set, the rest FF) | decoded |
-| 0x0D38 | 2 × 4 | Confirm PA timer | decoded |
-| 0x0DC8 | 1 × 16 | Arming mode, 0-based in the manual's order: 2 = Timed exit | decoded |
+| 0x0C88, 0x0CA8 | 2 × 16 | Entry 2 delay, second entry delay (s) | verified (2026-12-05) |
+| 0x0CC8, 0x0CE8 | 2 × 16 | Bell delay, bell duration (min, as the keypad says): area A 10, the rest 15, with System config 05 on Area bell time | verified (2026-12-05) |
+| 0x0D08 | 2 × 16 | Comms delay (s) | verified (2026-12-05) |
+| 0x0D28 | 1 × 16 | Arming mode, 0-based in the manual's order: 0 = Entry/Exit (four set, the rest FF) | verified (2026-12-05) |
+| 0x1830 | 2 × 16 | Part arm bell delay (s; four set, the rest FF) | verified (2026-12-05) |
+| 0x0D38 | 2 × 4 | Confirm PA timer: not on the keypad's area timers page on V6.06 | decoded |
+| 0x0DC8 | 1 × 16 | `02` for areas A–D, FF after: once taken for arming mode, but it didn't move when area A's mode changed. Maybe suite arm modes | unknown |
 | 0x0DD8 | 2 × 42 | Area options 00–39 (and two more): an area mask each. Remote arm/disarm, panel speaker and bell output for every area; panel, bell and aux tampers for A | decoded |
-| 0x05E8 | 16 × 4 | Area suite text | decoded (blank) |
-| 0x1830 | 2 × 16 | Area arm suites: areas per suite | decoded (none) |
-| 0x0C00–0x0C1B, 0x1850 | | Probably suite arm modes and time-arm areas | located |
+| 0x05E8 | 16 × 4 | Probably area suite text (blank) | located |
+| 0x0C00–0x0C1B, 0x1850 | | Probably suite arm modes, suite areas and time-arm areas | located |
+
+**Checked at the keypad, 2026-12-05** (alarm roadmap 11). The engineer menu was driven from the
+virtual keypad, one key at a time with the screen read after each. Area A's values were changed
+in Area Programming → Timers and Arming Modes, and memory was read straight after each save
+(UDL reads keep working while the engineer is in the menu, and a save writes memory at once):
+
+| Keypad (area A) | Changed | Bytes |
+| --- | --- | --- |
+| Entry 2 delay, Second(s) | 45 → 47 | 0x0C88 `2d00` → `2f00` |
+| 2nd Entry dly, Second(s) | 30 → 33 | 0x0CA8 `1e00` → `2100` |
+| Bell delay, Minute(s) | 0 → 3 | 0x0CC8 `0000` → `0300` |
+| Bell duration, Minute(s) | 10 → 13 | 0x0CE8 `0a00` → `0d00` |
+| Coms delay, Second(s) | 0 → 5 | 0x0D08 `0000` → `0500` |
+| Part Bell dly, Second(s) | 0 → 6, then 300 | 0x1830 `0000` → `0600` → `2c01` (not 0x0D28, which didn't move) |
+| Arm by: Entry/Exit → Timed Exit | 0 → 2 | 0x0D28 `00` → `02` (not 0x0DC8, which stayed `02`) |
+
+A full snapshot diff after the timers showed only those fields and no unmapped bytes. Everything
+was then set back at the keypad, and a snapshot after the engineer logged off had the same hash
+as the one before. Two earlier guesses were wrong: 0x0D28 (taken for part arm bell delay) is the
+arming mode, and 0x1830 (taken for arm suite areas) is the part arm bell delay. So the map has no
+arm suites resource until they're found. The keypad lists the area timers Exit, Entry 1, Entry 2,
+2nd Entry, Bell delay, Bell duration, Coms delay, Part bell delay, then wraps: no Confirm PA timer.
 
 ## Users (50)
 

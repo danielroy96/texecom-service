@@ -67,15 +67,6 @@ func areaOptions() Resource {
 	return Resource{Key: "area_options", Label: "Area options", Count: 1, First: 1, Fields: fields}
 }
 
-func suites() Resource {
-	return Resource{Key: "suites", Label: "Arm suites", Count: 4, First: 1, Fields: []Field{
-		{Key: "name", Label: "Area suite text", Kind: Text, Base: 0x05E8, Stride: 16, Size: 16, Status: Inferred,
-			Ref: "Area suite text", Help: "Lets people pick the suite by name, such as Bedtime setting."},
-		{Key: "areas", Label: "Areas", Kind: Bitmask, Base: 0x1830, Stride: 2, Size: 2, Options: areas(4), Status: Inferred,
-			Ref: "Area arm suites", Help: "The areas the suite arms together. A keypad without Use keypad areas controls the suite with its number."},
-	}}
-}
-
 func systemTimers() Resource {
 	type timer struct {
 		n                           int
