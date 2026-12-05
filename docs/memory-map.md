@@ -99,7 +99,7 @@ dashboard works the type out from them (Prevent Unset reads as Master; they're i
 | --- | --- | --- | --- |
 | 0x51EA | 3 × 32 | Device IDs, in learning order: one contact (`20…`) and three PIRs (`023C…`) | decoded |
 | 0x06E8 | 4 used | Per-device setting: `21` for the contact, `12` for the PIRs | unknown |
-| 0x5518 | 9 × 4 | Per-device diagnostics (signal, battery?); change on their own | unknown |
+| 0x5518 | 9 × 4 | Per-device diagnostics (signal, battery?); change on their own (seen 2026-12-05 between two snapshots ten minutes apart), so snapshots leave them out (`Volatile`) | unknown |
 
 ## Outputs
 

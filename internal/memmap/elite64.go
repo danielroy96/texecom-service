@@ -54,6 +54,11 @@ var Elite64 = &Map{
 		{0x5E4A, 0x5E62}, // a second code table, all unprogrammed (banned codes?)
 		{0x72C4, 0x72D4}, // comms module PINs
 	},
+	Volatile: [][2]int{
+		// Ricochet per-device diagnostics (signal, battery?), 9 x 4: they change by themselves
+		// (seen between two snapshots ten minutes apart, 2026-12-05).
+		{0x5518, 0x553C},
+	},
 	Resources: []Resource{
 		zones(),
 		areasResource(),

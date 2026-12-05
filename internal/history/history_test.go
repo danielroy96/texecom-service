@@ -143,11 +143,19 @@ func TestSnapshotsAndDiff(t *testing.T) {
 	if _, added, _ := s.Add(a, "daily", "Elite 64", "V6.06.02"); added {
 		t.Error("an unchanged snapshot was kept")
 	}
+	// Only the panel's own diagnostics changed: masked like the keeper does, nothing new.
+	noisy := append([]byte(nil), a...)
+	noisy[0x5530] = 0x7F
+	Mask(noisy, m.LogRanges())
+	if _, added, _ := s.Add(noisy, "daily", "Elite 64", "V6.06.02"); added {
+		t.Error("a change to the Ricochet diagnostics made a new snapshot")
+	}
 	b := append([]byte(nil), a...)
 	copy(b[0x6090+32*8:], "Hall Door                       ")
 	b[0x050+8] = 2      // zone 9 chime 2
 	b[0x7F00] = 0xAB    // nothing maps this
 	b[0x2000+16] = 0x11 // the system log: ignored
+	b[0x5520] = 0x22    // Ricochet diagnostics: volatile, ignored
 	second, added, _ := s.Add(b, "site data changed", "Elite 64", "V6.06.02")
 	if !added || second.ID != 2 {
 		t.Fatalf("second: %+v", second)
