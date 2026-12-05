@@ -77,6 +77,9 @@ type Field struct {
 	When *Condition `json:"when,omitempty"`
 	// IsSet decides, for a Secret, whether a value is set. The bytes never leave the service.
 	IsSet func([]byte) bool `json:"-"`
+	// ReadOnly keeps a verified field from being written: for settings whose change needs a
+	// decision first (what users' codes can do: alarm roadmap 18).
+	ReadOnly bool `json:"-"`
 }
 
 type Condition struct {
@@ -106,7 +109,7 @@ func (f Field) Span(count int) (int, int) {
 
 // Writable reports whether the API may change the field (writes also need gateway.writes on).
 func (f Field) Writable() bool {
-	return f.Status == Verified && f.Kind != Secret && f.DecodeFn == nil && f.Derive == nil
+	return f.Status == Verified && !f.ReadOnly && f.Kind != Secret && f.DecodeFn == nil && f.Derive == nil
 }
 
 type Resource struct {

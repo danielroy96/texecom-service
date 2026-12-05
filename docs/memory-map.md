@@ -82,12 +82,25 @@ arm suites resource until they're found. The keypad lists the area timers Exit, 
 | 0x4000 | 8 × 50 | Name | verified |
 | 0x4190 | 3 × 50 | Code | verified, **secret** |
 | 0x4226 | 4 × 50 | Keyfob (SmartKey) ID: set for users 2–4 | decoded, **secret** |
-| 0x42EE | 2 × 50 | Areas | decoded |
-| 0x4352 | 2 × 50 | Options 1 (A D O R a d Y F) and Options 2 (U E D V S R C O) | decoded |
-| 0x43B6 | 1 × 50 | User config (C Z T S U E A N) | decoded |
+| 0x42EE | 2 × 50 | Areas | verified (2026-12-05), read-only |
+| 0x4352 | 2 × 50 | Options 1 (A D O R a d Y F) and Options 2 (U E D V S R C O) | verified (2026-12-05), read-only |
+| 0x43B6 | 1 × 50 | User config (C Z T S U E A N) | verified (2026-12-05), read-only |
 | 0x43E8 | 1 × 50 | Time lock or door control: user 4 has bit 5 set | located |
 | 0x18B0 | 2 × 50 | Time lock / door control (all zero) | located |
 | 0x5E4A | 3 × 8 | A second code table, all unprogrammed (`FF EE DD`): probably the banned-code list | located, **secret** |
+| 0x5AE4 | 1 × 50 | The user type last chosen at the keypad: `FF` for users 0 and 1, `02` Manager, `03` Standard, `00` never chosen (user 4, set up as Standard). Saving a type writes it along with that type's options and config | located (2026-12-05) |
+
+**Setup Users, checked at the keypad, 2026-12-05** (alarm roadmap 11), on user 5 (no code, no
+name). Setup Users opens on the first free user ("User005:"); Yes shows "Enter User Code", and
+Yes with nothing typed moves on without setting a code. Areas: a digit toggles an area straight
+away, Yes saves (0x42F8 `0100` → `0300`). Then the type, then Options 1: No opens the flags, a
+digit toggles one, Yes saves (0x435C `87` → `8f`, Eng. Reset). Options 2 and Config only appear
+once the options no longer match a preset (the type then reads Custom): Options 2 Door Strike
+(0x435D `81` → `91`), Config System Tests (0x43BB `23` → `2b`, written only on leaving the screen).
+Setting the type back to Standard wrote that preset (`87 81 23`), as the dashboard's type rule
+expects, and also wrote 0x5AE9 `00` → `03` (the table above), which the keypad can't put back to
+"never chosen". So the final snapshot differs from the first by that one byte only. The fields
+stay read-only: what a code can do changes only after alarm roadmap 18's decision.
 
 The panel doesn't store a user type: it stores options 1, 2 and config, which each type sets.
 Engineer, Master, Manager and Standard all match the manual's table on this panel, so the

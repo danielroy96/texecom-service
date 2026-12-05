@@ -219,6 +219,35 @@ func TestSystemTimersMatchTheKeypad(t *testing.T) {
 	}
 }
 
+// Setup Users on user 5 (no code), 2026-12-05: area B on, Eng. Reset (options 1, 4), Door Strike
+// (options 2, 5) and System tests (config 4). Verified, but not writable until roadmap 18.
+func TestUserFieldsMatchTheKeypad(t *testing.T) {
+	for _, c := range []struct {
+		key  string
+		addr int
+		val  []any
+		want string
+	}{
+		{"areas", 0x42F8, []any{float64(1), float64(2)}, "0300"},
+		{"options_1", 0x435C, []any{float64(1), float64(2), float64(3), float64(4), float64(8)}, "8f"},
+		{"options_2", 0x435D, []any{float64(1), float64(5), float64(8)}, "91"},
+		{"config", 0x43BB, []any{float64(1), float64(2), float64(4), float64(6)}, "2b"},
+	} {
+		r, f := field(t, "users", c.key)
+		i, _ := r.Index(5)
+		if f.Addr(i) != c.addr {
+			t.Errorf("%s at %#x, want %#x", c.key, f.Addr(i), c.addr)
+		}
+		b, err := f.Encode(make([]byte, f.Size), c.val)
+		if got := fmt.Sprintf("%x", b); err != nil || got != c.want {
+			t.Errorf("%s = %v: %s %v, want %s", c.key, c.val, got, err, c.want)
+		}
+		if f.Status != memmap.Verified || f.Writable() {
+			t.Errorf("%s: status %v, writable %v; want verified and read-only", c.key, f.Status, f.Writable())
+		}
+	}
+}
+
 // Keypad Setup on keypad 1, 2026-12-05: zone mapping Z1 063 and Z2 064 (saved together once Z2 is
 // confirmed), and sounder options with tones 4 and 7 turned off.
 func TestKeypadSetupMatchesTheKeypad(t *testing.T) {
