@@ -59,6 +59,12 @@ var Elite64 = &Map{
 		// (seen between two snapshots ten minutes apart, 2026-12-05).
 		{0x5518, 0x553C},
 	},
+	// The code-entry slots before the virtual keypad screen's second copy (0x0C9F-0x0CA6, "-" when
+	// empty): digits being typed may show there.
+	LiveProtected: [][2]int{{0x0C9F, 0x0CA7}},
+	// 9 bytes a device from 0x5518 is a guess from the 36 bytes that changed with 4 devices
+	// learned; task 07 maps it.
+	WirelessDiagnostics: Table{Base: 0x5518, Stride: 9},
 	Resources: []Resource{
 		zones(),
 		areasResource(),

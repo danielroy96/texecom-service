@@ -22,6 +22,11 @@
 //	GET   /v1/snapshots/{a}/diff/{b} what changed between two, decoded through the memory map
 //	GET   /v1/alerts                what the keypad's SYSTEM ALERTS would show: alarms, faults, resets
 //	POST  /v1/areas/{n}/reset       reset an area after an alarm (gateway.reset)
+//	POST  /v1/areas/{n}/arm         {"mode": "full"|"part1".."part3"}: set an area (gateway.control)
+//	POST  /v1/areas/{n}/disarm      {"code": "…"}: unset it, with a panel user's code (gateway.control)
+//	GET   /v1/diagnostics/devices   power, keypads and expanders
+//	GET   /v1/diagnostics/zones     each zone's state, activations and last activity
+//	GET   /v1/diagnostics/wireless  wireless devices and zones: last heard, supervision, battery
 //	GET   /v1/clock                 the panel's clock and its drift from the server's
 //	POST  /v1/clock                 set the panel's clock to the server's time (gateway.clock)
 //	POST  /v1/raw/read              {"region", "address", "length"}: bytes, secrets zeroed
@@ -72,6 +77,10 @@ type Panel interface {
 	AreaFlagsNow(ctx context.Context, p link.Priority) (connect.AreaFlags, error)
 	AreaCount() int
 	ResetArea(ctx context.Context, area int) (bool, error)
+	ArmArea(ctx context.Context, area int, mode, by string) (bool, error)
+	DisarmArea(ctx context.Context, area int, by string) (bool, error)
+	Zones() (map[int]connect.ZoneDetails, map[int]connect.ZoneState)
+	Power() (*connect.Power, []byte, time.Time)
 }
 
 type Server struct {
@@ -92,6 +101,9 @@ type Server struct {
 	reset       bool
 	resetMu     sync.Mutex
 	clock       bool
+	control     bool
+	controlMu   sync.Mutex
+	guard       codeGuard
 	log         *slog.Logger
 	// KeepAlive is the SSE comment interval.
 	KeepAlive time.Duration
@@ -99,11 +111,15 @@ type Server struct {
 	History *history.Keeper
 	// Location is the zone the panel's clock is in (config panel_time_zone).
 	Location *time.Location
+	// Activity counts zone activations from live events, for diagnostics; nil turns that off.
+	Activity *history.Activity
+	// ZoneNames are config.yml's zone names, which the service's fault names use.
+	ZoneNames map[int]string
 }
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
 	s := &Server{panel: p, mem: mem, token: token, writes: gw.Writes, keypad: gw.Keypad, protected: gw.Protected,
-		keypadNames: gw.KeypadNames, wired: map[int]*display.Hub{}, reset: gw.Reset, clock: gw.Clock,
+		keypadNames: gw.KeypadNames, wired: map[int]*display.Hub{}, reset: gw.Reset, clock: gw.Clock, control: gw.Control,
 		log: slog.With("component", "api"), KeepAlive: 15 * time.Second, Location: time.UTC}
 	if l, ok := p.(display.Linker); ok {
 		addr := func() int {
@@ -130,9 +146,12 @@ func (s *Server) WatchChanges(ctx context.Context) {
 		case ev := <-events:
 			if ev["type"] == "log" {
 				switch ev["code"] {
-				case 58, 59, 100: // installer programming start/end, site data changed
+				case 58, 59, 84, 100: // installer programming start/end, a code changed, site data changed
 					s.mem.Invalidate()
 				}
+			}
+			if ev["type"] == "area" && s.control && (ev["state"] == "arming" || ev["state"] == "armed_away" || ev["state"] == "armed_home") {
+				go s.primeCodes() // a disarm from the app will want them
 			}
 		}
 	}
@@ -176,6 +195,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/snapshots/{a}/diff/{b}", auth(s.diffSnapshots))
 	mux.HandleFunc("GET /v1/alerts", auth(s.getAlerts))
 	mux.HandleFunc("POST /v1/areas/{n}/reset", auth(s.resetArea))
+	mux.HandleFunc("POST /v1/areas/{n}/arm", auth(s.armArea))
+	mux.HandleFunc("POST /v1/areas/{n}/disarm", auth(s.disarmArea))
+	mux.HandleFunc("GET /v1/diagnostics/devices", auth(s.diagDevices))
+	mux.HandleFunc("GET /v1/diagnostics/zones", auth(s.diagZones))
+	mux.HandleFunc("GET /v1/diagnostics/wireless", auth(s.diagWireless))
 	mux.HandleFunc("GET /v1/clock", auth(s.getClock))
 	mux.HandleFunc("POST /v1/clock", auth(s.setClock))
 	mux.HandleFunc("POST /v1/raw/read", auth(s.rawRead))
@@ -257,7 +281,7 @@ func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
 		"link": s.panel.Alive(), "panel": nil, "memory_map": nil,
 		"udl":         map[string]any{"logged_in": loggedIn, "banner": banner, "busy_until": nil},
 		"writes":      s.writes,
-		"controls":    map[string]bool{"keypad": s.keypad, "reset": s.reset, "clock": s.clock},
+		"controls":    map[string]bool{"keypad": s.keypad, "reset": s.reset, "clock": s.clock, "control": s.control},
 		"history":     s.History != nil,
 		"config_size": udl.ConfigSize, "live_size": udl.LiveSize,
 	}
@@ -1132,6 +1156,16 @@ func (s *Server) secretRanges() [][2]int {
 	return memmap.Ranges(rs)
 }
 
+// liveProtected are the live-memory ranges never read out (typed codes).
+func (s *Server) liveProtected() [][2]int {
+	if info, ok := s.panel.Info(); ok {
+		if m := memmap.For(info.Model); m != nil {
+			return m.LiveProtected
+		}
+	}
+	return nil
+}
+
 func (s *Server) rawRead(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
 		Region  udl.Region `json:"region"`
@@ -1161,13 +1195,15 @@ func (s *Server) rawRead(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	redacted := [][2]int{}
+	ranges := s.liveProtected()
 	if body.Region == udl.Config {
-		for _, rg := range s.secretRanges() {
-			lo, hi := max(rg[0], addr), min(rg[1], addr+n)
-			if lo < hi {
-				clear(data[lo-addr : hi-addr])
-				redacted = append(redacted, [2]int{lo, hi})
-			}
+		ranges = s.secretRanges()
+	}
+	for _, rg := range ranges {
+		lo, hi := max(rg[0], addr), min(rg[1], addr+n)
+		if lo < hi {
+			clear(data[lo-addr : hi-addr])
+			redacted = append(redacted, [2]int{lo, hi})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"region": body.Region, "address": addr, "length": n,

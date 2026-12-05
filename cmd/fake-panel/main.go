@@ -29,12 +29,14 @@ func main() {
 	zone := flag.String("tz", "Europe/London", "the time zone the panel's clock runs in")
 	drift := flag.Duration("clock-drift", 0, "start with the panel's clock this far ahead (negative: behind)")
 	afterAlarm := flag.Bool("after-alarm", false, "start as after an alarm on zone 9: area A waits for a reset")
+	exitDelay := flag.Duration("exit-delay", 30*time.Second, "how long arming takes (0: at once)")
 	flag.Parse()
 
 	p := fakepanel.New(*password)
 	p.KeyLockout = *keyLockout
 	p.IgnoreLogins = *ignoreLogins
 	p.ClockOffset = *drift
+	p.ExitDelay = *exitDelay
 	if loc, err := time.LoadLocation(*zone); err == nil {
 		p.Zone = loc
 	} else {

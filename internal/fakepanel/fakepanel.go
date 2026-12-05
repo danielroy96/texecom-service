@@ -55,6 +55,8 @@ type Panel struct {
 	Mem        []byte // config memory (udl.ConfigSize)
 	Live       []byte // live state (udl.LiveSize)
 	Armed      bool
+	Part       bool // armed with a part arm (with Armed)
+	Exiting    bool // in the exit delay
 	Alarm      bool
 	Open       map[int]bool // zones reported active by GET_ZONE_STATE; also "not ready"
 	Power      []byte
@@ -79,6 +81,10 @@ type Panel struct {
 	ClockOffset time.Duration
 	// RefuseClock NAKs Set Date/Time.
 	RefuseClock bool
+	// ExitDelay is how long arming takes; 0 arms at once.
+	ExitDelay time.Duration
+	// ArmTypes are the arm types (Connect ARM_AREAS' first byte) received, in order.
+	ArmTypes []byte
 
 	Received    []int // Connect commands, in order
 	UDLLogins   int
@@ -245,10 +251,17 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		reply(states...)
 	case connect.CmdGetAreaFlags:
 		flags := make([]byte, connect.AreaFlagCount)
-		if p.Armed {
+		switch {
+		case p.Exiting && p.Part:
+			flags[connect.FlagPartArming] = 1
+		case p.Exiting:
+			flags[connect.FlagExit] = 1
+		case p.Armed && p.Part:
+			flags[connect.FlagArmed], flags[connect.FlagPartArmed] = 1, 1
+		case p.Armed:
 			flags[connect.FlagArmed], flags[connect.FlagFullArmed] = 1, 1
 		}
-		if !p.Armed && len(p.Open) == 0 {
+		if !p.Armed && !p.Exiting && len(p.Open) == 0 {
 			flags[connect.FlagReady] = 1
 		}
 		if p.Alarm {
@@ -283,20 +296,49 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		data := append(slices.Clone(p.Mem[userNames+8*u:userNames+8*u+8]), p.Mem[userCodes+3*u:userCodes+3*u+3]...)
 		reply(append(data, make([]byte, 12)...)...) // the name, then the code, as on the real panel
 	case connect.CmdArmAreas:
+		if len(body) < 2 || body[0] > 3 || p.Armed || p.Exiting {
+			ack(false)
+			return
+		}
+		p.ArmTypes = append(p.ArmTypes, body[0])
 		reply(connect.ACK)
+		p.Part = body[0] != connect.ArmFull
+		p.Exiting = true
 		p.push([]byte{connect.MsgArea, 1, 1}) // exit delay...
-		p.Armed = true
-		p.push([]byte{connect.MsgArea, 1, 3}) // ...then armed
+		p.addLog(32, 16, 0, 1)                // Exit Started
+		if p.ExitDelay == 0 {
+			p.armed()
+		} else {
+			time.AfterFunc(p.ExitDelay, func() {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				if p.Exiting {
+					p.armed()
+				}
+			})
+		}
 	case connect.CmdDisarmAreas:
 		if p.Alarm && !slices.Contains(p.Received, connect.CmdResetAreas) {
 			ack(false) // wants a reset first
 			return
 		}
 		reply(connect.ACK)
-		p.Armed, p.Alarm = false, false
+		p.Armed, p.Alarm, p.Exiting, p.Part = false, false, false, false
 		p.push([]byte{connect.MsgArea, 1, 0})
 	default:
 		ack(false)
+	}
+}
+
+// armed ends the exit delay: armed, or part armed.
+func (p *Panel) armed() {
+	p.Exiting, p.Armed = false, true
+	if p.Part {
+		p.push([]byte{connect.MsgArea, 1, 4})
+		p.addLog(38, 6, 0, 1) // Part Armed
+	} else {
+		p.push([]byte{connect.MsgArea, 1, 3})
+		p.addLog(37, 6, 0, 1) // Open/Close (Away Armed)
 	}
 }
 

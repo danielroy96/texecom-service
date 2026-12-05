@@ -79,6 +79,12 @@ gateway:
 		srv.History = keeper
 		go keeper.Run(ctx)
 	}
+	activity, err := history.OpenActivity("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Activity = activity
+	go activity.Run(ctx, svc)
 	ts := httptest.NewServer(srv.Handler())
 	go svc.Run(ctx)
 	go mem.Heartbeat(ctx)

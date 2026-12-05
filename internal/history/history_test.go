@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/memmap"
@@ -182,5 +183,30 @@ func TestSnapshotsAndDiff(t *testing.T) {
 	}
 	if len(d.Unmapped) != 1 || d.Unmapped[0].Address != 0x7F00 || d.Unmapped[0].New != "ab" {
 		t.Errorf("unmapped %+v", d.Unmapped)
+	}
+}
+
+func TestActivitySurvivesARestart(t *testing.T) {
+	dir := t.TempDir()
+	a, err := OpenActivity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	a.Record(10, true, "active", at)
+	a.Record(10, true, "active", at.Add(time.Second)) // still active: not a new activation
+	a.Record(10, false, "secure", at.Add(2*time.Second))
+	a.Record(10, true, "active", at.Add(3*time.Second))
+	if err := a.Save(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenActivity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	since, zones := b.Get()
+	z := zones[10]
+	if z.Count != 2 || !z.LastActive.Equal(at.Add(3*time.Second)) || !since.Equal(func() time.Time { s, _ := a.Get(); return s }()) {
+		t.Errorf("after a restart: %+v since %v", z, since)
 	}
 }

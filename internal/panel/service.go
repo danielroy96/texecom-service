@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"regexp"
 	"slices"
@@ -125,6 +126,7 @@ type Service struct {
 	fetching           map[int]bool
 	lastUser           *seen
 	lastOwn            map[int]time.Time
+	ownBy              map[int]string // who sent our last command for an area ("Home Assistant", or the app's user)
 	tampers            map[string]bool
 	faults             map[string]bool
 	mains              *bool
@@ -133,6 +135,8 @@ type Service struct {
 	info               *connect.PanelInfo
 	areaBytes          int
 	power              *connect.Power
+	powerRaw           []byte
+	powerAt            time.Time
 	alive              bool
 	link               *link.Link
 	queued             map[Command]bool
@@ -148,7 +152,7 @@ func New(cfg *config.Config, sec config.Secrets, broker Broker, timing Timing) *
 		areaState: map[int]string{}, areaEventAt: map[int]time.Time{}, areaAttrs: map[int]map[string]any{},
 		areaReady: map[int]bool{}, zoneDetails: map[int]connect.ZoneDetails{},
 		zoneState: map[int]connect.ZoneState{}, users: map[int]string{}, fetching: map[int]bool{},
-		lastOwn: map[int]time.Time{}, tampers: map[string]bool{}, faults: map[string]bool{},
+		lastOwn: map[int]time.Time{}, ownBy: map[int]string{}, tampers: map[string]bool{}, faults: map[string]bool{},
 		areaBytes: 1, queued: map[Command]bool{}, lastDone: map[int]done{}, listeners: map[int]chan Event{}}
 	for _, a := range cfg.Areas {
 		s.areaCfg[a.Number] = a
@@ -568,6 +572,9 @@ func (s *Service) onPower(p connect.Power) {
 func (s *Service) changedBy(n int) any {
 	now := time.Now()
 	if t, ok := s.lastOwn[n]; ok && now.Sub(t) < s.timing.ChangedBy {
+		if by := s.ownBy[n]; by != "" {
+			return by
+		}
 		return "Home Assistant"
 	}
 	if s.lastUser != nil && now.Sub(s.lastUser.at) < s.timing.ChangedBy {
@@ -890,6 +897,81 @@ func (s *Service) ResetArea(ctx context.Context, area int) (bool, error) {
 	return ok, nil
 }
 
+// ------------------------------------------------------------------- arming from the app
+
+// Arm modes, by the name the gateway takes, and the Connect arm type for each.
+var ArmModes = map[string]byte{"full": connect.ArmFull, "part1": connect.ArmPart1,
+	"part2": connect.ArmPart2, "part3": connect.ArmPart3}
+
+// ArmArea arms one area (full or a part arm) for the gateway, returning whether the panel
+// accepted it. `by` names who asked, for the "last changed by" sensor. The caller checks the
+// area and its zones first; the panel still has the last word.
+func (s *Service) ArmArea(ctx context.Context, area int, mode, by string) (bool, error) {
+	armType, ok := ArmModes[mode]
+	if !ok {
+		return false, fmt.Errorf("no such arm mode %q", mode)
+	}
+	return s.control(ctx, area, by, map[bool]string{true: "arm_away", false: "arm_home"}[mode == "full"],
+		func(l *link.Link, mask []byte) (bool, error) {
+			return l.Acked(ctx, link.High, connect.CmdArmAreas, append([]byte{armType}, mask...))
+		})
+}
+
+// DisarmArea disarms one area for the gateway (after a reset, if the panel wants one first), as
+// Home Assistant's disarm does. The caller has checked the user's code.
+func (s *Service) DisarmArea(ctx context.Context, area int, by string) (bool, error) {
+	return s.control(ctx, area, by, "disarm", func(l *link.Link, mask []byte) (bool, error) {
+		s.mu.Lock()
+		needsReset := s.areaState[area] == "triggered" ||
+			(s.areaFlags != nil && s.areaFlags.Has(connect.FlagResetRequired, area))
+		s.mu.Unlock()
+		if needsReset {
+			if r, err := l.Acked(ctx, link.High, connect.CmdResetAreas, mask); err != nil {
+				return false, err
+			} else if !r {
+				s.log.Warn("reset refused; trying the disarm anyway", "area", area)
+			}
+		}
+		return l.Acked(ctx, link.High, connect.CmdDisarmAreas, mask)
+	})
+}
+
+func (s *Service) control(ctx context.Context, area int, by, action string, send func(*link.Link, []byte) (bool, error)) (bool, error) {
+	l := s.Link()
+	if l == nil {
+		return false, ErrNoSession
+	}
+	s.mu.Lock()
+	mask := connect.AreaBitmap(area, s.areaBytes)
+	// Marked before sending: the panel's area event can arrive in the same read as its ACK.
+	s.lastOwn[area], s.ownBy[area] = time.Now(), by
+	s.mu.Unlock()
+	ok, err := send(l, mask)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil || !ok {
+		delete(s.lastOwn, area)
+		return false, err
+	}
+	s.lastDone[area] = done{action, time.Now()} // so a repeat from Home Assistant just after is dropped
+	s.flagsSoon()
+	return true, nil
+}
+
+// Zones are the used zones' details and live states, copied.
+func (s *Service) Zones() (map[int]connect.ZoneDetails, map[int]connect.ZoneState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.zoneDetails), maps.Clone(s.zoneState)
+}
+
+// Power is the last power reading, decoded and raw, and when it was taken.
+func (s *Service) Power() (*connect.Power, []byte, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.power, slices.Clone(s.powerRaw), s.powerAt
+}
+
 // ---------------------------------------------------------------------------- the session
 
 // Run keeps a panel session up until ctx ends.
@@ -1107,6 +1189,7 @@ func (s *Service) refreshPower(ctx context.Context, l *link.Link) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.power = &p
+	s.powerRaw, s.powerAt = data, time.Now()
 	s.pub(s.base+"/power", p, true)
 	s.onPower(p)
 	s.emit(Event{"type": "power", "panel_voltage": p.PanelVoltage, "battery_voltage": p.BatteryVoltage,
@@ -1129,7 +1212,7 @@ func (s *Service) runCommand(ctx context.Context, l *link.Link, cmd Command) err
 	}
 	mask := connect.AreaBitmap(cmd.Area, s.areaBytes)
 	// Marked before sending: the panel's area event can arrive in the same read as its ACK.
-	s.lastOwn[cmd.Area] = now
+	s.lastOwn[cmd.Area], s.ownBy[cmd.Area] = now, "Home Assistant"
 	needsReset := s.areaState[cmd.Area] == "triggered" ||
 		(s.areaFlags != nil && s.areaFlags.Has(connect.FlagResetRequired, cmd.Area))
 	s.mu.Unlock()

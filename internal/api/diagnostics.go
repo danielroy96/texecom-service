@@ -1,0 +1,317 @@
+package api
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/history"
+	"github.com/danielroy96/texecom-service/internal/link"
+)
+
+// Diagnostics (alarm roadmap 05-07): what the keypad's engineer utilities and Wintex's
+// diagnostics show, as far as it's known how to read it.
+//
+// Live status per network device (online, tamper, supply) and per wireless device (signal,
+// battery) lives in parts of the panel's memory that aren't mapped on the Elite 64 yet. Until
+// they are, these say so ("status_mapped": false), serve what is known (the power readings, each
+// device's settings, the event log's tamper, trouble, supervision and battery entries, and zone
+// activity counted from live events), and give the raw bytes that are the best lead.
+
+// Log codes about network devices: expander and keypad tampers and trouble, expander low
+// voltage, and the power supply's faults.
+var codesDevices = []int{63, 64, 65, 66, 96, 107, 109, 110}
+
+// Log codes about wireless devices: supervision fault, RF low battery, radio jamming.
+const (
+	codeSupervision = 97
+	codeLowBattery  = 99
+	codeJamming     = 101
+)
+
+func (s *Server) activity() *history.Activity { return s.Activity }
+
+// configItems reads every item of a resource (cached), keyed by number, or nil and the error.
+func (s *Server) configItems(ctx context.Context, key string) (map[int]map[string]any, error) {
+	m, err := s.memmap()
+	if err != nil {
+		return nil, err
+	}
+	res, ok := m.Resource(key)
+	if !ok {
+		return nil, errors.New("the memory map has no " + key)
+	}
+	for _, f := range res.Fields {
+		if f.Stored() {
+			lo, hi := f.Span(res.Count)
+			if _, err := s.mem.Read(ctx, link.Normal, lo, hi-lo, CacheAge); err != nil {
+				return nil, err
+			}
+		}
+	}
+	out := map[int]map[string]any{}
+	for i := range res.Count {
+		item, err := s.readItem(ctx, res, i, CacheAge, link.Normal)
+		if err != nil {
+			return nil, err
+		}
+		out[res.First+i] = item["values"].(map[string]any)
+	}
+	return out, nil
+}
+
+// errText is an error for the JSON, saying plainly when it's the panel ignoring UDL.
+func errText(err error) map[string]any {
+	if err == nil {
+		return nil
+	}
+	out := map[string]any{"error": err.Error()}
+	var he httpError
+	if errors.As(err, &he) {
+		out["error"] = he.msg
+	}
+	if strings.Contains(err.Error(), "ignoring") || strings.Contains(err.Error(), "busy") {
+		out["code"] = "udl_busy"
+	}
+	return out
+}
+
+// recentLog is the newest archived system-log entries with these codes (none without data_dir).
+func (s *Server) recentLog(codes []int, limit int) []history.Item {
+	if s.History == nil {
+		return nil
+	}
+	return s.History.Logs.Find(history.Query{Log: "system", Codes: codes, Limit: limit}).Entries
+}
+
+func (s *Server) diagDevices(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	snap := s.panel.Snapshot()
+	out := map[string]any{"power": nil, "keypads": []map[string]any{}, "expanders": []map[string]any{},
+		"status_mapped": false, "config_error": nil, "events": s.recentLog(codesDevices, 20),
+		"archive": s.History != nil, "conditions": snap["conditions"]}
+	if p, raw, at := s.panel.Power(); p != nil {
+		var mains any
+		if c, ok := snap["conditions"].(map[string]any); ok {
+			mains = c["mains"]
+		}
+		out["power"] = map[string]any{"panel_voltage": p.PanelVoltage, "battery_voltage": p.BatteryVoltage,
+			"panel_current_ma": p.PanelCurrentMA, "battery_current_ma": p.BatteryCurrentMA, "mains": mains,
+			"read_at": at.UTC(), "raw": hex.EncodeToString(raw)}
+	}
+	screens := 0
+	if m, err := s.memmap(); err == nil {
+		screens = len(m.WiredKeypads)
+	}
+	keypads, err := s.configItems(ctx, "keypads")
+	if err == nil {
+		var expanders map[int]map[string]any
+		expanders, err = s.configItems(ctx, "expanders")
+		for n := 1; n <= len(expanders); n++ {
+			v := expanders[n]
+			out["expanders"] = append(out["expanders"].([]map[string]any), map[string]any{"number": n,
+				"name": v["name"], "areas": v["areas"], "aux_input": v["aux_input"], "volume": v["volume"], "status": nil})
+		}
+	}
+	for n := 1; n <= len(keypads); n++ {
+		v := keypads[n]
+		name := ""
+		if n <= len(s.keypadNames) {
+			name = s.keypadNames[n-1]
+		}
+		out["keypads"] = append(out["keypads"].([]map[string]any), map[string]any{"number": n, "name": name,
+			"areas": v["areas"], "volume": v["volume"], "options": v["options"],
+			"screen": n <= screens, "known": name != "" || n <= screens, "status": nil})
+	}
+	out["config_error"] = errText(err)
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// lastByZone is the newest archived entry per zone (the entry's parameter) among these codes.
+func (s *Server) lastByZone(codes []int) map[int]history.Item {
+	out := map[int]history.Item{}
+	for _, e := range s.recentLog(codes, 2000) {
+		if _, seen := out[e.Parameter]; !seen {
+			out[e.Parameter] = e
+		}
+	}
+	return out
+}
+
+// zoneAlarmCodes are the log codes of alarms by zone type (their parameter is the zone).
+var zoneAlarmCodes = func() []int {
+	var out []int
+	for c := 1; c <= 21; c++ {
+		out = append(out, c)
+	}
+	return append(out, 67, 68) // fire zone tamper, zone tamper
+}()
+
+func timeOrNil(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return *t
+}
+
+func (s *Server) diagZones(w http.ResponseWriter, r *http.Request) error {
+	details, states := s.panel.Zones()
+	var since any
+	counts := map[int]history.ZoneActivity{}
+	persisted := false
+	if a := s.activity(); a != nil {
+		t, c := a.Get()
+		since, counts, persisted = t, c, a.Persisted()
+	}
+	cfg, cfgErr := s.configItems(r.Context(), "zones")
+	alarms := s.lastByZone(zoneAlarmCodes)
+	zones := []map[string]any{}
+	numbers := slices.Sorted(func(yield func(int) bool) {
+		for z := range details {
+			if !yield(z) {
+				return
+			}
+		}
+	})
+	for _, z := range numbers {
+		d := details[z]
+		zone := map[string]any{"zone": z, "name": d.Name, "type": d.Type, "type_name": connect.ZoneTypes[d.Type],
+			"areas": d.Areas, "wireless": nil, "condition": nil, "active": nil, "activations": nil,
+			"last_active": nil, "last_tamper": nil, "last_alarm": nil}
+		if st, ok := states[z]; ok {
+			zone["active"] = st.Active()
+			for k, v := range st.Attributes() {
+				zone[k] = v
+			}
+		}
+		if v, ok := cfg[z]; ok {
+			zone["wireless"] = v["wireless"]
+		}
+		if s.activity() != nil {
+			c := counts[z]
+			zone["activations"], zone["last_active"], zone["last_tamper"] = c.Count, timeOrNil(c.LastActive), timeOrNil(c.LastTamper)
+		}
+		if e, ok := alarms[z]; ok {
+			zone["last_alarm"] = e
+		}
+		zones = append(zones, zone)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"since": since, "persisted": persisted, "counting": s.activity() != nil,
+		"archive": s.History != nil, "zones": zones, "config_error": errText(cfgErr)})
+	return nil
+}
+
+// faultActive reports whether a fault is current: from the archive, whether the zone's newest
+// entry for the code starts the condition; without it, whether the service's conditions name it.
+func (s *Server) faultActive(entries map[int]history.Item, zone int, label string, names []string, conditions []string) any {
+	if s.History != nil {
+		e, ok := entries[zone]
+		return ok && connect.GroupsStarting[e.Group]
+	}
+	for _, c := range conditions {
+		for _, n := range names {
+			if n != "" && c == label+": "+n {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	snap := s.panel.Snapshot()
+	var conditions []string
+	if c, ok := snap["conditions"].(map[string]any); ok {
+		conditions, _ = c["faults"].([]string)
+	}
+	out := map[string]any{"devices": []map[string]any{}, "zones": []map[string]any{}, "signal_mapped": false,
+		"archive": s.History != nil, "config_error": nil, "jamming": nil,
+		"jamming_events": s.recentLog([]int{codeJamming}, 5)}
+	if j := s.recentLog([]int{codeJamming}, 1); len(j) > 0 {
+		out["jamming"] = connect.GroupsStarting[j[0].Group]
+	} else if s.History != nil {
+		out["jamming"] = false
+	}
+
+	m, err := s.memmap()
+	if err != nil {
+		return err
+	}
+	devices, err := s.configItems(ctx, "wireless")
+	if err == nil {
+		var raw []byte
+		tbl := m.WirelessDiagnostics
+		if tbl.Stride > 0 {
+			raw, err = s.mem.Read(ctx, link.Normal, tbl.Base, tbl.Stride*len(devices), 30*time.Second)
+		}
+		for n := 1; n <= len(devices); n++ {
+			id, _ := devices[n]["device_id"].(string)
+			if id == "" {
+				continue
+			}
+			d := map[string]any{"number": n, "device_id": id, "raw": nil, "signal": nil, "battery": nil}
+			if len(raw) >= tbl.Stride*n {
+				d["raw"] = hex.EncodeToString(raw[tbl.Stride*(n-1) : tbl.Stride*n])
+				d["raw_address"] = tbl.Base + tbl.Stride*(n-1)
+			}
+			out["devices"] = append(out["devices"].([]map[string]any), d)
+		}
+	}
+	zones, zerr := s.configItems(ctx, "zones")
+	if err == nil {
+		err = zerr
+	}
+	out["config_error"] = errText(err)
+
+	details, states := s.panel.Zones()
+	var counts map[int]history.ZoneActivity
+	if a := s.activity(); a != nil {
+		_, counts = a.Get()
+	}
+	supervision, battery := s.lastByZone([]int{codeSupervision}), s.lastByZone([]int{codeLowBattery})
+	for z := 1; z <= len(zones); z++ {
+		v := zones[z]
+		if wl, _ := v["wireless"].(bool); !wl {
+			continue
+		}
+		d := details[z]
+		name, _ := v["name"].(string)
+		names := []string{name, d.Name, s.zoneLabel(z)}
+		zone := map[string]any{"zone": z, "name": name, "device_mode": v["device_mode"], "type_name": connect.ZoneTypes[d.Type],
+			"condition": nil, "last_active": nil, "activations": nil, "signal": nil,
+			"supervision_fault": s.faultActive(supervision, z, "Supervision Fault", names, conditions),
+			"low_battery":       s.faultActive(battery, z, "RF Device Low Battery", names, conditions),
+			"last_supervision":  nil, "last_low_battery": nil}
+		if st, ok := states[z]; ok {
+			zone["condition"] = st.Condition()
+		}
+		if counts != nil {
+			c := counts[z]
+			zone["last_active"], zone["activations"] = timeOrNil(c.LastActive), c.Count
+		}
+		if e, ok := supervision[z]; ok {
+			zone["last_supervision"] = e
+		}
+		if e, ok := battery[z]; ok {
+			zone["last_low_battery"] = e
+		}
+		out["zones"] = append(out["zones"].([]map[string]any), zone)
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// zoneLabel is the zone's name as the service's conditions use it (config.yml's name wins).
+func (s *Server) zoneLabel(z int) string {
+	if s.ZoneNames != nil {
+		return s.ZoneNames[z]
+	}
+	return ""
+}

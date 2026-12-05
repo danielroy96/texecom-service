@@ -84,13 +84,18 @@ It starts only when `GATEWAY_TOKEN` is set. Every request except `/healthz` need
 | `GET /v1/snapshots/{a}/diff/{b}` | What changed from `a` to `b`, through the memory map: `"changes"` (resource, number, item name, field, old, new) and `"unmapped"` (changed bytes no field covers, as hex: leads for mapping more) |
 | `GET /v1/alerts` | What the keypad's SYSTEM ALERTS would show: per area `alarm`, `reset_required` and `resettable`; `alarms` since the last "Reset After Alarm" (from the alarm log, only while one is needed); `arm_failed` (the last arming attempt, if it failed; needs `data_dir`); faults and tampers; Connect's `system_flags`, raw |
 | `POST /v1/areas/{n}/reset` | Reset an area after an alarm, with Connect's reset. Off unless `gateway.reset: true`; refused (`409`, `"code": "not_resettable"`) unless the area is unset and wants a reset, and `409` with `"code": "refused"` if the panel says no (an engineer or anti-code reset) |
+| `POST /v1/areas/{n}/arm` | `{"mode": "full"\|"part1"\|"part2"\|"part3", "by": "<who>"}` sets an area with Connect's arm (6). Off unless `gateway.control: true`. Refused with `409` and a `code`: `not_unset`, `reset_required`, `zones_open` (with the `zones` that would be included: open intruder zones, leaving out entry/exit and Access zones and, for a part arm, that part's omitted zones) or `refused` (the panel said no). Returns the area's `exit_seconds` and any `open_exit_route` zones |
+| `POST /v1/areas/{n}/disarm` | `{"code": "1234", "by": "<who>"}` unsets an area with Connect's disarm (8), after a reset if the panel wants one. Off unless `gateway.control: true`. The code must be a panel user's (see below). `403` `wrong_code`; three wrong in a row lock disarming out for 90 s (`locked_out`, then `429` with `retry_after`); `409` `not_set` if it's already unset |
+| `GET /v1/diagnostics/devices` | Every reading Connect's Get System Power gives (decoded, and the raw reply), the keypads and expanders with their settings, and recent device tampers and trouble from the archive. `"status_mapped": false`: live per-device status isn't mapped yet |
+| `GET /v1/diagnostics/zones` | Each zone's live state, its activations and when it was last active or in tamper (counted from live events, `zone-activity.json`), and its last alarm (archive) |
+| `GET /v1/diagnostics/wireless` | The learned Ricochet devices with their raw diagnostic bytes (0x5518, 9 a device: a guess, for mapping), and each wireless zone's mode, last activity, supervision fault and low battery (from the archive's newest entry for it), and radio jamming. `"signal_mapped": false` |
 | `GET /v1/clock` | The panel's clock (Connect command 23), and `drift_seconds` against the server (positive: the panel is ahead), in `panel_time_zone` |
 | `POST /v1/clock` | Set the panel's clock to the server's time, on a whole second (Connect command 24), then read it back. Off unless `gateway.clock: true`; `423` unless every area is unset |
 | `GET /v1/display/screens` | The keypads whose screens can be shown: the virtual keypad (`app`, whose keys `POST /v1/keypad` presses), then the wired keypads the memory map knows (`keypad1`…, read-only), named by `gateway.keypad_names` |
 | `GET /v1/display?screen=app` | What that keypad shows: `{"lines": [two 16-character lines], "raw": "<32 bytes hex>", "source": "connect"}`. The virtual keypad comes over Connect (Get LCD Display); a wired keypad from live memory over UDL |
 | `GET /v1/display/stream?screen=app` | Server-sent `display` events as that screen changes. The panel is only read, once a second, while someone's watching; for 3 s after a keypress, back to back |
 | `POST /v1/keypad` | `{"key": "1"}` presses a key (`0`–`9`, `yes`, `no`, `menu`, `part`, `omit`, `area`, `chime`, `reset`, `up`, `down`) with Connect's Send Key Press. `"via": "udl"` uses UDL `K` instead (Wintex's way). Off unless `gateway.keypad: true` |
-| `POST /v1/raw/read` | `{"region": "config" \| "live", "address": 0, "length": 32768}` → hex, secrets zeroed. For mapping new fields |
+| `POST /v1/raw/read` | `{"region": "config" \| "live", "address": 0, "length": 32768}` → hex, secrets zeroed (in live memory, the code-entry slots where typed digits can show). For mapping new fields; `cmd/memwatch` watches ranges with it |
 
 **Safety rails:**
 
@@ -102,6 +107,7 @@ It starts only when `GATEWAY_TOKEN` is set. Every request except `/healthz` need
 - **When the panel ignores UDL logins,** everything that needs UDL answers `503` with `"code": "udl_busy"` and `"retry_after"` (seconds) at once for the next 15 s, instead of each request waiting on another login. The panel does this for about a minute after a key is pressed at any keypad (virtual ones too), while an engineer is in the menu, and just after the service reconnects. Being set doesn't stop UDL. `GET /v1/panel` gives `udl.busy_until`.
 - **Keypresses log in to UDL first.** For about a minute after a key (while a code might be part-typed), the panel ignores new UDL logins but keeps one that's already up. So the service logs in before pressing (not when someone merely opens the keypad screen: a login can add a log entry). Keys are never logged, and there are no fire, PA or medical keys.
 
+- **Setting and unsetting have their own switch** (`gateway.control`), off by default. Connect's disarm takes no code (Connect logs in with the UDL password), so the service checks one itself, against the panel's own user codes: read over UDL, kept only in the memory cache (6 hours, cleared when the panel logs a code change or programming) and never logged or sent out. A code is accepted when its user isn't the engineer (user 0), has "Disarming" in user options 1, has the area, and isn't a duress code (the app can't raise duress, so it doesn't disarm with one). Users' areas and options are still inferred fields: a mistake there refuses a good code rather than accepting a bad one. Each set and unset is logged with who asked (`by`, the app's signed-in user) and, for an unset, whose code; Home Assistant's "last changed by" shows that user.
 - **Resets and the clock have their own switches** (`gateway.reset`, `gateway.clock`), off by default, and are logged. A reset only goes to an area that's unset and wants one. The clock is set to the server's time, never one the client sends, and only while every area is unset.
 
 Not built yet: other live-state writes (keypad messages), and the follow-up commands Wintex sends after some writes (`U 01` after zone changes, a "Site Data Changed" log entry). Check whether the panel needs them before turning on writes to zone types.
@@ -112,6 +118,8 @@ With `data_dir` set (`/data` in the image, a volume on the lab VM), the service 
 
 - **`log.jsonl`, the event log archive.** Every event Connect pushes is appended as it happens. On start (once UDL answers), and daily, all three logs are read from the panel and merged in. Entries match on (log, panel time, code, parameter, areas), counted, so an event the panel logs twice in a second is kept twice, and a restart neither loses nor repeats anything. A UDL login can add a "Download Start" to the panel's log, so that's about one a day.
 - **`snapshots/`, config snapshots.** All 32 KB of config memory, with every secret (the memory map's secret fields, its protected ranges and `gateway.protected`) and the logs zeroed, taken on start, daily, and 20 s after the panel logs "Site Data Changed" or "Installer Programming End". One is only kept when it differs from the last. The reads run at low priority, so arming never waits on them.
+
+- **`zone-activity.json`, zone activations.** Counted from Connect's live zone events: how many times each zone has gone active, and when it was last active or in tamper, since `since`. Written every 30 s when it's changed. Without `data_dir` the counts start again with the service.
 
 Neither holds a secret, but the snapshots are the panel's whole configuration: keep them on the VM, never in Git. A clock set before a power cut back to 2000-01-01 could, in theory, make two different events look the same; the archive would then keep only one of them.
 
@@ -132,7 +140,16 @@ CONFIG=config.yml UDL_PASSWORD=devpw MQTT_PASSWORD=x GATEWAY_TOKEN=dev go run ./
 curl -H 'Authorization: Bearer dev' localhost:8710/v1/config/zones/9
 ```
 
-`-activity` toggles a motion sensor so the event stream has something to show. `-mem file.bin` loads a 32 KB memory image instead of the fixture. `-clock-drift 5m` starts its clock five minutes fast (`-tz` sets its zone), and `-after-alarm` starts with area A waiting for a reset after an alarm on zone 9, for the dashboard's system alerts.
+`-activity` toggles a motion sensor so the event stream has something to show. `-exit-delay` is how long arming takes (30 s; 0 arms at once), and arming takes full or part arms. `-mem file.bin` loads a 32 KB memory image instead of the fixture. `-clock-drift 5m` starts its clock five minutes fast (`-tz` sets its zone), and `-after-alarm` starts with area A waiting for a reset after an alarm on zone 9, for the dashboard's system alerts.
+
+**Mapping the panel's memory** (alarm roadmap 05-07): `cmd/memwatch` reads ranges through the gateway every couple of seconds and prints each byte that changes, after learning for a minute which ones change by themselves (the clock, the keypad screen). Do one thing at a time at the panel and type a note (Enter) to mark it:
+
+```bash
+ssh -L 8710:127.0.0.1:8710 admin@192.168.0.12      # the gateway is on the lab VM only
+GATEWAY_TOKEN=… go run ./cmd/memwatch -range live:0x1600-0x1700 -range config:0x5518-0x5640
+```
+
+It only reads, so secrets come back zeroed. Every read goes over the panel's 19200-baud line, so watch a few hundred bytes, not all of it.
 
 To run against the real panel, stop the lab's `texecom` container first: the bridge only has room for one client. Over `esphome_api` that needs the bridge's API key.
 
@@ -149,6 +166,7 @@ Environment: `CONFIG` (default `/config/config.yml`), `LOG_LEVEL=DEBUG`. Secrets
 ```
 cmd/texecom-service   the service
 cmd/fake-panel        the simulator, standalone
+cmd/memwatch          prints changing bytes in the panel's memory, for mapping
 internal/connect      Connect protocol: frames, messages, replies, tables
 internal/udl          UDL protocol: frames, reads, writes
 internal/link         the bridge connection: shared-line parser, prioritised sender
@@ -158,7 +176,7 @@ internal/mqttclient   MQTT (Eclipse Paho)
 internal/panelmem     UDL login, heartbeats, cached reads, writes
 internal/memmap       the memory map, and field encoding
 internal/api          the gateway HTTP API
-internal/history      the event log archive and config snapshots (data_dir)
+internal/history      the event log archive, config snapshots and zone activity (data_dir)
 internal/fakepanel    the simulated panel
 ```
 

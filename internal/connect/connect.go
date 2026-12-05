@@ -68,7 +68,15 @@ const (
 	EventsLog    = 1 << MsgLog
 )
 
-const ArmFull = 0
+// ARM_AREAS' first byte: the arm type. Full is what Home Assistant has always sent; part arms
+// 1-3 follow texecom-connect's command table (to check on the real panel: the area should come
+// back part armed).
+const (
+	ArmFull  = 0
+	ArmPart1 = 1
+	ArmPart2 = 2
+	ArmPart3 = 3
+)
 
 // GET_AREA_FLAGS: one area bitmap per flag. Read 0..AreaFlagCount-1 in one request.
 const (

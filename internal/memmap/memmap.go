@@ -164,6 +164,17 @@ type Map struct {
 	// Volatile are config ranges the panel changes by itself (live diagnostics), so config
 	// snapshots leave them out, as they do the logs.
 	Volatile [][2]int
+	// LiveProtected are live-memory ranges never read out: where a code being typed at a keypad
+	// can show.
+	LiveProtected [][2]int
+	// WirelessDiagnostics is where config memory holds per-device Ricochet diagnostics (signal,
+	// battery?), a record per learned device. Not decoded yet: served raw for mapping.
+	WirelessDiagnostics Table
+}
+
+// Table is a run of fixed-size records: record n (from 1) is at Base + Stride*(n-1).
+type Table struct {
+	Base, Stride int
 }
 
 func (m *Map) Log(key string) (Log, bool) {

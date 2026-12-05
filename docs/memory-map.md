@@ -99,7 +99,7 @@ dashboard works the type out from them (Prevent Unset reads as Master; they're i
 | --- | --- | --- | --- |
 | 0x51EA | 3 × 32 | Device IDs, in learning order: one contact (`20…`) and three PIRs (`023C…`) | decoded |
 | 0x06E8 | 4 used | Per-device setting: `21` for the contact, `12` for the PIRs | unknown |
-| 0x5518 | 9 × 4 | Per-device diagnostics (signal, battery?); change on their own (seen 2026-12-05 between two snapshots ten minutes apart), so snapshots leave them out (`Volatile`) | unknown |
+| 0x5518 | 9 × 4 | Per-device diagnostics (signal, battery?); change on their own (seen 2026-12-05 between two snapshots ten minutes apart), so snapshots leave them out (`Volatile`). Taken as 9 bytes a device (`WirelessDiagnostics`), served raw by `/v1/diagnostics/wireless` until decoded | unknown |
 
 ## Outputs
 
@@ -166,4 +166,6 @@ a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Co
 | Virtual keypad screen (what Connect's Get LCD Display returns; UDL `K` and Connect keypresses drive it) | UDL `R` 0x0C0A, a copy at 0x0CA7 after 8 code-entry slots at 0x0C9F (`-` = empty) | checked on the Elite 64, 2026-12-04 |
 | Wired keypad screen (the lab's one keypad) | UDL `R` 0x0EAF | checked on the Elite 64, 2026-12-04: showed "Alarm Engineer / Working On Site." while the virtual keypad was in the engineer menu |
 | Clock | Connect Get/Set Date Time (23, 24: day, month, year − 2000, hour, minute, second), used by `/v1/clock`. Wintex writes it over UDL at 0x3069 on the Elite 24 | both work on the lab's Elite 64 (2026-12-05): 23's layout matches, and 24 set the clock from 32 s slow to on time; the panel logs "Date Changed" and "Time Changed" |
+| Code-entry slots, 0x0C9F–0x0CA6 | UDL `R`: digits being typed may show there, so raw reads zero them (`LiveProtected`) | located 2026-12-04 |
+| Network device status (keypads and expanders: online, tamper, supply), activation counts, wireless signal | Somewhere in UDL `R`; Wintex's Elite 24 diagnostics read 0x1626, 0x167E–0x16C6, 0x1796, 0x18CB–0x18D0 (devices) and 0x1426–0x14E4, 0x1D78 (RF). `cmd/memwatch` is for finding them (alarm roadmap 05-07) | not found yet |
 | PC control and timer control bits, keypad LEDs | UDL `R`/`W` at the Elite 24 addresses (0x3207) | not checked on the Elite 64 (the Elite 24's keypad screen at 0x1196 is empty here) |

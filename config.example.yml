@@ -56,6 +56,9 @@ gateway:
   # Lets texecom-dashboard set the panel's clock to this server's time (Connect command 24),
   # only while every area is unset.
   clock: false
+  # Lets texecom-dashboard set and unset areas (full and part arms). Unsetting needs one of the
+  # panel's own user codes, which the service checks and never sends out.
+  control: false
   # [start, end) config addresses never read out or written. These are for a Premier Elite 64,
   # V6.06.02; other panels differ.
   protected:

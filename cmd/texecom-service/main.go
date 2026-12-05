@@ -69,6 +69,18 @@ func main() {
 		mem := panelmem.New(svc, sec.UDLPassword, panelmem.DefaultTiming())
 		srv := api.New(svc, mem, sec.GatewayToken, cfg.Gateway)
 		srv.Location, _ = time.LoadLocation(cfg.PanelTimeZone) // checked by config.Parse
+		srv.ZoneNames = map[int]string{}
+		for z, zc := range cfg.Zones {
+			srv.ZoneNames[z] = zc.Name
+		}
+		activity, err := history.OpenActivity(cfg.DataDir)
+		if err != nil {
+			slog.Error("data_dir", "err", err)
+			os.Exit(1)
+		}
+		srv.Activity = activity
+		defer activity.Save()
+		go activity.Run(ctx, svc)
 		if cfg.DataDir == "" {
 			slog.Warn("data_dir not set: no event log archive or config snapshots")
 		} else {
