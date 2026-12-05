@@ -1,0 +1,262 @@
+package history
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/memmap"
+	"github.com/danielroy96/texecom-service/internal/panel"
+	"github.com/danielroy96/texecom-service/internal/udl"
+)
+
+// Panel is what the keeper needs from the panel service.
+type Panel interface {
+	Info() (connect.PanelInfo, bool)
+	Subscribe() (<-chan panel.Event, func())
+}
+
+type Timing struct {
+	Every       time.Duration // read the logs and take a snapshot this often (daily)
+	Retry       time.Duration // after a failed read (the panel ignoring UDL, no session)
+	AfterChange time.Duration // wait this long after a programming session or site data change
+}
+
+func DefaultTiming() Timing {
+	return Timing{Every: 24 * time.Hour, Retry: 30 * time.Second, AfterChange: 20 * time.Second}
+}
+
+// Keeper archives the event log and takes config snapshots: on start, daily, and (snapshots)
+// after the panel logs a settings change.
+type Keeper struct {
+	Logs      *Logs
+	Snapshots *Snapshots
+	panel     Panel
+	mem       Reader
+	protected [][2]int // config ranges never kept, besides the map's own secrets
+	timing    Timing
+	log       *slog.Logger
+
+	work   sync.Mutex // one UDL job at a time
+	mu     sync.Mutex
+	logsAt time.Time // next log read due
+	snapAt time.Time // next snapshot due
+	reason string    // why the next snapshot is being taken
+	wake   chan struct{}
+}
+
+// Open opens the archive and the snapshots in dir.
+func Open(dir string, p Panel, mem Reader, protected [][2]int, timing Timing) (*Keeper, error) {
+	logs, err := OpenLogs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("log archive: %w", err)
+	}
+	snaps, err := OpenSnapshots(dir)
+	if err != nil {
+		return nil, fmt.Errorf("snapshots: %w", err)
+	}
+	now := time.Now()
+	return &Keeper{Logs: logs, Snapshots: snaps, panel: p, mem: mem, protected: protected, timing: timing,
+		log: slog.With("component", "history"), logsAt: now, snapAt: now, reason: "service started",
+		wake: make(chan struct{}, 1)}, nil
+}
+
+func (k *Keeper) memmap() (*memmap.Map, connect.PanelInfo, error) {
+	info, ok := k.panel.Info()
+	if !ok {
+		return nil, info, panel.ErrNoSession
+	}
+	m := memmap.For(info.Model)
+	if m == nil {
+		return nil, info, fmt.Errorf("no memory map for a %q", info.Model)
+	}
+	return m, info, nil
+}
+
+// Ignored are the config ranges that snapshots zero and diffs skip: secrets and the logs.
+func (k *Keeper) Ignored(m *memmap.Map) [][2]int {
+	rs := append(append(append([][2]int{}, k.protected...), m.SecretRanges()...), m.LogRanges()...)
+	return memmap.Ranges(rs)
+}
+
+// Run keeps the archive and snapshots up to date until ctx ends.
+func (k *Keeper) Run(ctx context.Context) {
+	events, stop := k.panel.Subscribe()
+	defer stop()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-events:
+				k.onEvent(ev)
+			}
+		}
+	}()
+	for {
+		k.mu.Lock()
+		due := k.logsAt
+		if k.snapAt.Before(due) {
+			due = k.snapAt
+		}
+		k.mu.Unlock()
+		t := time.NewTimer(max(time.Until(due), 0))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-k.wake:
+			t.Stop()
+			continue
+		case <-t.C:
+		}
+		k.mu.Lock()
+		now := time.Now()
+		doLogs, doSnap, reason := !now.Before(k.logsAt), !now.Before(k.snapAt), k.reason
+		k.mu.Unlock()
+		if doLogs {
+			err := k.SyncLogs(ctx)
+			k.mu.Lock()
+			k.logsAt = time.Now().Add(k.next(err))
+			k.mu.Unlock()
+		}
+		if doSnap {
+			_, _, err := k.Snapshot(ctx, reason)
+			k.mu.Lock()
+			if !k.snapAt.After(now) { // unless a newer trigger came in meanwhile
+				k.snapAt = time.Now().Add(k.next(err))
+				if err == nil {
+					k.reason = "daily"
+				}
+			}
+			k.mu.Unlock()
+		}
+	}
+}
+
+func (k *Keeper) next(err error) time.Duration {
+	if err == nil {
+		return k.timing.Every
+	}
+	wait := k.timing.Retry
+	if errors.Is(err, panel.ErrNoSession) {
+		wait = min(wait, 5*time.Second) // the panel session is still starting
+	}
+	if !errors.Is(err, context.Canceled) {
+		k.log.Info("will try again", "in", wait, "err", err)
+	}
+	return wait
+}
+
+func (k *Keeper) onEvent(ev panel.Event) {
+	if ev["type"] != "log" {
+		return
+	}
+	le := connect.LogEvent{}
+	le.Code, _ = ev["code"].(int)
+	le.Group, _ = ev["group"].(int)
+	le.Parameter, _ = ev["parameter"].(int)
+	le.Areas, _ = ev["areas"].(int)
+	le.Timestamp, _ = ev["panel_time"].(string)
+	if err := k.Logs.Add("system", le); err != nil {
+		k.log.Error("couldn't archive a log event", "err", err)
+	}
+	switch le.Code {
+	case 59: // installer programming end: the engineer has left the menu
+		k.SnapshotSoon("engineer left programming")
+	case 100:
+		k.SnapshotSoon("site data changed")
+	}
+}
+
+// SnapshotSoon takes a snapshot shortly (the panel ignores UDL for a while after a keypad's
+// been used).
+func (k *Keeper) SnapshotSoon(reason string) {
+	k.mu.Lock()
+	k.snapAt, k.reason = time.Now().Add(k.timing.AfterChange), reason
+	k.mu.Unlock()
+	select {
+	case k.wake <- struct{}{}:
+	default:
+	}
+}
+
+// SyncLogs reads every log from the panel and archives what's new.
+func (k *Keeper) SyncLogs(ctx context.Context) error {
+	m, _, err := k.memmap()
+	if err != nil {
+		return err
+	}
+	for _, lg := range m.Logs {
+		if err := k.SyncLog(ctx, lg, link.Low); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SyncLog reads one log from the panel and archives what's new.
+func (k *Keeper) SyncLog(ctx context.Context, lg memmap.Log, p link.Priority) error {
+	k.work.Lock()
+	defer k.work.Unlock()
+	records, err := ReadPanelLog(ctx, k.mem, lg, p, 0)
+	if err != nil {
+		return err
+	}
+	added, err := k.Logs.Merge(lg.Key, records)
+	if err != nil {
+		return err
+	}
+	if added > 0 {
+		k.log.Info("archived log entries", "log", lg.Key, "new", added, "on_panel", len(records))
+	}
+	return nil
+}
+
+// Snapshot reads the whole of config memory (low priority, so arming never waits) and keeps
+// it if anything's changed since the last one.
+func (k *Keeper) Snapshot(ctx context.Context, reason string) (Snapshot, bool, error) {
+	m, info, err := k.memmap()
+	if err != nil {
+		return Snapshot{}, false, err
+	}
+	k.work.Lock()
+	defer k.work.Unlock()
+	data, err := k.mem.Read(ctx, link.Low, 0, udl.ConfigSize, 0)
+	if err != nil {
+		return Snapshot{}, false, err
+	}
+	Mask(data, k.Ignored(m))
+	snap, added, err := k.Snapshots.Add(data, reason, info.Model, info.Firmware)
+	if err != nil {
+		return Snapshot{}, false, err
+	}
+	if added {
+		k.log.Info("config snapshot", "id", snap.ID, "reason", reason)
+	} else {
+		k.log.Info("config unchanged since the last snapshot", "id", snap.ID, "reason", reason)
+	}
+	return snap, added, nil
+}
+
+// Diff compares two snapshots.
+func (k *Keeper) Diff(a, b int) (Snapshot, Snapshot, Diff, error) {
+	sa, da, err := k.Snapshots.Get(a)
+	if err != nil {
+		return Snapshot{}, Snapshot{}, Diff{}, err
+	}
+	sb, db, err := k.Snapshots.Get(b)
+	if err != nil {
+		return Snapshot{}, Snapshot{}, Diff{}, err
+	}
+	m := memmap.For(sb.Panel)
+	if m == nil || sa.Panel != sb.Panel {
+		return Snapshot{}, Snapshot{}, Diff{}, fmt.Errorf("can't compare: no memory map for %q, or the panels differ", sb.Panel)
+	}
+	return sa, sb, Compare(m, k.Ignored(m), da, db), nil
+}

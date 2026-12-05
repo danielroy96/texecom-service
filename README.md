@@ -4,6 +4,7 @@ Talks to a Texecom Premier Elite alarm panel through an ESP32 serial bridge on o
 
 - **Home Assistant over MQTT:** an alarm panel per area, a sensor per zone (with tamper and fault), panel power and conditions, and the panel's event log. Discovery is automatic.
 - **The panel gateway:** an HTTP API for [texecom-dashboard](https://github.com/danielroy96/texecom-dashboard). It serves live state and events, the panel's stored event log, and its settings as typed, documented fields that can be read and (when turned on) changed safely.
+- **History the panel doesn't keep:** every event-log entry, kept after the panel has overwritten it, and snapshots of the panel's settings with a readable "what changed" between any two (see [History](#history-data_dir)).
 
 Written in Go: one static binary in a distroless image. It runs on the lab VM as the `texecom` stack; the lab repo's `stacks/texecom` holds the live config. The bridge hardware and the panel's settings are in the lab repo's `docs/alarm-bridge.md`.
 
@@ -77,7 +78,14 @@ It starts only when `GATEWAY_TOKEN` is set. Every request except `/healthz` need
 | `GET /v1/config/{resource}` | Every item, decoded: `{"items": [{"number": 9, "values": {"name": "Front Door", "type": 1, …}}]}` |
 | `GET /v1/config/{resource}/{n}` | One item. Add `?fresh=1` to skip the 1-minute cache |
 | `PATCH /v1/config/{resource}/{n}` | `{"values": {"name": "Hall door"}, "expect": {"name": "Front Door"}}` → the item as it now reads, with `"changed"` |
-| `GET /v1/log?log=system` | One of the panel's stored logs (`system`, `mandatory`, `alarm`: the schema lists them), newest first. The alarm log has no pointer, so `"ordered": false` |
+| `GET /v1/log?log=system` | One of the panel's logs (`system`, `mandatory`, `alarm`: the schema lists them), newest first. With `data_dir` it's served from the archive (`"archive": true`), a page at a time: `?limit=` (default 200), `?cursor=` (the last page's `next`), `?from=`/`?to=` (panel time, `YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS`, inclusive), `?fresh=1` to read the panel first. Each entry says whether the panel still holds it (`on_panel`), and the reply says when the log was last read (`read_at`). Without `data_dir`, it's read from the panel each time; the alarm log has no pointer, so `"ordered": false` |
+| `GET /v1/snapshots` | Config snapshots, newest first: `{"id", "taken", "reason", "panel", "firmware"}` |
+| `POST /v1/snapshots` | Read the whole of config memory now (about a minute on the real panel) and keep it if anything changed: `{"snapshot", "new"}` |
+| `GET /v1/snapshots/{a}/diff/{b}` | What changed from `a` to `b`, through the memory map: `"changes"` (resource, number, item name, field, old, new) and `"unmapped"` (changed bytes no field covers, as hex: leads for mapping more) |
+| `GET /v1/alerts` | What the keypad's SYSTEM ALERTS would show: per area `alarm`, `reset_required` and `resettable`; `alarms` since the last "Reset After Alarm" (from the alarm log, only while one is needed); `arm_failed` (the last arming attempt, if it failed; needs `data_dir`); faults and tampers; Connect's `system_flags`, raw |
+| `POST /v1/areas/{n}/reset` | Reset an area after an alarm, with Connect's reset. Off unless `gateway.reset: true`; refused (`409`, `"code": "not_resettable"`) unless the area is unset and wants a reset, and `409` with `"code": "refused"` if the panel says no (an engineer or anti-code reset) |
+| `GET /v1/clock` | The panel's clock (Connect command 23), and `drift_seconds` against the server (positive: the panel is ahead), in `panel_time_zone` |
+| `POST /v1/clock` | Set the panel's clock to the server's time, on a whole second (Connect command 24), then read it back. Off unless `gateway.clock: true`; `423` unless every area is unset |
 | `GET /v1/display/screens` | The keypads whose screens can be shown: the virtual keypad (`app`, whose keys `POST /v1/keypad` presses), then the wired keypads the memory map knows (`keypad1`…, read-only), named by `gateway.keypad_names` |
 | `GET /v1/display?screen=app` | What that keypad shows: `{"lines": [two 16-character lines], "raw": "<32 bytes hex>", "source": "connect"}`. The virtual keypad comes over Connect (Get LCD Display); a wired keypad from live memory over UDL |
 | `GET /v1/display/stream?screen=app` | Server-sent `display` events as that screen changes. The panel is only read, once a second, while someone's watching; for 3 s after a keypress, back to back |
@@ -94,7 +102,18 @@ It starts only when `GATEWAY_TOKEN` is set. Every request except `/healthz` need
 - **When the panel ignores UDL logins,** everything that needs UDL answers `503` with `"code": "udl_busy"` and `"retry_after"` (seconds) at once for the next 15 s, instead of each request waiting on another login. The panel does this for about a minute after a key is pressed at any keypad (virtual ones too), while an engineer is in the menu, and just after the service reconnects. Being set doesn't stop UDL. `GET /v1/panel` gives `udl.busy_until`.
 - **Keypresses log in to UDL first.** For about a minute after a key (while a code might be part-typed), the panel ignores new UDL logins but keeps one that's already up. So the service logs in before pressing (not when someone merely opens the keypad screen: a login can add a log entry). Keys are never logged, and there are no fire, PA or medical keys.
 
-Not built yet: live-state writes (the panel clock, keypad messages), and the follow-up commands Wintex sends after some writes (`U 01` after zone changes, a "Site Data Changed" log entry). Check whether the panel needs them before turning on writes to zone types.
+- **Resets and the clock have their own switches** (`gateway.reset`, `gateway.clock`), off by default, and are logged. A reset only goes to an area that's unset and wants one. The clock is set to the server's time, never one the client sends, and only while every area is unset.
+
+Not built yet: other live-state writes (keypad messages), and the follow-up commands Wintex sends after some writes (`U 01` after zone changes, a "Site Data Changed" log entry). Check whether the panel needs them before turning on writes to zone types.
+
+## History (`data_dir`)
+
+With `data_dir` set (`/data` in the image, a volume on the lab VM), the service keeps:
+
+- **`log.jsonl`, the event log archive.** Every event Connect pushes is appended as it happens. On start (once UDL answers), and daily, all three logs are read from the panel and merged in. Entries match on (log, panel time, code, parameter, areas), counted, so an event the panel logs twice in a second is kept twice, and a restart neither loses nor repeats anything. A UDL login can add a "Download Start" to the panel's log, so that's about one a day.
+- **`snapshots/`, config snapshots.** All 32 KB of config memory, with every secret (the memory map's secret fields, its protected ranges and `gateway.protected`) and the logs zeroed, taken on start, daily, and 20 s after the panel logs "Site Data Changed" or "Installer Programming End". One is only kept when it differs from the last. The reads run at low priority, so arming never waits on them.
+
+Neither holds a secret, but the snapshots are the panel's whole configuration: keep them on the VM, never in Git. A clock set before a power cut back to 2000-01-01 could, in theory, make two different events look the same; the archive would then keep only one of them.
 
 ## Develop
 
@@ -113,7 +132,7 @@ CONFIG=config.yml UDL_PASSWORD=devpw MQTT_PASSWORD=x GATEWAY_TOKEN=dev go run ./
 curl -H 'Authorization: Bearer dev' localhost:8710/v1/config/zones/9
 ```
 
-`-activity` toggles a motion sensor so the event stream has something to show. `-mem file.bin` loads a 32 KB memory image instead of the fixture.
+`-activity` toggles a motion sensor so the event stream has something to show. `-mem file.bin` loads a 32 KB memory image instead of the fixture. `-clock-drift 5m` starts its clock five minutes fast (`-tz` sets its zone), and `-after-alarm` starts with area A waiting for a reset after an alarm on zone 9, for the dashboard's system alerts.
 
 To run against the real panel, stop the lab's `texecom` container first: the bridge only has room for one client. Over `esphome_api` that needs the bridge's API key.
 
@@ -139,6 +158,7 @@ internal/mqttclient   MQTT (Eclipse Paho)
 internal/panelmem     UDL login, heartbeats, cached reads, writes
 internal/memmap       the memory map, and field encoding
 internal/api          the gateway HTTP API
+internal/history      the event log archive and config snapshots (data_dir)
 internal/fakepanel    the simulated panel
 ```
 

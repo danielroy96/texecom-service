@@ -815,26 +815,79 @@ func (s *Service) Alive() bool {
 
 var ErrNoSession = errors.New("no panel session")
 
+// AreaFlagsNow reads the area flags fresh from the panel.
+func (s *Service) AreaFlagsNow(ctx context.Context, p link.Priority) (connect.AreaFlags, error) {
+	l := s.Link()
+	if l == nil {
+		return connect.AreaFlags{}, ErrNoSession
+	}
+	s.mu.Lock()
+	size := s.areaBytes
+	s.mu.Unlock()
+	data, err := l.Request(ctx, p, connect.CmdGetAreaFlags, []byte{0, connect.AreaFlagCount})
+	if err != nil {
+		return connect.AreaFlags{}, err
+	}
+	flags := connect.AreaFlags{Data: data, Size: size}
+	if !flags.Complete() {
+		return connect.AreaFlags{}, fmt.Errorf("short area flags reply (%d bytes)", len(data))
+	}
+	return flags, nil
+}
+
+// AreaCount is how many areas the panel has (1 until it's identified).
+func (s *Service) AreaCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.info != nil && areaCount[s.info.Zones] > 0 {
+		return areaCount[s.info.Zones]
+	}
+	return 1
+}
+
 // PanelIdle reports whether no area is armed, arming, in entry or in alarm, read fresh.
 func (s *Service) PanelIdle(ctx context.Context) (bool, error) {
+	flags, err := s.AreaFlagsNow(ctx, link.High)
+	if err != nil {
+		return false, err
+	}
+	return !flags.AnyArea(connect.FlagAlarm, connect.FlagEntry, connect.FlagSecondEntry,
+		connect.FlagExit, connect.FlagArmed, connect.FlagFullArmed, connect.FlagPartArmed,
+		connect.FlagPartArming, connect.FlagForceArmed), nil
+}
+
+// Resettable reports whether an area can be reset now: it's unset (not armed, arming, in entry
+// or still in alarm) and the panel wants a reset.
+func Resettable(flags connect.AreaFlags, area int) bool {
+	for _, f := range []int{connect.FlagAlarm, connect.FlagEntry, connect.FlagSecondEntry, connect.FlagExit,
+		connect.FlagArmed, connect.FlagFullArmed, connect.FlagPartArmed, connect.FlagPartArming, connect.FlagForceArmed} {
+		if flags.Has(f, area) {
+			return false
+		}
+	}
+	return flags.Has(connect.FlagResetRequired, area)
+}
+
+// ResetArea resets an area after an alarm (Connect's reset, as Home Assistant's disarm uses),
+// returning whether the panel accepted it. The panel refuses when the area needs an engineer or
+// anti-code reset. Callers check Resettable first.
+func (s *Service) ResetArea(ctx context.Context, area int) (bool, error) {
 	l := s.Link()
 	if l == nil {
 		return false, ErrNoSession
 	}
 	s.mu.Lock()
-	size := s.areaBytes
+	mask := connect.AreaBitmap(area, s.areaBytes)
 	s.mu.Unlock()
-	data, err := l.Request(ctx, link.High, connect.CmdGetAreaFlags, []byte{0, connect.AreaFlagCount})
+	ok, err := l.Acked(ctx, link.High, connect.CmdResetAreas, mask)
 	if err != nil {
 		return false, err
 	}
-	flags := connect.AreaFlags{Data: data, Size: size}
-	if !flags.Complete() {
-		return false, fmt.Errorf("short area flags reply (%d bytes)", len(data))
-	}
-	return !flags.AnyArea(connect.FlagAlarm, connect.FlagEntry, connect.FlagSecondEntry,
-		connect.FlagExit, connect.FlagArmed, connect.FlagFullArmed, connect.FlagPartArmed,
-		connect.FlagPartArming, connect.FlagForceArmed), nil
+	s.log.Info("reset", "area", area, "accepted", ok)
+	s.mu.Lock()
+	s.flagsSoon() // so "reset required" clears without waiting for the next idle read
+	s.mu.Unlock()
+	return ok, nil
 }
 
 // ---------------------------------------------------------------------------- the session

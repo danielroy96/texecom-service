@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // Frames marked "captured" are real traffic with the panel (Premier Elite 64, 2026-12-03).
@@ -155,5 +156,21 @@ func TestUserNameNeverReadsTheCode(t *testing.T) {
 	}
 	if ParseUserName(make([]byte, 23)) != "" || ParseUserName([]byte{NAK}) != "" {
 		t.Error("blank or NAK should give no name")
+	}
+}
+
+func TestDateTime(t *testing.T) {
+	loc := time.FixedZone("BST", 3600)
+	want := time.Date(2026, 12, 5, 19, 58, 6, 0, loc)
+	body := DateTimeBody(want)
+	if !bytes.Equal(body, []byte{5, 12, 26, 19, 58, 6}) {
+		t.Fatalf("body % x", body)
+	}
+	got, err := ParseDateTime(append(body, 0xAA), loc)
+	if err != nil || !got.Equal(want) {
+		t.Errorf("parse: %v %v", got, err)
+	}
+	if _, err := ParseDateTime([]byte{0, 13, 26, 0, 0, 0}, loc); err == nil {
+		t.Error("month 13 should fail")
 	}
 }

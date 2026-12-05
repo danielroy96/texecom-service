@@ -1,0 +1,332 @@
+// Package history keeps what the panel itself forgets: every event-log entry, after the panel
+// has overwritten it (the system log holds 500, the alarm log 20), and snapshots of the panel's
+// settings, so a change can be shown as "what changed since…".
+//
+// Both live in the service's data directory (config data_dir), which is a volume on the lab VM.
+// Snapshots have every secret zeroed, but they're still the whole configuration: keep them off
+// Git.
+package history
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/memmap"
+)
+
+// Reader reads config memory (panelmem.Memory).
+type Reader interface {
+	Read(ctx context.Context, p link.Priority, addr, length int, maxAge time.Duration) ([]byte, error)
+}
+
+// Record is one entry of a log as the panel holds it, with its slot.
+type Record struct {
+	Slot int
+	connect.LogEvent
+}
+
+// ReadPanelLog reads one of the panel's logs over UDL, oldest first. Logs with a pointer are in
+// the order the panel wrote them; the alarm log (no pointer) is in slot order.
+func ReadPanelLog(ctx context.Context, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration) ([]Record, error) {
+	next := 0
+	if lg.Pointer != 0 {
+		ptr, err := mem.Read(ctx, p, lg.Pointer, 2, maxAge)
+		if err != nil {
+			return nil, err
+		}
+		next = int(ptr[0]) | int(ptr[1])<<8
+	}
+	data, err := mem.Read(ctx, p, lg.Base, lg.Entries*lg.RecordSize, maxAge)
+	if err != nil {
+		return nil, err
+	}
+	out := []Record{}
+	for k := lg.Entries; k >= 1; k-- {
+		i := ((next-k)%lg.Entries + lg.Entries) % lg.Entries // oldest is the one at the pointer
+		if lg.Pointer == 0 {
+			i = lg.Entries - k
+		}
+		rec := data[i*lg.RecordSize : (i+1)*lg.RecordSize]
+		if blank(rec) {
+			continue
+		}
+		out = append(out, Record{i, connect.DecodeLogRecord(rec)})
+	}
+	return out, nil
+}
+
+func blank(b []byte) bool {
+	ff, zero := true, true
+	for _, x := range b {
+		ff = ff && x == 0xFF
+		zero = zero && x == 0
+	}
+	return ff || zero
+}
+
+// Entry is one archived log entry.
+type Entry struct {
+	ID        int64     `json:"id"`
+	Log       string    `json:"log"`
+	Code      int       `json:"code"`
+	Group     int       `json:"group"`
+	Parameter int       `json:"parameter"`
+	Areas     int       `json:"areas"`
+	PanelTime string    `json:"panel_time"`
+	Source    string    `json:"source"` // "pushed" (Connect, as it happened) or "read" (from the panel's log)
+	Stored    time.Time `json:"stored"`
+}
+
+// Sources of an entry.
+const (
+	Pushed = "pushed"
+	Read   = "read"
+)
+
+// key is what makes two entries the same event. The panel can log the same thing twice in a
+// second, so entries are matched by count, not as a set.
+func (e Entry) key() string {
+	return fmt.Sprintf("%s|%s|%d|%d|%d", e.Log, e.PanelTime, e.Code, e.Parameter, e.Areas)
+}
+
+func entryOf(log string, ev connect.LogEvent, source string, now time.Time) Entry {
+	return Entry{Log: log, Code: ev.Code, Group: ev.Group, Parameter: ev.Parameter, Areas: ev.Areas,
+		PanelTime: ev.Timestamp, Source: source, Stored: now.UTC()}
+}
+
+// Logs is the archive: an append-only JSON-lines file, held in memory (a few thousand entries a
+// year).
+type Logs struct {
+	mu      sync.Mutex
+	f       *os.File
+	entries []Entry
+	nextID  int64
+	read    map[string]*readState // per log, after it's been read from the panel since we started
+	log     *slog.Logger
+}
+
+type readState struct {
+	at     time.Time
+	lastID int64          // entries after this came later than the read, so the panel still has them
+	held   map[int64]bool // entries the read found on the panel
+}
+
+// OpenLogs opens (or creates) the archive in dir.
+func OpenLogs(dir string) (*Logs, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "log.jsonl")
+	l := &Logs{nextID: 1, read: map[string]*readState{}, log: slog.With("component", "history")}
+	if data, err := os.ReadFile(path); err == nil {
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc.Buffer(make([]byte, 64<<10), 1<<20)
+		bad := 0
+		for sc.Scan() {
+			var e Entry
+			if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+				continue
+			}
+			if err := json.Unmarshal(sc.Bytes(), &e); err != nil || e.ID == 0 {
+				bad++ // a line cut short by a crash: skip it
+				continue
+			}
+			l.entries = append(l.entries, e)
+			l.nextID = max(l.nextID, e.ID+1)
+		}
+		if bad > 0 {
+			l.log.Warn("skipped unreadable lines in the log archive", "lines", bad)
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	l.f = f
+	return l, nil
+}
+
+func (l *Logs) Close() error { return l.f.Close() }
+
+// append stores entries (with l.mu held).
+func (l *Logs) append(es []Entry) error {
+	if len(es) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	for i := range es {
+		es[i].ID = l.nextID
+		l.nextID++
+		line, _ := json.Marshal(es[i])
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	if _, err := l.f.Write(buf.Bytes()); err != nil {
+		return err
+	}
+	if err := l.f.Sync(); err != nil {
+		return err
+	}
+	l.entries = append(l.entries, es...)
+	return nil
+}
+
+// Add archives an event Connect pushed as it happened (they're system log entries).
+func (l *Logs) Add(log string, ev connect.LogEvent) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.append([]Entry{entryOf(log, ev, Pushed, time.Now())})
+}
+
+// Merge adds what a read of the panel's log found that the archive doesn't have yet, and
+// returns how many that was. Records are oldest first.
+func (l *Logs) Merge(log string, records []Record) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	byKey := map[string][]int64{} // archived entries' IDs per key, oldest first
+	for _, e := range l.entries {
+		if e.Log == log {
+			byKey[e.key()] = append(byKey[e.key()], e.ID)
+		}
+	}
+	now := time.Now()
+	seen := map[string]int{}
+	var add []Entry
+	for _, r := range records {
+		e := entryOf(log, r.LogEvent, Read, now)
+		k := e.key()
+		seen[k]++
+		if seen[k] > len(byKey[k]) {
+			add = append(add, e)
+		}
+	}
+	if err := l.append(add); err != nil {
+		return 0, err
+	}
+	for _, e := range add {
+		byKey[e.key()] = append(byKey[e.key()], e.ID)
+	}
+	// What's on the panel now: per key, the newest as many as the read found.
+	st := &readState{at: now, lastID: l.nextID - 1, held: map[int64]bool{}}
+	for k, n := range seen {
+		ids := byKey[k]
+		for _, id := range ids[max(0, len(ids)-n):] {
+			st.held[id] = true
+		}
+	}
+	l.read[log] = st
+	return len(add), nil
+}
+
+// ReadAt is when the log was last read from the panel (zero: not since the service started).
+func (l *Logs) ReadAt(log string) time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if st := l.read[log]; st != nil {
+		return st.at
+	}
+	return time.Time{}
+}
+
+// Query picks out entries.
+type Query struct {
+	Log    string
+	From   string // panel time, inclusive: "2026-12-01" or "2026-12-01 08:00:00"
+	To     string // panel time, inclusive; a date alone means the whole day
+	Codes  []int  // only these event codes (none: all)
+	Cursor string // carry on after this (Page.Next)
+	Limit  int
+}
+
+// Item is an entry as the API serves it.
+type Item struct {
+	Entry
+	Name string `json:"name"`
+	// OnPanel: whether the panel still holds it, as of the last read (null before one).
+	OnPanel *bool `json:"on_panel"`
+}
+
+// Page is one page of a query, newest first.
+type Page struct {
+	Entries []Item `json:"entries"`
+	Next    string `json:"next"` // the cursor for older entries; "" when there are none
+	Total   int    `json:"total"`
+}
+
+func cursorOf(e Entry) string { return e.PanelTime + "|" + strconv.FormatInt(e.ID, 10) }
+
+// newer orders entries newest first: by panel time, then as archived.
+func newer(a, b Entry) int {
+	if c := strings.Compare(b.PanelTime, a.PanelTime); c != 0 {
+		return c
+	}
+	return int(b.ID - a.ID)
+}
+
+// Find runs a query.
+func (l *Logs) Find(q Query) Page {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	to := q.To
+	if len(to) == len("2006-01-02") {
+		to += " 23:59:59"
+	}
+	var match []Entry
+	for _, e := range l.entries {
+		if e.Log != q.Log || (q.From != "" && e.PanelTime < q.From) || (to != "" && e.PanelTime > to) {
+			continue
+		}
+		if len(q.Codes) > 0 && !slices.Contains(q.Codes, e.Code) {
+			continue
+		}
+		match = append(match, e)
+	}
+	slices.SortFunc(match, newer)
+	start := 0
+	if q.Cursor != "" {
+		t, idStr, _ := strings.Cut(q.Cursor, "|")
+		id, _ := strconv.ParseInt(idStr, 10, 64)
+		at := Entry{PanelTime: t, ID: id}
+		start = len(match)
+		for i, e := range match {
+			if newer(at, e) < 0 { // e comes after the cursor
+				start = i
+				break
+			}
+		}
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = len(match)
+	}
+	end := min(len(match), start+limit)
+	page := Page{Entries: []Item{}, Total: len(match)}
+	st := l.read[q.Log]
+	for _, e := range match[start:end] {
+		it := Item{Entry: e, Name: connect.LogEventName(e.Code)}
+		if st != nil {
+			on := st.held[e.ID] || e.ID > st.lastID
+			it.OnPanel = &on
+		}
+		page.Entries = append(page.Entries, it)
+	}
+	if end < len(match) && end > start {
+		page.Next = cursorOf(match[end-1])
+	}
+	return page
+}

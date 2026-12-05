@@ -37,6 +37,11 @@ const (
 	userNames   = 0x4000
 	userCodes   = 0x4190
 	udlPassword = 0x1668
+
+	systemLog        = 0x2000
+	systemLogPointer = 0x1FFE
+	systemLogEntries = 500
+	alarmLog         = 0x3F40
 )
 
 type Write struct {
@@ -65,6 +70,15 @@ type Panel struct {
 	// the real one, while a code might be part-typed). A login that's already up isn't affected.
 	KeyLockout time.Duration
 	Now        func() time.Time
+	// ResetRequired keeps "reset required" set after an alarm (Alarm sets it too) until a reset.
+	ResetRequired bool
+	// EngineerReset makes Connect resets fail, as when an area needs an engineer or anti-code reset.
+	EngineerReset bool
+	// Zone is the time zone the panel's clock runs in; ClockOffset is how far it's drifted.
+	Zone        *time.Location
+	ClockOffset time.Duration
+	// RefuseClock NAKs Set Date/Time.
+	RefuseClock bool
 
 	Received    []int // Connect commands, in order
 	UDLLogins   int
@@ -83,7 +97,7 @@ type Panel struct {
 func New(password string) *Panel {
 	p := &Panel{password: []byte(password), Mem: Fixture(password), Live: make([]byte, udl.LiveSize),
 		Open: map[int]bool{}, Power: []byte{0xb0, 0xae, 0xad, 0x1c, 0x01}, // 13.56 V, 252 mA: mains on
-		Now: time.Now, log: slog.With("component", "fake-panel")}
+		Now: time.Now, Zone: time.UTC, log: slog.With("component", "fake-panel")}
 	return p
 }
 
@@ -184,7 +198,34 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		ack(bytes.Equal(body, p.password))
 	case connect.CmdGetPanelIdentification:
 		reply([]byte(Ident)...)
-	case connect.CmdSetEventMessages, connect.CmdResetAreas:
+	case connect.CmdSetEventMessages:
+		ack(true)
+	case connect.CmdResetAreas:
+		if p.EngineerReset {
+			ack(false)
+			return
+		}
+		if !p.Armed && (p.ResetRequired || p.Alarm) {
+			p.ResetRequired, p.Alarm = false, false
+			p.addLog(45, 5, 0, 1) // Reset After Alarm
+		}
+		ack(true)
+	case connect.CmdGetSystemFlags:
+		reply(make([]byte, 8)...)
+	case connect.CmdGetDateTime:
+		reply(connect.DateTimeBody(p.Clock())...)
+	case connect.CmdSetDateTime:
+		t, err := connect.ParseDateTime(body, p.Zone)
+		if p.RefuseClock || err != nil || len(body) != 6 {
+			ack(false)
+			return
+		}
+		old := p.Clock()
+		p.ClockOffset = t.Sub(p.Now())
+		if old.YearDay() != t.YearDay() || old.Year() != t.Year() {
+			p.addLog(56, 0, 0, 0) // Date Changed
+		}
+		p.addLog(57, 0, 0, 0) // Time Changed
 		ack(true)
 	case connect.CmdGetZoneDetails:
 		z := int(body[0]) - 1
@@ -211,7 +252,10 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 			flags[connect.FlagReady] = 1
 		}
 		if p.Alarm {
-			flags[connect.FlagAlarm], flags[connect.FlagResetRequired] = 1, 1
+			flags[connect.FlagAlarm] = 1
+		}
+		if p.Alarm || p.ResetRequired {
+			flags[connect.FlagResetRequired] = 1
 		}
 		reply(flags[body[0]:min(int(body[0])+int(body[1]), len(flags))]...)
 	case connect.CmdGetSystemPower:
@@ -256,6 +300,39 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 	}
 }
 
+// Clock is the panel's own time.
+func (p *Panel) Clock() time.Time { return p.Now().Add(p.ClockOffset).In(p.Zone) }
+
+// Stamp packs a time the way the panel's log does.
+func Stamp(t time.Time) []byte {
+	v := uint32(t.Year()-2000)<<26 | uint32(t.Day())<<21 | uint32(t.Hour())<<16 | uint32(t.Month())<<12 |
+		uint32(t.Minute())<<6 | uint32(t.Second())
+	return binary.LittleEndian.AppendUint32(nil, v)
+}
+
+// Log adds an entry to the system log, at the panel's clock, and pushes it over Connect as the
+// real panel does.
+func (p *Panel) Log(code, group, parameter, areas byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.addLog(code, group, parameter, areas)
+}
+
+func (p *Panel) addLog(code, group, parameter, areas byte) {
+	rec := append([]byte{code, group, parameter, areas}, Stamp(p.Clock())...)
+	ptr := int(binary.LittleEndian.Uint16(p.Mem[systemLogPointer:]))
+	copy(p.Mem[systemLog+8*ptr:], rec)
+	binary.LittleEndian.PutUint16(p.Mem[systemLogPointer:], uint16((ptr+1)%systemLogEntries))
+	p.push(append([]byte{connect.MsgLog}, rec...))
+}
+
+// AlarmLog writes an entry into the alarm log's slot (it has no pointer).
+func (p *Panel) AlarmLog(slot int, code, group, parameter, areas byte, t time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	copy(p.Mem[alarmLog+8*slot:], append([]byte{code, group, parameter, areas}, Stamp(t)...))
+}
+
 // ScreenAddr is where live memory holds the virtual keypad's screen, and WiredScreenAddr the
 // wired keypad's, as on the Elite 64.
 const (
@@ -267,7 +344,7 @@ const (
 // panel writes them ("19:58.06 Thu 03 ").
 func (p *Panel) Screen() []byte {
 	banner := string(bytes.TrimRight(p.Mem[0x1180:0x1190], " "))
-	t := p.Now()
+	t := p.Clock()
 	line2 := fmt.Sprintf("%02d:%02d.%02d %s %02d ", t.Hour(), t.Minute(), t.Second(), t.Format("Mon"), t.Day())
 	return []byte(fmt.Sprintf("%-16s%-16s", banner, line2))[:32]
 }

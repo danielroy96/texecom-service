@@ -19,6 +19,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
+	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/panel"
 	"github.com/danielroy96/texecom-service/internal/panelmem"
@@ -28,13 +29,21 @@ import (
 const token = "test-token"
 
 type rig struct {
-	panel *fakepanel.Panel
-	svc   *panel.Service
-	mem   *panelmem.Memory
-	url   string
+	panel  *fakepanel.Panel
+	svc    *panel.Service
+	mem    *panelmem.Memory
+	keeper *history.Keeper
+	url    string
 }
 
 func start(t *testing.T, writes bool, gatewayYAML ...string) *rig {
+	t.Helper()
+	return startWith(t, nil, writes, gatewayYAML...)
+}
+
+// startWith is start, with the log archive and snapshots in a temporary data_dir when timing
+// isn't nil.
+func startWith(t *testing.T, hist *history.Timing, writes bool, gatewayYAML ...string) *rig {
 	t.Helper()
 	p := fakepanel.New("udl123")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -60,14 +69,30 @@ gateway:
 	mem := panelmem.New(svc, "udl123", panelmem.Timing{Heartbeat: 100 * time.Millisecond, Hold: time.Minute, LoginBackoff: time.Minute, BusyWait: time.Minute})
 	srv := api.New(svc, mem, token, cfg.Gateway)
 	srv.KeepAlive = 100 * time.Millisecond
-	ts := httptest.NewServer(srv.Handler())
 	ctx, cancel := context.WithCancel(context.Background())
+	var keeper *history.Keeper
+	if hist != nil {
+		keeper, err = history.Open(t.TempDir(), svc, mem, cfg.Gateway.Protected, *hist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.History = keeper
+		go keeper.Run(ctx)
+	}
+	ts := httptest.NewServer(srv.Handler())
 	go svc.Run(ctx)
 	go mem.Heartbeat(ctx)
 	go srv.WatchChanges(ctx)
-	t.Cleanup(func() { cancel(); ts.Close(); ln.Close() })
+	t.Cleanup(func() {
+		cancel()
+		ts.Close()
+		ln.Close()
+		if keeper != nil {
+			keeper.Logs.Close()
+		}
+	})
 	testutil.Eventually(t, 5*time.Second, "session", svc.Alive)
-	return &rig{p, svc, mem, ts.URL}
+	return &rig{p, svc, mem, keeper, ts.URL}
 }
 
 func (r *rig) call(t *testing.T, method, path string, body any, tok string) (int, map[string]any) {

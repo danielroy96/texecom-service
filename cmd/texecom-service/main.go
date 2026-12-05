@@ -17,6 +17,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/api"
 	"github.com/danielroy96/texecom-service/internal/config"
+	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/mqttclient"
 	"github.com/danielroy96/texecom-service/internal/panel"
 	"github.com/danielroy96/texecom-service/internal/panelmem"
@@ -67,6 +68,19 @@ func main() {
 	} else {
 		mem := panelmem.New(svc, sec.UDLPassword, panelmem.DefaultTiming())
 		srv := api.New(svc, mem, sec.GatewayToken, cfg.Gateway)
+		srv.Location, _ = time.LoadLocation(cfg.PanelTimeZone) // checked by config.Parse
+		if cfg.DataDir == "" {
+			slog.Warn("data_dir not set: no event log archive or config snapshots")
+		} else {
+			keeper, err := history.Open(cfg.DataDir, svc, mem, cfg.Gateway.Protected, history.DefaultTiming())
+			if err != nil {
+				slog.Error("data_dir", "err", err)
+				os.Exit(1)
+			}
+			defer keeper.Logs.Close()
+			srv.History = keeper
+			go keeper.Run(ctx)
+		}
 		go mem.Heartbeat(ctx)
 		go srv.WatchChanges(ctx)
 		addr := net.JoinHostPort(cfg.Gateway.Host, strconv.Itoa(cfg.Gateway.Port))

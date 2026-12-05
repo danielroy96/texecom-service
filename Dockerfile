@@ -8,11 +8,15 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/texecom-service ./cmd/texecom-service
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/texecom-service ./cmd/texecom-service \
+ && mkdir -p /out/data
 
 # Static binary on distroless: no shell, no package manager, runs as an unprivileged user.
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/texecom-service /texecom-service
+# data_dir: the event log archive and config snapshots. Owned by the nonroot user, so a named
+# volume mounted here starts out writable.
+COPY --from=build --chown=65532:65532 /out/data /data
 # The gateway API (only when GATEWAY_TOKEN is set)
 EXPOSE 8710
 ENTRYPOINT ["/texecom-service"]

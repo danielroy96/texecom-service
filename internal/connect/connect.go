@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -42,7 +43,8 @@ const (
 	CmdGetLCDDisplay          = 13
 	CmdGetLogPointer          = 15
 	CmdGetPanelIdentification = 22
-	CmdGetDateTime            = 23
+	CmdGetDateTime            = 23 // reply: day, month, year-2000, hour, minute, second
+	CmdSetDateTime            = 24 // the same 6 bytes; the panel ACKs. From shuuryou/texmond, not yet tried on our panel
 	CmdGetSystemPower         = 25
 	CmdGetUser                = 27 // the reply holds the user's code after the name: only the name is read
 	CmdGetAreaDetails         = 35
@@ -364,4 +366,22 @@ func ParseUserName(data []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(string(bytes.ReplaceAll(data[:UserNameLength], []byte{0}, []byte{' '})))
+}
+
+// ParseDateTime reads a GET_DATE_TIME reply (day, month, year-2000, hour, minute, second) as a
+// time in loc, the zone the panel keeps its clock in. Extra bytes are ignored.
+func ParseDateTime(data []byte, loc *time.Location) (time.Time, error) {
+	if len(data) < 6 {
+		return time.Time{}, fmt.Errorf("short date and time reply (%d bytes)", len(data))
+	}
+	d, mo, y, h, mi, s := int(data[0]), int(data[1]), int(data[2]), int(data[3]), int(data[4]), int(data[5])
+	if d < 1 || d > 31 || mo < 1 || mo > 12 || h > 23 || mi > 59 || s > 59 {
+		return time.Time{}, fmt.Errorf("the panel's date and time don't make sense: % x", data[:6])
+	}
+	return time.Date(2000+y, time.Month(mo), d, h, mi, s, 0, loc), nil
+}
+
+// DateTimeBody is SET_DATE_TIME's body for t, in t's own zone.
+func DateTimeBody(t time.Time) []byte {
+	return []byte{byte(t.Day()), byte(t.Month()), byte(t.Year() - 2000), byte(t.Hour()), byte(t.Minute()), byte(t.Second())}
 }

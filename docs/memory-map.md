@@ -165,4 +165,5 @@ a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Co
 | Area state, zone state, alarms, tampers, faults, power, panel model and firmware | Connect | shown in the dashboard and HA |
 | Virtual keypad screen (what Connect's Get LCD Display returns; UDL `K` and Connect keypresses drive it) | UDL `R` 0x0C0A, a copy at 0x0CA7 after 8 code-entry slots at 0x0C9F (`-` = empty) | checked on the Elite 64, 2026-12-04 |
 | Wired keypad screen (the lab's one keypad) | UDL `R` 0x0EAF | checked on the Elite 64, 2026-12-04: showed "Alarm Engineer / Working On Site." while the virtual keypad was in the engineer menu |
-| Clock, PC control and timer control bits, keypad LEDs | UDL `R`/`W` at the Elite 24 addresses (0x3069, 0x3207) | not checked on the Elite 64 (the Elite 24's keypad screen at 0x1196 is empty here) |
+| Clock | Connect Get/Set Date Time (23, 24: day, month, year − 2000, hour, minute, second), used by `/v1/clock`. Wintex writes it over UDL at 0x3069 on the Elite 24 | 23 read on the fake panel only so far; 24 from shuuryou/texmond, untried on the Elite 64 |
+| PC control and timer control bits, keypad LEDs | UDL `R`/`W` at the Elite 24 addresses (0x3207) | not checked on the Elite 64 (the Elite 24's keypad screen at 0x1196 is empty here) |

@@ -4,6 +4,8 @@ package config
 import (
 	"fmt"
 	"os"
+	"time"
+	_ "time/tzdata" // the image has no zoneinfo
 
 	"go.yaml.in/yaml/v3"
 )
@@ -28,10 +30,16 @@ type Config struct {
 		DiscoveryPrefix string `yaml:"discovery_prefix"`
 		ClientID        string `yaml:"client_id"`
 	} `yaml:"mqtt"`
-	PanelName string             `yaml:"panel_name"`
-	Areas     []Area             `yaml:"areas"`
-	Zones     map[int]ZoneConfig `yaml:"zones"`
-	Gateway   Gateway            `yaml:"gateway"`
+	PanelName string `yaml:"panel_name"`
+	// DataDir keeps the event log archive and config snapshots (a volume in the container).
+	// Empty turns both off: the logs are then read from the panel each time, as before.
+	DataDir string `yaml:"data_dir"`
+	// PanelTimeZone is the zone the panel keeps its clock in (with its own summer time setting),
+	// for the clock's drift and for setting it. Default Europe/London.
+	PanelTimeZone string             `yaml:"panel_time_zone"`
+	Areas         []Area             `yaml:"areas"`
+	Zones         map[int]ZoneConfig `yaml:"zones"`
+	Gateway       Gateway            `yaml:"gateway"`
 }
 
 // Bridge transports.
@@ -63,6 +71,11 @@ type Gateway struct {
 	// KeypadNames names the wired keypads, in keypad order, for the app's keypad picker
 	// ("Hall"). The panel doesn't store names; unnamed ones are "Keypad 1" and so on.
 	KeypadNames []string `yaml:"keypad_names"`
+	// Reset lets texecom-dashboard reset an area after an alarm (POST /v1/areas/{n}/reset), as a
+	// user would at the keypad. Only when the area is unset and the panel wants a reset.
+	Reset bool `yaml:"reset"`
+	// Clock lets texecom-dashboard set the panel's clock to the server's time (POST /v1/clock).
+	Clock bool `yaml:"clock"`
 	// Config addresses never read out or written, as [start, end) pairs: the UDL password and
 	// user codes. The memory map's secret fields are protected as well.
 	Protected [][2]int `yaml:"protected"`
@@ -122,6 +135,12 @@ func Parse(data []byte) (*Config, error) {
 	}
 	if c.PanelName == "" {
 		c.PanelName = "Texecom alarm"
+	}
+	if c.PanelTimeZone == "" {
+		c.PanelTimeZone = "Europe/London"
+	}
+	if _, err := time.LoadLocation(c.PanelTimeZone); err != nil {
+		return nil, fmt.Errorf("config: panel_time_zone: %w", err)
 	}
 	if c.Gateway.Host == "" {
 		c.Gateway.Host = "0.0.0.0"

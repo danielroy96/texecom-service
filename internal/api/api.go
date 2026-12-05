@@ -14,7 +14,16 @@
 //	GET   /v1/display/stream        server-sent "display" events, read every second while watched
 //	POST  /v1/keypad                {"key": "yes"}: press a key (gateway.keypad); Connect by default,
 //	                                or "via": "udl" (with "keypad") for Wintex's way
-//	GET   /v1/log[?log=key]         one of the panel's stored logs (schema "logs"), newest first
+//	GET   /v1/log[?log=key]         one of the panel's logs (schema "logs"), newest first: from the
+//	                                archive when data_dir is set (?from, ?to, ?limit, ?cursor; ?fresh=1
+//	                                reads the panel first), else straight from the panel
+//	GET   /v1/snapshots             config snapshots, newest first (data_dir)
+//	POST  /v1/snapshots             take one now
+//	GET   /v1/snapshots/{a}/diff/{b} what changed between two, decoded through the memory map
+//	GET   /v1/alerts                what the keypad's SYSTEM ALERTS would show: alarms, faults, resets
+//	POST  /v1/areas/{n}/reset       reset an area after an alarm (gateway.reset)
+//	GET   /v1/clock                 the panel's clock and its drift from the server's
+//	POST  /v1/clock                 set the panel's clock to the server's time (gateway.clock)
 //	POST  /v1/raw/read              {"region", "address", "length"}: bytes, secrets zeroed
 //
 // Safety: secrets never leave the service (secret fields decode to "is it set"; raw reads zero
@@ -34,12 +43,14 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/display"
+	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/panel"
@@ -58,6 +69,9 @@ type Panel interface {
 	Snapshot() map[string]any
 	Subscribe() (<-chan panel.Event, func())
 	PanelIdle(ctx context.Context) (bool, error)
+	AreaFlagsNow(ctx context.Context, p link.Priority) (connect.AreaFlags, error)
+	AreaCount() int
+	ResetArea(ctx context.Context, area int) (bool, error)
 }
 
 type Server struct {
@@ -75,15 +89,22 @@ type Server struct {
 	keypadNames []string
 	wiredMu     sync.Mutex
 	wired       map[int]*display.Hub // the wired keypads' screens, by live memory address
+	reset       bool
+	resetMu     sync.Mutex
+	clock       bool
 	log         *slog.Logger
 	// KeepAlive is the SSE comment interval.
 	KeepAlive time.Duration
+	// History is the log archive and config snapshots; nil when data_dir isn't set.
+	History *history.Keeper
+	// Location is the zone the panel's clock is in (config panel_time_zone).
+	Location *time.Location
 }
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
 	s := &Server{panel: p, mem: mem, token: token, writes: gw.Writes, keypad: gw.Keypad, protected: gw.Protected,
-		keypadNames: gw.KeypadNames, wired: map[int]*display.Hub{},
-		log: slog.With("component", "api"), KeepAlive: 15 * time.Second}
+		keypadNames: gw.KeypadNames, wired: map[int]*display.Hub{}, reset: gw.Reset, clock: gw.Clock,
+		log: slog.With("component", "api"), KeepAlive: 15 * time.Second, Location: time.UTC}
 	if l, ok := p.(display.Linker); ok {
 		addr := func() int {
 			if info, ok := p.Info(); ok {
@@ -150,6 +171,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/display/screens", auth(s.listScreens))
 	mux.HandleFunc("POST /v1/keypad", auth(s.pressKey))
 	mux.HandleFunc("GET /v1/log", auth(s.getLog))
+	mux.HandleFunc("GET /v1/snapshots", auth(s.listSnapshots))
+	mux.HandleFunc("POST /v1/snapshots", auth(s.takeSnapshot))
+	mux.HandleFunc("GET /v1/snapshots/{a}/diff/{b}", auth(s.diffSnapshots))
+	mux.HandleFunc("GET /v1/alerts", auth(s.getAlerts))
+	mux.HandleFunc("POST /v1/areas/{n}/reset", auth(s.resetArea))
+	mux.HandleFunc("GET /v1/clock", auth(s.getClock))
+	mux.HandleFunc("POST /v1/clock", auth(s.setClock))
 	mux.HandleFunc("POST /v1/raw/read", auth(s.rawRead))
 	mux.HandleFunc("/", auth(func(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusNotFound, "no such endpoint", nil}
@@ -229,6 +257,8 @@ func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
 		"link": s.panel.Alive(), "panel": nil, "memory_map": nil,
 		"udl":         map[string]any{"logged_in": loggedIn, "banner": banner, "busy_until": nil},
 		"writes":      s.writes,
+		"controls":    map[string]bool{"keypad": s.keypad, "reset": s.reset, "clock": s.clock},
+		"history":     s.History != nil,
 		"config_size": udl.ConfigSize, "live_size": udl.LiveSize,
 	}
 	if until := s.mem.BusyUntil(); !until.IsZero() {
@@ -744,7 +774,8 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	key := r.URL.Query().Get("log")
+	q := r.URL.Query()
+	key := q.Get("log")
 	if key == "" {
 		key = m.Logs[0].Key
 	}
@@ -752,45 +783,341 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return httpError{http.StatusNotFound, "no such log", nil}
 	}
-	age := maxAge(r)
-	next := 0
-	if lg.Pointer != 0 {
-		ptr, err := s.mem.Read(r.Context(), link.Normal, lg.Pointer, 2, age)
+	if s.History == nil {
+		records, err := history.ReadPanelLog(r.Context(), s.mem, lg, link.Low, maxAge(r))
 		if err != nil {
 			return err
 		}
-		next = int(ptr[0]) | int(ptr[1])<<8
-	}
-	data, err := s.mem.Read(r.Context(), link.Low, lg.Base, lg.Entries*lg.RecordSize, age)
-	if err != nil {
-		return err
-	}
-	entries := []map[string]any{}
-	for k := 1; k <= lg.Entries; k++ { // newest first: the one before the pointer
-		i := ((next-k)%lg.Entries + lg.Entries) % lg.Entries
-		if lg.Pointer == 0 {
-			i = k - 1
+		entries := []map[string]any{}
+		for _, rec := range slices.Backward(records) { // newest first
+			e := rec.LogEvent
+			entries = append(entries, map[string]any{"slot": rec.Slot, "code": e.Code, "name": e.Name,
+				"group": e.Group, "parameter": e.Parameter, "areas": e.Areas, "panel_time": e.Timestamp})
 		}
-		rec := data[i*lg.RecordSize : (i+1)*lg.RecordSize]
-		if blank(rec) {
-			continue
-		}
-		e := connect.DecodeLogRecord(rec)
-		entries = append(entries, map[string]any{"slot": i, "code": e.Code, "name": e.Name,
-			"group": e.Group, "parameter": e.Parameter, "areas": e.Areas, "panel_time": e.Timestamp})
+		writeJSON(w, http.StatusOK, map[string]any{"log": lg.Key, "label": lg.Label, "ordered": lg.Pointer != 0,
+			"capacity": lg.Entries, "archive": false, "entries": entries})
+		return nil
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"log": lg.Key, "label": lg.Label, "ordered": lg.Pointer != 0,
-		"pointer": next, "capacity": lg.Entries, "entries": entries})
+	if q.Get("fresh") != "" {
+		if err := s.History.SyncLog(r.Context(), lg, link.Normal); err != nil {
+			return err
+		}
+	}
+	limit := 200
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 10000 {
+			return httpError{http.StatusBadRequest, "limit must be 1 to 10000", nil}
+		}
+		limit = n
+	}
+	for _, k := range []string{"from", "to"} {
+		if v := q.Get(k); v != "" && !validPanelTime(v) {
+			return httpError{http.StatusBadRequest, k + " must be YYYY-MM-DD or YYYY-MM-DD HH:MM:SS", nil}
+		}
+	}
+	page := s.History.Logs.Find(history.Query{Log: lg.Key, From: q.Get("from"), To: q.Get("to"),
+		Cursor: q.Get("cursor"), Limit: limit})
+	var readAt any
+	if t := s.History.Logs.ReadAt(lg.Key); !t.IsZero() {
+		readAt = t.UTC()
+	}
+	// Sorted by panel time, so "ordered" for every log, the alarm log included.
+	writeJSON(w, http.StatusOK, map[string]any{"log": lg.Key, "label": lg.Label, "ordered": true,
+		"capacity": lg.Entries, "archive": true, "read_at": readAt, "entries": page.Entries,
+		"next": page.Next, "total": page.Total})
 	return nil
 }
 
-func blank(b []byte) bool {
-	ff, zero := true, true
-	for _, x := range b {
-		ff = ff && x == 0xFF
-		zero = zero && x == 0
+func validPanelTime(v string) bool {
+	for _, layout := range []string{"2006-01-02", "2006-01-02 15:04:05"} {
+		if _, err := time.Parse(layout, v); err == nil {
+			return true
+		}
 	}
-	return ff || zero
+	return false
+}
+
+// ----------------------------------------------------------------------------- snapshots
+
+func (s *Server) history() (*history.Keeper, error) {
+	if s.History == nil {
+		return nil, httpError{http.StatusNotImplemented, "snapshots are off: set data_dir in config.yml", nil}
+	}
+	return s.History, nil
+}
+
+func (s *Server) listSnapshots(w http.ResponseWriter, r *http.Request) error {
+	h, err := s.history()
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"snapshots": h.Snapshots.List()})
+	return nil
+}
+
+func (s *Server) takeSnapshot(w http.ResponseWriter, r *http.Request) error {
+	h, err := s.history()
+	if err != nil {
+		return err
+	}
+	snap, added, err := h.Snapshot(r.Context(), "taken by hand")
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"snapshot": snap, "new": added})
+	return nil
+}
+
+func (s *Server) diffSnapshots(w http.ResponseWriter, r *http.Request) error {
+	h, err := s.history()
+	if err != nil {
+		return err
+	}
+	a, errA := strconv.Atoi(r.PathValue("a"))
+	b, errB := strconv.Atoi(r.PathValue("b"))
+	if errA != nil || errB != nil {
+		return httpError{http.StatusNotFound, "no such snapshot", nil}
+	}
+	sa, sb, diff, err := h.Diff(a, b)
+	if errors.Is(err, history.ErrNoSnapshot) {
+		return httpError{http.StatusNotFound, "no such snapshot", nil}
+	}
+	if err != nil {
+		return httpError{http.StatusUnprocessableEntity, err.Error(), nil}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"from": sa, "to": sb, "changes": diff.Changes, "unmapped": diff.Unmapped})
+	return nil
+}
+
+// -------------------------------------------------------------------------------- alerts
+
+// Log codes the alerts look for.
+var (
+	codeResetAfterAlarm = 45
+	codesArmFailed      = []int{33, 85}                                 // exit error, arm failed
+	codesArming         = []int{32, 33, 35, 37, 38, 43, 78, 79, 80, 85} // any arming attempt or outcome
+)
+
+func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	flags, err := s.panel.AreaFlagsNow(ctx, link.Normal)
+	if err != nil {
+		return err
+	}
+	snap := s.panel.Snapshot()
+	areas := []map[string]any{}
+	needed := false
+	for n := 1; n <= s.panel.AreaCount(); n++ {
+		alarm, rr := flags.Has(connect.FlagAlarm, n), flags.Has(connect.FlagResetRequired, n)
+		areas = append(areas, map[string]any{"area": n, "state": flags.State(n), "alarm": alarm,
+			"reset_required": rr, "resettable": panel.Resettable(flags, n)})
+		needed = needed || alarm || rr
+	}
+	out := map[string]any{"areas": areas, "conditions": snap["conditions"], "alarms": []map[string]any{},
+		"alarms_error": nil, "last_reset": nil, "arm_failed": nil, "system_flags": nil, "reset": s.reset}
+
+	// Raw for now: no source decodes them. Comparing them with the keypad's "View Act. Faults"
+	// on a real fault is how to learn what they cover.
+	if l := s.link(); l != nil {
+		if data, err := l.Request(ctx, link.Normal, connect.CmdGetSystemFlags, nil); err == nil && len(data) > 1 {
+			out["system_flags"] = hex.EncodeToString(data)
+		}
+	}
+
+	lastReset := ""
+	if s.History != nil {
+		if p := s.History.Logs.Find(history.Query{Log: "system", Codes: []int{codeResetAfterAlarm}, Limit: 1}); len(p.Entries) > 0 {
+			lastReset = p.Entries[0].PanelTime
+		}
+		if p := s.History.Logs.Find(history.Query{Log: "system", Codes: codesArming, Limit: 1}); len(p.Entries) > 0 &&
+			slices.Contains(codesArmFailed, p.Entries[0].Code) {
+			out["arm_failed"] = p.Entries[0]
+		}
+	}
+	if needed {
+		alarms, last, err := s.alarmsSinceReset(ctx, lastReset)
+		if err != nil {
+			out["alarms_error"] = err.Error()
+			if errors.Is(err, panelmem.ErrBusy) {
+				out["alarms_error_code"] = "udl_busy"
+			}
+		} else {
+			out["alarms"] = alarms
+			lastReset = last
+		}
+	}
+	if lastReset != "" {
+		out["last_reset"] = lastReset
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// alarmsSinceReset reads the panel's alarm log (20 entries) and keeps those after the last
+// "Reset After Alarm", newest first. Without the archive, the system log is read to find it.
+func (s *Server) alarmsSinceReset(ctx context.Context, lastReset string) ([]map[string]any, string, error) {
+	m, err := s.memmap()
+	if err != nil {
+		return nil, "", err
+	}
+	if lastReset == "" && s.History == nil {
+		records, err := history.ReadPanelLog(ctx, s.mem, m.Logs[0], link.Normal, CacheAge)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, rec := range records {
+			if rec.Code == codeResetAfterAlarm && rec.Timestamp > lastReset {
+				lastReset = rec.Timestamp
+			}
+		}
+	}
+	lg, ok := m.Log("alarm")
+	if !ok {
+		return nil, lastReset, errors.New("the memory map has no alarm log")
+	}
+	records, err := history.ReadPanelLog(ctx, s.mem, lg, link.Normal, 30*time.Second)
+	if err != nil {
+		return nil, lastReset, err
+	}
+	slices.SortFunc(records, func(a, b history.Record) int { return strings.Compare(b.Timestamp, a.Timestamp) })
+	out := []map[string]any{}
+	for _, rec := range records {
+		if rec.Timestamp <= lastReset {
+			continue
+		}
+		e := rec.LogEvent
+		out = append(out, map[string]any{"code": e.Code, "name": e.Name, "group": e.Group,
+			"parameter": e.Parameter, "areas": e.Areas, "panel_time": e.Timestamp})
+	}
+	return out, lastReset, nil
+}
+
+func (s *Server) link() *link.Link {
+	if lk, ok := s.panel.(display.Linker); ok {
+		return lk.Link()
+	}
+	return nil
+}
+
+// resetArea resets an area after an alarm, as a user would at the keypad. Only when the area is
+// unset and the panel wants a reset; the panel itself refuses when the area needs an engineer
+// or anti-code reset.
+func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
+	if !s.reset {
+		return httpError{http.StatusForbidden, "resets are turned off (gateway.reset)", nil}
+	}
+	n, err := strconv.Atoi(r.PathValue("n"))
+	if err != nil || n < 1 || n > s.panel.AreaCount() {
+		return httpError{http.StatusNotFound, "no such area", nil}
+	}
+	s.resetMu.Lock()
+	defer s.resetMu.Unlock()
+	ctx := r.Context()
+	flags, err := s.panel.AreaFlagsNow(ctx, link.High)
+	if err != nil {
+		return err
+	}
+	if !panel.Resettable(flags, n) {
+		msg := "the area doesn't need a reset"
+		if flags.State(n) != "disarmed" {
+			msg = "the area is set, arming or in alarm: unset it first"
+		}
+		return httpError{http.StatusConflict, msg, map[string]any{"code": "not_resettable", "state": flags.State(n)}}
+	}
+	ok, err := s.panel.ResetArea(ctx, n)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return httpError{http.StatusConflict, "the panel refused the reset: this area may need an engineer or anti-code reset",
+			map[string]any{"code": "refused"}}
+	}
+	s.log.Info("area reset", "area", n)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "area": n})
+	return nil
+}
+
+// --------------------------------------------------------------------------------- clock
+
+// readClock reads the panel's clock and its drift from the server's (positive: the panel is
+// ahead).
+func (s *Server) readClock(ctx context.Context, p link.Priority) (time.Time, time.Duration, error) {
+	l := s.link()
+	if l == nil {
+		return time.Time{}, 0, panel.ErrNoSession
+	}
+	before := time.Now()
+	data, err := l.Request(ctx, p, connect.CmdGetDateTime, nil)
+	if err != nil {
+		return time.Time{}, 0, err
+	}
+	mid := before.Add(time.Since(before) / 2)
+	t, err := connect.ParseDateTime(data, s.Location)
+	if err != nil {
+		return time.Time{}, 0, err
+	}
+	// The panel shows whole seconds: on average it's half a second past what it says.
+	return t, t.Add(500 * time.Millisecond).Sub(mid).Round(time.Second), nil
+}
+
+func (s *Server) clockJSON(t time.Time, drift time.Duration) map[string]any {
+	return map[string]any{"panel_time": t.Format("2006-01-02 15:04:05"),
+		"server_time":   time.Now().In(s.Location).Format("2006-01-02 15:04:05"),
+		"drift_seconds": int(drift / time.Second), "time_zone": s.Location.String(), "settable": s.clock}
+}
+
+func (s *Server) getClock(w http.ResponseWriter, r *http.Request) error {
+	t, drift, err := s.readClock(r.Context(), link.Normal)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, s.clockJSON(t, drift))
+	return nil
+}
+
+// setClock sets the panel's clock to the server's time (never a time the browser sends: that
+// avoids time zone mistakes), on a whole second, and reads it back.
+func (s *Server) setClock(w http.ResponseWriter, r *http.Request) error {
+	if !s.clock {
+		return httpError{http.StatusForbidden, "setting the clock is turned off (gateway.clock)", nil}
+	}
+	l := s.link()
+	if l == nil {
+		return panel.ErrNoSession
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	ctx := r.Context()
+	idle, err := s.panel.PanelIdle(ctx)
+	if err != nil {
+		return err
+	}
+	if !idle {
+		return httpError{http.StatusLocked, "an area is armed, arming, in entry or in alarm", nil}
+	}
+	_, before, err := s.readClock(ctx, link.High)
+	if err != nil {
+		return err
+	}
+	next := time.Now().Truncate(time.Second).Add(time.Second)
+	time.Sleep(time.Until(next))
+	ok, err := l.Acked(ctx, link.High, connect.CmdSetDateTime, connect.DateTimeBody(next.In(s.Location)))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return httpError{http.StatusConflict, "the panel refused to set its clock (Connect command 24)", map[string]any{"code": "refused"}}
+	}
+	t, after, err := s.readClock(ctx, link.High)
+	if err != nil {
+		return err
+	}
+	s.log.Info("panel clock set", "drift_before_s", int(before/time.Second), "drift_after_s", int(after/time.Second))
+	out := s.clockJSON(t, after)
+	out["drift_before_seconds"] = int(before / time.Second)
+	writeJSON(w, http.StatusOK, out)
+	return nil
 }
 
 // ----------------------------------------------------------------------------------- raw

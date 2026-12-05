@@ -393,3 +393,16 @@ func sorted(l []int) []int {
 	slices.Sort(c)
 	return c
 }
+
+// LogRanges are the [start, end) addresses of the logs and their pointers: they change with
+// every event, so config snapshots leave them out.
+func (m *Map) LogRanges() [][2]int {
+	var out [][2]int
+	for _, l := range m.Logs {
+		out = append(out, [2]int{l.Base, l.Base + l.Entries*l.RecordSize})
+		if l.Pointer != 0 {
+			out = append(out, [2]int{l.Pointer, l.Pointer + 2})
+		}
+	}
+	return out
+}
