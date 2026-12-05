@@ -151,7 +151,7 @@ func (s *Server) disarmArea(w http.ResponseWriter, r *http.Request) error {
 	if flags.State(n) == "disarmed" && !flags.Has(connect.FlagAlarm, n) {
 		return httpError{http.StatusConflict, "the area is already unset", map[string]any{"code": "not_set"}}
 	}
-	user, err := s.checkCode(ctx, body.Code, n)
+	user, err := s.checkCode(ctx, body.Code, []int{n}, optionDisarming, "disarm")
 	if errors.Is(err, errWrongCode) {
 		left := s.guard.wrongCode()
 		s.log.Warn("disarm from the app refused: code not accepted", "area", n, "by", by)
@@ -349,9 +349,16 @@ func (s *Server) usersTable(ctx context.Context, p link.Priority) (memmap.Resour
 	return res, tables, nil
 }
 
-// checkCode finds the user whose code this is, if they may disarm the area. Every user's code is
-// compared, so the time taken doesn't say how far the search got.
-func (s *Server) checkCode(ctx context.Context, code string, area int) (codeUser, error) {
+// User options 1 bits the code check asks for.
+const (
+	optionDisarming = 2
+	optionOmitting  = 3
+)
+
+// checkCode finds the user whose code this is, if they have the option (user options 1: Disarming
+// to unset, Omitting to omit) and every one of the areas. `what` names the action in the log.
+// Every user's code is compared, so the time taken doesn't say how far the search got.
+func (s *Server) checkCode(ctx context.Context, code string, areas []int, option int, what string) (codeUser, error) {
 	res, tables, err := s.usersTable(ctx, link.High)
 	if err != nil {
 		return codeUser{}, err
@@ -386,17 +393,20 @@ func (s *Server) checkCode(ctx context.Context, code string, area int) (codeUser
 	}
 	switch {
 	case number == 0:
-		s.log.Warn("disarm from the app: the engineer code isn't accepted here")
+		s.log.Warn(what + " from the app: the engineer code isn't accepted here")
 		return codeUser{}, errWrongCode
-	case !has("options_1", 2): // Disarming
-		s.log.Warn("disarm from the app: this user can't disarm", "user", number)
+	case !has("options_1", option):
+		s.log.Warn(what+" from the app: this user doesn't have the option", "user", number, "option", option)
 		return codeUser{}, errWrongCode
-	case !has("areas", area):
-		s.log.Warn("disarm from the app: this user doesn't have the area", "user", number, "area", area)
+	case has("options_2", 7): // Duress code: the app can't raise duress, so it doesn't use one
+		s.log.Warn(what+" from the app: a duress code was used", "user", number)
 		return codeUser{}, errWrongCode
-	case has("options_2", 7): // Duress code: the app can't raise duress, so it doesn't disarm
-		s.log.Warn("disarm from the app: a duress code was used", "user", number)
-		return codeUser{}, errWrongCode
+	}
+	for _, area := range areas {
+		if !has("areas", area) {
+			s.log.Warn(what+" from the app: this user doesn't have the area", "user", number, "area", area)
+			return codeUser{}, errWrongCode
+		}
 	}
 	return codeUser{number, name}, nil
 }

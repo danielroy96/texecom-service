@@ -45,16 +45,36 @@ func wireless() Resource {
 	}}
 }
 
-// Output banks: 4-byte records of output type, output group, areas and attributes.
+// Output banks: 4-byte records of output type, output group, areas and attributes. `location`
+// is the Connect OUTPUT message location whose bits are the bank's outputs, from the first
+// (alarm roadmap 13; from texecomConnect.py's location list, unchecked here): the panel's own,
+// the digi outputs, then the digi (com) channels, 8 to a location. -1: not known (keypad outputs
+// come from network devices, network<<4 | device).
 var outputBanks = []struct {
-	label string
-	base  int
-	count int
+	label    string
+	base     int
+	count    int
+	location int
 }{
-	{"Panel output", 0x11B0, 2},
-	{"Digi output", 0x11D0, 8},
-	{"Keypad output", 0x13F0, 4},
-	{"Com channel", 0x1430, 16},
+	{"Panel output", 0x11B0, 2, 0},
+	{"Digi output", 0x11D0, 8, 1},
+	{"Keypad output", 0x13F0, 4, -1},
+	{"Com channel", 0x1430, 16, 2},
+}
+
+// outputBits is where each output's on/off comes in Connect's OUTPUT messages, by item.
+func outputBits() []OutputBit {
+	var out []OutputBit
+	for _, b := range outputBanks {
+		for i := range b.count {
+			if b.location < 0 {
+				out = append(out, OutputBit{-1, -1})
+			} else {
+				out = append(out, OutputBit{b.location + i/8, i % 8})
+			}
+		}
+	}
+	return out
 }
 
 func outputs() Resource {

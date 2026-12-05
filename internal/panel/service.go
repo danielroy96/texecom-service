@@ -143,6 +143,16 @@ type Service struct {
 	lastDone           map[int]done
 	listeners          map[int]chan Event
 	nextListener       int
+	outputs            map[int]OutputState // by Connect output location, from OUTPUT messages
+}
+
+// OutputState is one output location's last OUTPUT message: a bit per output, and when it came.
+// Nothing is known about a location until the panel sends one (there's no Connect read for them).
+type OutputState struct {
+	Location int       `json:"location"`
+	Name     string    `json:"name"`
+	State    byte      `json:"state"`
+	At       time.Time `json:"at"`
 }
 
 func New(cfg *config.Config, sec config.Secrets, broker Broker, timing Timing) *Service {
@@ -153,7 +163,8 @@ func New(cfg *config.Config, sec config.Secrets, broker Broker, timing Timing) *
 		areaReady: map[int]bool{}, zoneDetails: map[int]connect.ZoneDetails{},
 		zoneState: map[int]connect.ZoneState{}, users: map[int]string{}, fetching: map[int]bool{},
 		lastOwn: map[int]time.Time{}, ownBy: map[int]string{}, tampers: map[string]bool{}, faults: map[string]bool{},
-		areaBytes: 1, queued: map[Command]bool{}, lastDone: map[int]done{}, listeners: map[int]chan Event{}}
+		areaBytes: 1, queued: map[Command]bool{}, lastDone: map[int]done{}, listeners: map[int]chan Event{},
+		outputs: map[int]OutputState{}}
 	for _, a := range cfg.Areas {
 		s.areaCfg[a.Number] = a
 		s.areaState[a.Number] = ""
@@ -649,6 +660,12 @@ func (s *Service) onMessage(m connect.Message) {
 		}
 	case connect.LogEvent:
 		s.onLog(m)
+	case connect.OutputEvent:
+		old, known := s.outputs[m.Location]
+		s.outputs[m.Location] = OutputState{m.Location, connect.OutputLocationName(m.Location), m.State, time.Now()}
+		if !known || old.State != m.State {
+			s.log.Debug("outputs", "location", connect.OutputLocationName(m.Location), "state", fmt.Sprintf("%08b", m.State))
+		}
 	default:
 		s.log.Debug("message", "message", fmt.Sprintf("%v", m))
 	}
@@ -713,6 +730,8 @@ func (s *Service) eventFor(m connect.Message) Event {
 			name = n
 		}
 		return Event{"type": "user", "user": m.User, "name": name, "method": m.Method}
+	case connect.OutputEvent:
+		return Event{"type": "output", "location": m.Location, "name": connect.OutputLocationName(m.Location), "state": m.State}
 	case connect.LogEvent:
 		return Event{"type": "log", "code": m.Code, "name": m.Name, "group": m.Group,
 			"parameter": m.Parameter, "areas": m.Areas, "panel_time": m.Timestamp}
@@ -790,8 +809,13 @@ func (s *Service) Snapshot() map[string]any {
 			users[n] = name
 		}
 	}
+	outputs := []OutputState{}
+	for _, o := range s.outputs {
+		outputs = append(outputs, o)
+	}
+	slices.SortFunc(outputs, func(a, b OutputState) int { return a.Location - b.Location })
 	return map[string]any{"link": s.alive, "panel": s.info, "areas": areas, "zones": zones,
-		"users": users, "power": s.power, "conditions": s.conditions()}
+		"users": users, "power": s.power, "conditions": s.conditions(), "outputs": outputs}
 }
 
 // Info is the panel's identity, once a session has read it.
@@ -965,6 +989,33 @@ func (s *Service) Zones() (map[int]connect.ZoneDetails, map[int]connect.ZoneStat
 	return maps.Clone(s.zoneDetails), maps.Clone(s.zoneState)
 }
 
+// Outputs are the output locations the panel has reported, by location.
+func (s *Service) Outputs() map[int]OutputState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.outputs)
+}
+
+// ZoneStateNow reads one zone's state fresh from the panel.
+func (s *Service) ZoneStateNow(ctx context.Context, zone int) (connect.ZoneState, error) {
+	l := s.Link()
+	if l == nil {
+		return 0, ErrNoSession
+	}
+	data, err := l.Request(ctx, link.High, connect.CmdGetZoneState, []byte{byte(zone), 1})
+	if err != nil {
+		return 0, err
+	}
+	if len(data) < 1 {
+		return 0, errors.New("empty zone state reply")
+	}
+	st := connect.ZoneState(data[0])
+	s.mu.Lock()
+	s.setZone(zone, st)
+	s.mu.Unlock()
+	return st, nil
+}
+
 // Power is the last power reading, decoded and raw, and when it was taken.
 func (s *Service) Power() (*connect.Power, []byte, time.Time) {
 	s.mu.Lock()
@@ -1084,7 +1135,7 @@ func (s *Service) setup(ctx context.Context, l *link.Link) error {
 	known := len(s.zoneDetails) > 0
 	s.mu.Unlock()
 	s.log.Info("panel", "model", info.Model, "zones", info.Zones, "firmware", info.Firmware)
-	events := connect.EventsZone | connect.EventsArea | connect.EventsUser | connect.EventsLog
+	events := connect.EventsZone | connect.EventsArea | connect.EventsOutput | connect.EventsUser | connect.EventsLog
 	if ok, err := l.Acked(ctx, link.Normal, connect.CmdSetEventMessages, []byte{byte(events), byte(events >> 8)}); err != nil {
 		return err
 	} else if !ok {

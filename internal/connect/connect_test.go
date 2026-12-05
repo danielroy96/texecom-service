@@ -97,9 +97,20 @@ func TestLogEvent(t *testing.T) {
 }
 
 func TestUnknownMessageIsKept(t *testing.T) {
-	got := DecodeMessage([]byte{MsgOutput, 0, 1}).(OtherMessage)
-	if !bytes.Equal(got.Payload, []byte{3, 0, 1}) {
+	got := DecodeMessage([]byte{MsgDebug, 0, 1}).(OtherMessage)
+	if !bytes.Equal(got.Payload, []byte{0, 0, 1}) {
 		t.Errorf("got %+v", got)
+	}
+}
+
+func TestOutputMessage(t *testing.T) {
+	if got := DecodeMessage([]byte{MsgOutput, 1, 0b101}); got != (OutputEvent{1, 0b101}) {
+		t.Errorf("got %+v", got)
+	}
+	for loc, want := range map[int]string{0: "Panel outputs", 3: "Digi channels 9-16", 8: "Custom output 4", 0x21: "Network 2 device 1"} {
+		if got := OutputLocationName(loc); got != want {
+			t.Errorf("location %d: %q", loc, got)
+		}
 	}
 }
 

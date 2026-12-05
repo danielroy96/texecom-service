@@ -155,6 +155,12 @@ type Map struct {
 	// Display is where live memory (UDL R) holds the keypad screen: 32 characters, two lines.
 	// 0 when not known.
 	Display int
+	// OutputBits says, for each item of the outputs resource, which Connect OUTPUT message
+	// location and bit report it. Location -1: not known.
+	OutputBits []OutputBit
+	// Chime is where live memory (UDL R) holds whether chime is on, a bit per area (area 1 is
+	// bit 0). 0 when not known.
+	Chime int
 	// WiredKeypads are the wired keypads' own screens in live memory (UDL R), 32 bytes each, in
 	// keypad order. Only ones checked on a panel are listed.
 	WiredKeypads []int
@@ -170,6 +176,12 @@ type Map struct {
 	// WirelessDiagnostics is where config memory holds per-device Ricochet diagnostics (signal,
 	// battery?), a record per learned device. Not decoded yet: served raw for mapping.
 	WirelessDiagnostics Table
+}
+
+// OutputBit is where an output's state arrives: a Connect output location, and its bit there.
+type OutputBit struct {
+	Location int `json:"location"`
+	Bit      int `json:"bit"`
 }
 
 // Table is a run of fixed-size records: record n (from 1) is at Base + Stride*(n-1).

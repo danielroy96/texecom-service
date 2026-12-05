@@ -24,6 +24,12 @@
 //	POST  /v1/areas/{n}/reset       reset an area after an alarm (gateway.reset)
 //	POST  /v1/areas/{n}/arm         {"mode": "full"|"part1".."part3"}: set an area (gateway.control)
 //	POST  /v1/areas/{n}/disarm      {"code": "…"}: unset it, with a panel user's code (gateway.control)
+//	POST  /v1/zones/{n}/omit        {"code": "…"}: omit a zone, at the virtual keypad (gateway.control)
+//	POST  /v1/zones/{n}/reinstate   {"code": "…"}: bring an omitted zone back (gateway.control)
+//	GET   /v1/chime                 whether chime is on, per area (once its place is mapped)
+//	POST  /v1/areas/{n}/chime       {"on": true}: turn chime on or off with the Chime key (gateway.chime)
+//	GET   /v1/outputs               the outputs and which are on, from Connect's output messages
+//	POST  /v1/keypad/message        {"text": "…"}: show a message on the keypad (gateway.keypad)
 //	GET   /v1/diagnostics/devices   power, keypads and expanders
 //	GET   /v1/diagnostics/zones     each zone's state, activations and last activity
 //	GET   /v1/diagnostics/wireless  wireless devices and zones: last heard, supervision, battery
@@ -80,6 +86,8 @@ type Panel interface {
 	ArmArea(ctx context.Context, area int, mode, by string) (bool, error)
 	DisarmArea(ctx context.Context, area int, by string) (bool, error)
 	Zones() (map[int]connect.ZoneDetails, map[int]connect.ZoneState)
+	ZoneStateNow(ctx context.Context, zone int) (connect.ZoneState, error)
+	Outputs() map[int]panel.OutputState
 	Power() (*connect.Power, []byte, time.Time)
 }
 
@@ -103,6 +111,7 @@ type Server struct {
 	clock       bool
 	control     bool
 	controlMu   sync.Mutex
+	chime       bool
 	guard       codeGuard
 	log         *slog.Logger
 	// KeepAlive is the SSE comment interval.
@@ -119,7 +128,7 @@ type Server struct {
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
 	s := &Server{panel: p, mem: mem, token: token, writes: gw.Writes, keypad: gw.Keypad, protected: gw.Protected,
-		keypadNames: gw.KeypadNames, wired: map[int]*display.Hub{}, reset: gw.Reset, clock: gw.Clock, control: gw.Control,
+		keypadNames: gw.KeypadNames, wired: map[int]*display.Hub{}, reset: gw.Reset, clock: gw.Clock, control: gw.Control, chime: gw.Chime,
 		log: slog.With("component", "api"), KeepAlive: 15 * time.Second, Location: time.UTC}
 	if l, ok := p.(display.Linker); ok {
 		addr := func() int {
@@ -197,6 +206,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/areas/{n}/reset", auth(s.resetArea))
 	mux.HandleFunc("POST /v1/areas/{n}/arm", auth(s.armArea))
 	mux.HandleFunc("POST /v1/areas/{n}/disarm", auth(s.disarmArea))
+	mux.HandleFunc("POST /v1/zones/{n}/omit", auth(s.omitZone(true)))
+	mux.HandleFunc("POST /v1/zones/{n}/reinstate", auth(s.omitZone(false)))
+	mux.HandleFunc("GET /v1/chime", auth(s.getChime))
+	mux.HandleFunc("POST /v1/areas/{n}/chime", auth(s.setChime))
+	mux.HandleFunc("GET /v1/outputs", auth(s.getOutputs))
+	mux.HandleFunc("POST /v1/keypad/message", auth(s.keypadMessage))
 	mux.HandleFunc("GET /v1/diagnostics/devices", auth(s.diagDevices))
 	mux.HandleFunc("GET /v1/diagnostics/zones", auth(s.diagZones))
 	mux.HandleFunc("GET /v1/diagnostics/wireless", auth(s.diagWireless))
@@ -281,7 +296,7 @@ func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
 		"link": s.panel.Alive(), "panel": nil, "memory_map": nil,
 		"udl":         map[string]any{"logged_in": loggedIn, "banner": banner, "busy_until": nil},
 		"writes":      s.writes,
-		"controls":    map[string]bool{"keypad": s.keypad, "reset": s.reset, "clock": s.clock, "control": s.control},
+		"controls":    map[string]bool{"keypad": s.keypad, "reset": s.reset, "clock": s.clock, "control": s.control, "chime": s.chime},
 		"history":     s.History != nil,
 		"config_size": udl.ConfigSize, "live_size": udl.LiveSize,
 	}
@@ -732,14 +747,30 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 	if body.Via != "connect" && body.Via != "udl" {
 		return httpError{http.StatusBadRequest, "via must be connect or udl", nil}
 	}
-	// One at a time, spaced out: a stuck client can't hammer the panel.
-	s.keyMu.Lock()
-	defer s.keyMu.Unlock()
-	if wait := KeyGap - time.Since(s.lastKey); wait > 0 {
-		time.Sleep(wait)
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+	var err error
+	if body.Via == "udl" {
+		err = s.pressKeys(ctx, []byte{code}, func(ctx context.Context, k byte) error { return s.mem.Key(ctx, byte(keypad), k) })
+	} else {
+		err = s.pressKeys(ctx, []byte{code}, nil)
+	}
+	if err != nil {
+		return httpError{http.StatusServiceUnavailable, "couldn't press the key: " + err.Error(), nil}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return nil
+}
+
+// pressKeys presses keys on the virtual keypad, one at a time and spaced out (so a stuck client
+// can't hammer the panel), with Connect's Send Key Press unless `press` says otherwise. Keys are
+// never logged: digits are codes.
+func (s *Server) pressKeys(ctx context.Context, keys []byte, press func(context.Context, byte) error) error {
+	if press == nil {
+		press = func(ctx context.Context, k byte) error { return s.connectKey(ctx, []byte{k}) }
+	}
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
 	// Be logged in to UDL first: once a key's been pressed the panel ignores new UDL logins for
 	// about a minute (an existing one carries on), which would stall the settings pages and logs.
 	// A login that can't happen now (someone's already typing at a keypad) doesn't stop the press,
@@ -752,21 +783,20 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 		}
 		lcancel()
 	}
-	var err error
-	if body.Via == "udl" {
-		err = s.mem.Key(ctx, byte(keypad), code)
-	} else {
-		err = s.connectKey(ctx, []byte{code})
+	for _, k := range keys {
+		if wait := KeyGap - time.Since(s.lastKey); wait > 0 {
+			time.Sleep(wait)
+		}
+		err := press(ctx, k)
+		s.lastKey = time.Now()
+		if err != nil {
+			return err
+		}
 	}
-	s.lastKey = time.Now()
-	if err != nil {
-		return httpError{http.StatusServiceUnavailable, "couldn't press the key: " + err.Error(), nil}
-	}
-	s.log.Info("keypad press") // never which key: digits are codes
+	s.log.Info("keypad press") // never which keys, nor how many (that would give a code's length)
 	if s.display != nil {
 		s.display.Poke()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	return nil
 }
 
@@ -939,7 +969,8 @@ func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
 		needed = needed || alarm || rr
 	}
 	out := map[string]any{"areas": areas, "conditions": snap["conditions"], "alarms": []map[string]any{},
-		"alarms_error": nil, "last_reset": nil, "arm_failed": nil, "system_flags": nil, "reset": s.reset}
+		"alarms_error": nil, "last_reset": nil, "arm_failed": nil, "system_flags": nil, "reset": s.reset,
+		"area_flags": hex.EncodeToString(flags.Data)} // all 72 flags, raw: for mapping ones we don't decode (chime?)
 
 	// Raw for now: no source decodes them. Comparing them with the keypad's "View Act. Faults"
 	// on a real fault is how to learn what they cover.

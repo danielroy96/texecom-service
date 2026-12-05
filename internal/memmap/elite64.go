@@ -48,6 +48,11 @@ var Elite64 = &Map{
 	// keypad was in the engineer menu (2026-12-04, the lab's one wired keypad). Where a second
 	// wired keypad's screen goes isn't known.
 	WiredKeypads: []int{0x0EAF},
+	// Chime on/off: not found yet (alarm roadmap 10). To find it, with every area unset, watch
+	// live memory (cmd/memwatch) and the area flags (GET /v1/alerts "area_flags") while pressing
+	// Chime on the virtual keypad twice: it needs no code.
+	Chime:      0,
+	OutputBits: outputBits(),
 	Protected: [][2]int{
 		{0x1668, 0x1680}, // the UDL password and UDL options
 		{0x5CF4, 0x5D14}, // the Unique ID (Texecom Connect pairing) and radio keys

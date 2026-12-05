@@ -23,7 +23,7 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:10001", "address to listen on")
 	password := flag.String("password", "udl123", "the panel's UDL password")
 	memFile := flag.String("mem", "", "config memory to load (32 KB); default: the built-in fixture")
-	activity := flag.Duration("activity", 0, "if set, toggle the living room motion zone this often")
+	activity := flag.Duration("activity", 0, "if set, toggle the living room motion zone (and digi output 1, for the outputs card) this often")
 	keyLockout := flag.Duration("key-lockout", time.Minute, "how long after a keypress new UDL logins go unanswered, as on the real panel")
 	ignoreLogins := flag.Int("ignore-logins", 0, "leave this many UDL logins unanswered first (as when someone's typing at a keypad)")
 	zone := flag.String("tz", "Europe/London", "the time zone the panel's clock runs in")
@@ -66,16 +66,17 @@ func main() {
 			active := false
 			for range time.Tick(*activity) {
 				active = !active
-				state := byte(0)
+				out := byte(0)
 				p.Lock(func(p *fakepanel.Panel) {
 					if active {
-						state = 1
 						p.Open[10] = true
+						out = 1
 					} else {
 						delete(p.Open, 10)
 					}
 				})
-				p.Push([]byte{connect.MsgZone, 10, state})
+				p.Push([]byte{connect.MsgZone, 10, p.ZoneByte(10)})
+				p.SetOutput(1, out)
 			}
 		}()
 	}

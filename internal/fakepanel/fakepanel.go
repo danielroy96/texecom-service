@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -85,6 +86,23 @@ type Panel struct {
 	ExitDelay time.Duration
 	// ArmTypes are the arm types (Connect ARM_AREAS' first byte) received, in order.
 	ArmTypes []byte
+	// Omitted are zones omitted at the (virtual) keypad: their state has the omit bit (0x20).
+	Omitted map[int]bool
+	// Outputs are the output locations' states (Connect OUTPUT messages), by location.
+	Outputs map[int]byte
+	// Message is the text Set LCD Display put on the virtual keypad (32 bytes), shown until a key
+	// is pressed or MessageTime passes. How the real panel clears one isn't known.
+	Message     []byte
+	MessageTime time.Duration
+	// RefuseMessage NAKs Set LCD Display.
+	RefuseMessage bool
+	// NoOmitMenu makes the Omit key do nothing, as if the panel's omit sequence were different.
+	NoOmitMenu bool
+
+	// The virtual keypad's menu: what's been typed, and whether it's in the Omit menu.
+	typed     []byte
+	menu      string
+	messageAt time.Time
 
 	Received    []int // Connect commands, in order
 	UDLLogins   int
@@ -102,7 +120,7 @@ type Panel struct {
 // New makes a panel with the given UDL password and the standard fixture memory.
 func New(password string) *Panel {
 	p := &Panel{password: []byte(password), Mem: Fixture(password), Live: make([]byte, udl.LiveSize),
-		Open: map[int]bool{}, Power: []byte{0xb0, 0xae, 0xad, 0x1c, 0x01}, // 13.56 V, 252 mA: mains on
+		Open: map[int]bool{}, Omitted: map[int]bool{}, Outputs: map[int]byte{}, MessageTime: 10 * time.Second, Power: []byte{0xb0, 0xae, 0xad, 0x1c, 0x01}, // 13.56 V, 252 mA: mains on
 		Now: time.Now, Zone: time.UTC, log: slog.With("component", "fake-panel")}
 	return p
 }
@@ -244,9 +262,7 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 	case connect.CmdGetZoneState:
 		states := make([]byte, body[1])
 		for i := range states {
-			if p.Open[int(body[0])+i] {
-				states[i] = 0x01
-			}
+			states[i] = p.zoneByte(int(body[0]) + i)
 		}
 		reply(states...)
 	case connect.CmdGetAreaFlags:
@@ -281,6 +297,14 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		p.ConnectKeys = append(p.ConnectKeys, body[0])
 		p.keyAt = time.Now()
 		ack(true)
+		p.virtualKey(body[0])
+	case connect.CmdSetLCDDisplay:
+		if p.RefuseMessage || len(body) != 32 {
+			ack(false)
+			return
+		}
+		p.Message, p.messageAt = slices.Clone(body), p.Now()
+		ack(true)
 	case connect.CmdGetLCDDisplay:
 		if p.NoLCD {
 			ack(false)
@@ -300,23 +324,8 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 			ack(false)
 			return
 		}
-		p.ArmTypes = append(p.ArmTypes, body[0])
 		reply(connect.ACK)
-		p.Part = body[0] != connect.ArmFull
-		p.Exiting = true
-		p.push([]byte{connect.MsgArea, 1, 1}) // exit delay...
-		p.addLog(32, 16, 0, 1)                // Exit Started
-		if p.ExitDelay == 0 {
-			p.armed()
-		} else {
-			time.AfterFunc(p.ExitDelay, func() {
-				p.mu.Lock()
-				defer p.mu.Unlock()
-				if p.Exiting {
-					p.armed()
-				}
-			})
-		}
+		p.arm(body[0])
 	case connect.CmdDisarmAreas:
 		if p.Alarm && !slices.Contains(p.Received, connect.CmdResetAreas) {
 			ack(false) // wants a reset first
@@ -325,8 +334,126 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		reply(connect.ACK)
 		p.Armed, p.Alarm, p.Exiting, p.Part = false, false, false, false
 		p.push([]byte{connect.MsgArea, 1, 0})
+		p.reinstate()
 	default:
 		ack(false)
+	}
+}
+
+// arm starts the exit delay for a full or part arm.
+func (p *Panel) arm(armType byte) {
+	p.ArmTypes = append(p.ArmTypes, armType)
+	p.Part = armType != connect.ArmFull
+	p.Exiting = true
+	p.push([]byte{connect.MsgArea, 1, 1}) // exit delay...
+	p.addLog(32, 16, 0, 1)                // Exit Started
+	if p.ExitDelay == 0 {
+		p.armed()
+	} else {
+		time.AfterFunc(p.ExitDelay, func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.Exiting {
+				p.armed()
+			}
+		})
+	}
+}
+
+// zoneByte is a zone's Connect state byte: active, and omitted.
+func (p *Panel) zoneByte(z int) byte {
+	var b byte
+	if p.Open[z] {
+		b |= 0x01
+	}
+	if p.Omitted[z] {
+		b |= 0x20
+	}
+	return b
+}
+
+// ZoneByte is zoneByte, locked, for pushing zone events from outside.
+func (p *Panel) ZoneByte(z int) byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.zoneByte(z)
+}
+
+// reinstate brings omitted zones back on disarm (System options "Omitted zones": reinstated).
+func (p *Panel) reinstate() {
+	for z := range p.Omitted {
+		delete(p.Omitted, z)
+		p.push([]byte{connect.MsgZone, byte(z), p.zoneByte(z)})
+	}
+}
+
+// SetOutput changes an output location's state and pushes an OUTPUT message, as the panel does
+// when an output turns on or off.
+func (p *Panel) SetOutput(location int, state byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.Outputs[location] = state
+	p.push([]byte{connect.MsgOutput, byte(location), state})
+}
+
+// ChimeAddr is where the simulator keeps chime on/off in live memory, a bit per area. The real
+// panel's place isn't known yet (alarm roadmap 10): this is the simulator's own.
+const ChimeAddr = 0x1650
+
+// userCode is user u's code as typed, or "" for none.
+func (p *Panel) userCode(u int) string {
+	var out []byte
+	for _, c := range p.Mem[userCodes+3*u : userCodes+3*u+3] {
+		for _, nib := range []byte{c >> 4, c & 0x0F} {
+			if nib > 9 {
+				return string(out)
+			}
+			out = append(out, '0'+nib)
+		}
+	}
+	return string(out)
+}
+
+func (p *Panel) codeTyped() bool {
+	for u := 1; u < 50; u++ {
+		if c := p.userCode(u); len(c) >= 4 && c == string(p.typed) {
+			return true
+		}
+	}
+	return false
+}
+
+// virtualKey runs the virtual keypad's menus, as far as the simulator knows them: Chime toggles
+// chime (no code); a code then Yes sets the area; a code then Omit opens the Omit menu, where a
+// zone number then Yes omits or reinstates that zone (if it has the Omittable attribute). No
+// leaves a menu. This is the sequence alarm roadmap 09 expects, still to be checked on the real
+// panel.
+func (p *Panel) virtualKey(k byte) {
+	p.Message = nil
+	digit := map[byte]byte{0x01: '1', 0x02: '2', 0x03: '3', 0x04: '4', 0x05: '5', 0x06: '6', 0x07: '7', 0x08: '8', 0x09: '9', 0x0A: '0'}
+	switch {
+	case k == 0x14: // Chime
+		p.Live[ChimeAddr] ^= 0x01
+		p.typed = nil
+	case digit[k] != 0:
+		p.typed = append(p.typed, digit[k])
+	case k == 0x0B && p.menu == "" && p.codeTyped() && !p.NoOmitMenu: // Omit
+		p.menu, p.typed = "omit", nil
+	case k == 0x0D && p.menu == "omit": // Yes: toggle the zone
+		z, _ := strconv.Atoi(string(p.typed))
+		if z >= 1 && z <= Zones && p.Mem[0x140+2*(z-1)]&0x01 != 0 && !p.Armed && !p.Exiting {
+			p.Omitted[z] = !p.Omitted[z]
+			if !p.Omitted[z] {
+				delete(p.Omitted, z)
+			}
+			p.push([]byte{connect.MsgZone, byte(z), p.zoneByte(z)})
+		}
+		p.menu, p.typed = "", nil
+	case k == 0x0D && p.menu == "" && p.codeTyped() && !p.Armed && !p.Exiting: // a code, then Yes: full set
+		p.typed = nil
+		p.arm(connect.ArmFull)
+	default: // No, Menu and the rest: back to the start
+		p.menu, p.typed = "", nil
 	}
 }
 
@@ -385,6 +512,12 @@ const (
 // Screen is what the keypad shows when idle: the banner, then the time and date as the real
 // panel writes them ("19:58.06 Thu 03 ").
 func (p *Panel) Screen() []byte {
+	if p.Message != nil && p.Now().Sub(p.messageAt) < p.MessageTime {
+		return slices.Clone(p.Message)
+	}
+	if p.menu == "omit" {
+		return []byte(fmt.Sprintf("%-16s%-16s", "Omit zones", "Zone: "+string(p.typed)))
+	}
 	banner := string(bytes.TrimRight(p.Mem[0x1180:0x1190], " "))
 	t := p.Clock()
 	line2 := fmt.Sprintf("%02d:%02d.%02d %s %02d ", t.Hour(), t.Minute(), t.Second(), t.Format("Mon"), t.Day())

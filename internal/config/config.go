@@ -77,8 +77,12 @@ type Gateway struct {
 	// Clock lets texecom-dashboard set the panel's clock to the server's time (POST /v1/clock).
 	Clock bool `yaml:"clock"`
 	// Control lets texecom-dashboard set and unset areas (POST /v1/areas/{n}/arm and /disarm).
-	// Unsetting needs a panel user's code, checked by the service.
+	// Unsetting needs a panel user's code, checked by the service. It also covers omitting and
+	// reinstating zones (POST /v1/zones/{n}/omit and /reinstate), which need one too.
 	Control bool `yaml:"control"`
+	// Chime lets texecom-dashboard turn chime on and off (POST /v1/areas/{n}/chime), by pressing
+	// the virtual keypad's Chime key, which needs no code.
+	Chime bool `yaml:"chime"`
 	// Config addresses never read out or written, as [start, end) pairs: the UDL password and
 	// user codes. The memory map's secret fields are protected as well.
 	Protected [][2]int `yaml:"protected"`

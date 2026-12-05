@@ -41,6 +41,7 @@ const (
 	CmdGetAreaFlags           = 11
 	CmdKeyPress               = 12 // one key byte (Wintex's key codes); the panel ACKs. From shuuryou/texmond's reply table
 	CmdGetLCDDisplay          = 13
+	CmdSetLCDDisplay          = 14 // from shuuryou/texmond's command table; payload not documented (32 bytes of text is a guess, alarm roadmap 14)
 	CmdGetLogPointer          = 15
 	CmdGetPanelIdentification = 22
 	CmdGetDateTime            = 23 // reply: day, month, year-2000, hour, minute, second
@@ -180,7 +181,28 @@ type LogEvent struct {
 	Timestamp string
 }
 
+// OutputEvent is an OUTPUT message: one location's outputs, a bit each (bit 0 is the first).
+// Locations follow Joseph Heenan's texecomConnect.py; see OutputLocationName.
+type OutputEvent struct {
+	Location int
+	State    byte
+}
+
 type OtherMessage struct{ Payload []byte }
+
+// OutputLocationName names an output location: the panel's own outputs, then network devices as
+// network<<4 | device. Unchecked on the Elite 64 (alarm roadmap 13).
+func OutputLocationName(loc int) string {
+	names := []string{"Panel outputs", "Digi outputs", "Digi channels 1-8", "Digi channels 9-16",
+		"Redcare outputs", "Custom output 1", "Custom output 2", "Custom output 3", "Custom output 4", "X-10 outputs"}
+	switch {
+	case loc < len(names):
+		return names[loc]
+	case loc >= 0x10:
+		return fmt.Sprintf("Network %d device %d", loc>>4, loc&0x0F)
+	}
+	return fmt.Sprintf("Location %d", loc)
+}
 
 // AreaStates maps AREA message states to Home Assistant alarm_control_panel states.
 var AreaStates = map[byte]string{
@@ -211,6 +233,8 @@ func DecodeMessage(payload []byte) Message {
 			method = strconv.Itoa(int(body[1]))
 		}
 		return UserEvent{int(body[0]), method}
+	case kind == MsgOutput && len(body) == 2:
+		return OutputEvent{int(body[0]), body[1]}
 	case kind == MsgLog && (len(body) == 8 || len(body) == 9):
 		return DecodeLogRecord(body)
 	}
