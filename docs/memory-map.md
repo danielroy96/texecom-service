@@ -173,6 +173,28 @@ a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Co
 | 0x11F0–0x12EF | 4 × 64 | Repeating 8-output blocks: probably expander outputs or RedCARE pins | located |
 | 0x1980–0x19CF, 0x5A00 | | Custom outputs, X-10, more output settings | located |
 
+**System Config and System Options, checked at the keypad, 2026-12-05** (alarm roadmap 11).
+Global Options → System Config (item 1) shows "Configuration NN" and the current choice in words;
+Down steps to the next option. A read-only walk of all 59 showed the map's two labels were the wrong
+way round for most options whose bit is set: option 10 read "User + Engineer" (a user code is needed
+before the engineer code, as it is), not "Engineer code alone", and 02 "Clock is 24hour", not
+12-hour. On these screens **No flips the option and writes it at once** (Yes moves on), so No was
+only pressed after the screen matched the exact option and text. 29 options were flipped and set
+back, each changing only its own bit of 0x1070–0x1077, which gave the keypad's text for both
+states; 24 had their labels swapped and 14 and 15 were relabelled from the keypad's words ("Hide/View
+Act. Faults", "Hide/View Exit Errors"). Left alone, so still inferred, with labels following the one
+state seen: bell type, summer time, comms delay, NVM, engineer access, code tampers and their
+response, engineer areas, short circuit, R/R input, user code outputs, test calls, battery test,
+confirmed report, AV outputs, clock source, EN 50131, grade, keyfob PA and its sound, PSU battery,
+lost expander (its label stays as it was: "Exp Loss Tamp" doesn't settle it), keyfob battery,
+keyfob arming and its second step, wrong codes, PD 6662, aux input, battery replacement, remote
+arming. System Options (item 2): one value a screen, Down to the next; No starts editing, digits
+shift in, Yes saves at once. Advisory and chime volume (stored − 1), re-arms, anti-code resets,
+multiple knocks and quick count each moved their byte of 0x1078–0x107E; the clock adjustment and
+modem level were skipped. Speaker Tones (item 8): a flag screen whose change landed at 0x0C47
+(`ff` → `bf` with tone 7 off), not 0x1A71. Snapshot diffs showed nothing else; everything was set
+back and the snapshot after logging off matched the one before.
+
 **Digi channels, checked at the keypad, 2026-12-05** (alarm roadmap 11). System Outputs →
 Digi Channels (item 2) lists 16 channels, Down stepping through them; 1–8 matched the records at
 0x1430, but 9 showed Tamper Alarm and 10 Mains Power Off, which the records at 0x1450 don't hold.
@@ -191,9 +213,10 @@ cover the panel, digi and keypad outputs, which weren't changed (panel output 1 
 | --- | --- | --- | --- |
 | 0x1020 | 2 × 32 | System timers 00–31 in the manual's order (keypad lock 90 s, soak test 14 days…) | verified (2026-12-05), except 14 ATS fault, 19 service interval and 20 test call |
 | 0x1B50 | 2 × 6 | System timers 32–37: supervision 120 min, poll IP, confirmed PA 8 h, seismic timers 1–3 | verified (2026-12-05), except 33 poll IP |
-| 0x1070 | 8 | System config 00–58, one bit each: clear = the manual's first choice. Option 01 reads Bell is an SAB (panel output 1 is a Bell SAB), 03 Auto BST, 05 Area bell time, 09 NVM unlocked | decoded |
-| 0x1078 | 8 | System options 0–7: volumes (stored − 1), re-arms, anti-code resets, multiple knocks, clock adjustment (50 = none), quick count, modem level | decoded |
-| 0x1A71 | 1 | Panel speaker tones (all seven on) | decoded |
+| 0x1070 | 8 | System config 00–58, one bit each (option n: byte n/8, bit n%8). Which choice is the clear bit varies; the map's labels follow the keypad (01 Bell is an SAB, 02 24-hour clock, 03 Auto BST, 05 Area bell time, 09 NVM unlocked, 10 User + Engineer) | verified (2026-12-05) for 29 options |
+| 0x1078 | 8 | System options 0–7: volumes (stored − 1), re-arms, anti-code resets, multiple knocks, clock adjustment (50 = none), quick count, modem level | verified (2026-12-05) but clock adjustment and modem level |
+| 0x0C47 | 1 | Panel speaker tones (all seven on; bit 7 also set) | verified (2026-12-05) |
+| 0x1A71 | 1 | `7f`: once taken for the speaker tones, which didn't move it | unknown |
 | 0x1100–0x11AF | | System text: reset, anti-code and service messages, location text, banners | verified |
 | 0x11A0 | 16 | Printer header | decoded (blank) |
 | 0x1800 | 16 × 3 | Part arm text | verified |

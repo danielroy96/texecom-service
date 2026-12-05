@@ -219,6 +219,43 @@ func TestSystemTimersMatchTheKeypad(t *testing.T) {
 	}
 }
 
+// System Config and System Options at the keypad on 2026-12-05: which way round each option's two
+// labels go (bit clear first), from the keypad's text in both states.
+func TestSystemConfigMatchesTheKeypad(t *testing.T) {
+	for key, want := range map[string][2]string{
+		"clock":           {"12-hour", "24-hour"},                                  // "Clock is 12hour" / "Clock is 24hour"
+		"engineer_access": {"Engineer code alone", "Needs a user to authorise it"}, // set: "User + Engineer"
+		"bell_timers":     {"Area bell time", "Global bell time"},
+		"text_entry":      {"Manual", "Predictive"},
+		"en50131":         {"Disabled", "Enabled"},
+		"arm_fail_bell":   {"No bell on arm fail", "Bell on arm fail"},
+	} {
+		_, f := field(t, "system_config", key)
+		if f.Options[0].Label != want[0] || f.Options[1].Label != want[1] {
+			t.Errorf("%s: %q / %q, want %q / %q", key, f.Options[0].Label, f.Options[1].Label, want[0], want[1])
+		}
+	}
+	r, _ := memmap.Elite64.Resource("system_config")
+	v := 0
+	for _, f := range r.Fields {
+		if f.Status == memmap.Verified {
+			v++
+		}
+	}
+	if v != 29 {
+		t.Errorf("%d system config options verified, want 29", v)
+	}
+	_, tones := field(t, "system_options", "speaker_tones")
+	if tones.Addr(0) != 0x0C47 || !tones.Writable() {
+		t.Errorf("speaker tones at %#x, writable %v", tones.Addr(0), tones.Writable())
+	}
+	for key, w := range map[string]bool{"advisory_volume": true, "quick_count": true, "clock_adjust": false, "modem_level": false} {
+		if _, f := field(t, "system_options", key); f.Writable() != w {
+			t.Errorf("%s writable %v", key, f.Writable())
+		}
+	}
+}
+
 // System Outputs → Digi Channels on 2026-12-05: channel 1 (type, areas) wrote 0x1430/0x1432 and
 // its attributes 0x1510; channel 9 wrote 0x5A02 and 0x5A20.
 func TestDigiChannelsMatchTheKeypad(t *testing.T) {
