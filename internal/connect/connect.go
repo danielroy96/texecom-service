@@ -44,7 +44,7 @@ const (
 	CmdGetLogPointer          = 15
 	CmdGetPanelIdentification = 22
 	CmdGetDateTime            = 23 // reply: day, month, year-2000, hour, minute, second
-	CmdSetDateTime            = 24 // the same 6 bytes; the panel ACKs. From shuuryou/texmond, not yet tried on our panel
+	CmdSetDateTime            = 24 // the same 6 bytes; the panel ACKs and logs Date and Time Changed (from shuuryou/texmond; works on the Elite 64 V6.06.02, 2026-12-05)
 	CmdGetSystemPower         = 25
 	CmdGetUser                = 27 // the reply holds the user's code after the name: only the name is read
 	CmdGetAreaDetails         = 35

@@ -12,6 +12,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/panel"
+	"github.com/danielroy96/texecom-service/internal/panelmem"
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
@@ -144,7 +145,7 @@ func (k *Keeper) next(err error) time.Duration {
 		return k.timing.Every
 	}
 	wait := k.timing.Retry
-	if errors.Is(err, panel.ErrNoSession) {
+	if errors.Is(err, panel.ErrNoSession) || errors.Is(err, panelmem.ErrNoSession) {
 		wait = min(wait, 5*time.Second) // the panel session is still starting
 	}
 	if !errors.Is(err, context.Canceled) {
