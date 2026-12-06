@@ -32,6 +32,12 @@ import (
 
 var codeOrEmpty = regexp.MustCompile(`^([0-9]{4,6})?$`)
 
+// WriteShortCodes lets the app write 4- and 5-digit codes. Off: those have filler nibbles, and
+// where the keypad puts them isn't settled (a 5-digit code set at the keypad on 2026-12-06 wasn't
+// laid out as encodeCode lays it out). A shorter code the panel already holds is still reported,
+// with its layout, which is how this gets settled.
+var WriteShortCodes = false
+
 // encodeCode stores a code as the panel does: a digit a nibble, then filler nibbles from the
 // unprogrammed pattern FF EE DD (a 4-digit code ends DD; a 5-digit one is taken to end in D).
 // "" is unprogrammed.
@@ -177,6 +183,12 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": n, "changed": false, "set": code != "",
 			"same_layout": subtle.ConstantTimeCompare(old, data) == 1, "stored_as": codeLayout(old)})
 		return nil
+	}
+	if len(code) == 4 || len(code) == 5 {
+		if !WriteShortCodes {
+			return httpError{http.StatusBadRequest, "4- and 5-digit codes are set at a keypad for now: use 6 digits here",
+				map[string]any{"code": "six_digits"}}
+		}
 	}
 	if s.History != nil && s.History.Writes != nil {
 		e, err := s.History.Writes.Add(history.Write{Resource: res.Key, Number: n, Fields: []string{"code"},

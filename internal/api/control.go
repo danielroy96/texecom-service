@@ -330,21 +330,32 @@ type codeUser struct {
 	name   string
 }
 
-// codeDigits decodes a stored user code: a digit per nibble, ending at the first nibble over
-// 0xA (unprogrammed codes are FF EE DD; 4-digit codes end in DD). 0xA is read as 0, as Wintex
-// numbers the 0 key, in case the panel stores it that way.
+// codeDigits decodes a stored user code: a digit a nibble (0xA read as 0, as Wintex numbers the 0
+// key, in case the panel stores it that way), with filler nibbles (over 0xA) trimmed from either
+// end. Unprogrammed codes are FF EE DD. 4-digit codes have been seen left-aligned (12 34 DD); a
+// 5-digit code set at the keypad on 2026-12-06 wasn't, so the digits may be right-aligned behind
+// leading filler instead, which this reads too. Filler between digits isn't a code: "".
 func codeDigits(b []byte) string {
-	out := make([]byte, 0, 2*len(b))
+	nibs := make([]byte, 0, 2*len(b))
 	for _, c := range b {
-		for _, nib := range []byte{c >> 4, c & 0x0F} {
-			switch {
-			case nib <= 9:
-				out = append(out, '0'+nib)
-			case nib == 0xA:
-				out = append(out, '0')
-			default:
-				return string(out)
-			}
+		nibs = append(nibs, c>>4, c&0x0F)
+	}
+	lo, hi := 0, len(nibs)
+	for lo < hi && nibs[lo] > 0xA {
+		lo++
+	}
+	for hi > lo && nibs[hi-1] > 0xA {
+		hi--
+	}
+	out := make([]byte, 0, hi-lo)
+	for _, n := range nibs[lo:hi] {
+		switch {
+		case n <= 9:
+			out = append(out, '0'+n)
+		case n == 0xA:
+			out = append(out, '0')
+		default:
+			return ""
 		}
 	}
 	return string(out)

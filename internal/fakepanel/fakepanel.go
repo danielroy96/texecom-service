@@ -416,13 +416,14 @@ const ChimeAddr = 0x1650
 
 // userCode is user u's code as typed, or "" for none.
 func (p *Panel) userCode(u int) string {
-	var out []byte
+	var nibs []byte
 	for _, c := range p.Mem[userCodes+3*u : userCodes+3*u+3] {
-		for _, nib := range []byte{c >> 4, c & 0x0F} {
-			if nib > 9 {
-				return string(out)
-			}
-			out = append(out, '0'+nib)
+		nibs = append(nibs, c>>4, c&0x0F)
+	}
+	var out []byte
+	for _, n := range nibs { // filler (over 9) at either end, as the real panel may right-align
+		if n <= 9 {
+			out = append(out, '0'+n)
 		}
 	}
 	return string(out)
