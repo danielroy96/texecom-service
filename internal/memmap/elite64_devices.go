@@ -7,25 +7,25 @@ import (
 	"strings"
 )
 
-// Expanders, wireless devices and outputs on the Elite 64. All inferred: decoded from this
-// panel's memory against the manual (INS176 sections 5.5, 5.6 and 5.11), with the evidence in
-// docs/memory-map.md.
+// Expanders, wireless devices and outputs on the Elite 64, decoded from this panel's memory
+// against the manual (INS176 sections 5.5, 5.6 and 5.11) and checked at the keypad on
+// 2026-12-06 where marked, with the evidence in docs/memory-map.md.
 
 func expanders() Resource {
 	return Resource{Key: "expanders", Label: "Expanders", Count: 3, First: 1, Fields: []Field{
-		{Key: "name", Label: "Expander location text", Kind: Text, Base: 0x0E50, Stride: 16, Size: 16, Status: Inferred,
+		{Key: "name", Label: "Expander location text", Kind: Text, Base: 0x0E50, Stride: 16, Size: 16, Status: Verified,
 			Section: "Expander", Help: "Where the expander is in the building."},
-		{Key: "areas", Label: "Expander areas", Kind: Bitmask, Base: 0x0F50, Stride: 2, Size: 2, Options: areas(4), Status: Inferred,
+		{Key: "areas", Label: "Expander areas", Kind: Bitmask, Base: 0x0F50, Stride: 2, Size: 2, Options: areas(4), Status: Verified,
 			Section: "Expander", Help: "The areas the expander's speaker sounds for, and raises a tamper for when its cover is removed."},
-		{Key: "aux_input", Label: "Expander auxiliary input", Kind: Enum, Base: 0x0F70, Stride: 1, Size: 1, Status: Inferred,
+		{Key: "aux_input", Label: "Expander auxiliary input", Kind: Enum, Base: 0x0F70, Stride: 1, Size: 1, Status: Verified, ReadOnly: true, // read ("Not Used"), not changed: it could raise a tamper
 			Section: "Expander",
 			Options: []Option{{0, "Not used"}, {1, "Auxiliary tamper"}, {2, "Bell tamper"}, {3, "Remote reset"},
 				{4, "Line fault +ve"}, {5, "Line fault -ve"}, {6, "Silence sounders"}, {7, "Global omit key"},
 				{8, "Local omit key"}, {9, "PSU monitor"}, {10, "Defer auto arming"}},
 			Help: "What the expander's input does. Global omit key omits omittable zones in the expander's areas; local omit key only those wired to it."},
 		{Key: "volume", Label: "Expander speaker volume", Kind: Int, Base: 0x0F90, Stride: 1, Size: 1, Min: 1, Max: 8, Offset: 1,
-			Status: Inferred, Section: "Sound", Help: "Entry, exit and warning tones: 1 quietest, 8 loudest. Alarms are always full volume."},
-		{Key: "sounder", Label: "Expander sounder options", Kind: Bitmask, Base: 0x0F80, Stride: 1, Size: 1, Options: tones(), Status: Inferred,
+			Status: Verified, Section: "Sound", Help: "Entry, exit and warning tones: 1 quietest, 8 loudest. Alarms are always full volume."},
+		{Key: "sounder", Label: "Expander sounder options", Kind: Bitmask, Base: 0x0F80, Stride: 1, Size: 1, Options: tones(), Status: Verified,
 			Section: "Sound", Help: "The tones the expander's speaker plays."},
 	}}
 }
@@ -46,8 +46,8 @@ func wireless() Resource {
 }
 
 // Output banks: 4-byte records of output type, output group and areas (the fourth byte isn't
-// known), and each output's attributes: at the record's fourth byte unless the bank keeps them in
-// a table of their own (`attrs`). `location` is the Connect OUTPUT message location whose bits are
+// known), and each output's attributes in a table of the bank's own (`attrs`; 0 would mean the
+// record's fourth byte). `location` is the Connect OUTPUT message location whose bits are
 // the bank's outputs, from the first (alarm roadmap 13; from texecomConnect.py's location list,
 // unchecked here): the panel's own, the digi outputs, then the digi channels, 8 to a location.
 // -1: not known (keypad outputs come from network devices, network<<4 | device).
@@ -55,7 +55,12 @@ func wireless() Resource {
 // The digi channels (the keypad's System Outputs → Digi Channels, once taken for 16 records from
 // 0x1430) were checked at the keypad on 2026-12-05: channels 1-8 are at 0x1430 with attributes
 // at 0x1510, and 9-16 at 0x5A00 with attributes at 0x5A20 (docs/memory-map.md). The eight records
-// at 0x1450 and the bytes at 0x1518 are something else.
+// at 0x1450 and the bytes at 0x1518 are something else. On 2026-12-06 digi output 1 and keypad
+// output 1 were changed the same way: areas in the record, attributes at 0x1478 and 0x1500. The
+// panel outputs (the bell) were only read; their attributes at 0x1470 follow the pattern.
+//
+// Every output field is verified but read-only: outputs switch real things (panel output 1 is
+// the bell), so the app doesn't change them.
 var outputBanks = []struct {
 	label    string
 	base     int
@@ -64,9 +69,9 @@ var outputBanks = []struct {
 	attrs    int // the attributes table, or 0 for the record's fourth byte
 	location int
 }{
-	{"Panel output", 0x11B0, 2, 0, 0, 0},
-	{"Digi output", 0x11D0, 8, 0, 0, 1},
-	{"Keypad output", 0x13F0, 4, 0, 0, -1},
+	{"Panel output", 0x11B0, 2, 0, 0x1470, 0},
+	{"Digi output", 0x11D0, 8, 0, 0x1478, 1},
+	{"Keypad output", 0x13F0, 4, 0, 0x1500, -1},
 	{"Digi channel", 0x1430, 8, 1, 0x1510, 2},
 	{"Digi channel", 0x5A00, 8, 9, 0x5A20, 3},
 }
@@ -109,13 +114,13 @@ func outputs() Resource {
 		return out
 	}
 	return Resource{Key: "outputs", Label: "Outputs", Count: len(addrs), First: 1, Names: names, Fields: []Field{
-		{Key: "function", Label: "Output type", Kind: Text, Addrs: at(0), Size: 2, Status: Inferred, DecodeFn: outputFunction,
+		{Key: "function", Label: "Output type", Kind: Text, Addrs: at(0), Size: 2, Status: Verified, ReadOnly: true, DecodeFn: outputFunction,
 			Help: "What turns the output on: the output group and the type within it, as the keypad's System outputs menu lists them."},
-		{Key: "group", Label: "Output group", Kind: Enum, Addrs: at(1), Size: 1, Status: Inferred, Options: outputGroups,
+		{Key: "group", Label: "Output group", Kind: Enum, Addrs: at(1), Size: 1, Status: Verified, ReadOnly: true, Options: outputGroups,
 			Help: "System types follow the whole panel; Area types follow the areas below."},
-		{Key: "areas", Label: "Areas", Kind: Bitmask, Addrs: at(2), Size: 1, Options: areas(4), Status: Inferred,
+		{Key: "areas", Label: "Areas", Kind: Bitmask, Addrs: at(2), Size: 1, Options: areas(4), Status: Verified, ReadOnly: true,
 			When: &Condition{"group", 2}, Help: "The areas an Area-group output follows."},
-		{Key: "attributes", Label: "Output attributes", Kind: Bitmask, Addrs: attrs, Size: 1, Status: Inferred,
+		{Key: "attributes", Label: "Output attributes", Kind: Bitmask, Addrs: attrs, Size: 1, Status: Verified, ReadOnly: true,
 			Options: []Option{{1, "User test"}, {2, "Inverted"}, {3, "Latching"}, {4, "Pulse period 1"},
 				{5, "Pulse period 2"}, {6, "Pulse period 3"}, {7, "Only with custom output 1A"}, {8, "Random"}},
 			Help: "Inverted: 12 V when active instead of 0 V. Latching: stays on until a code and reset. Pulse period n: on for that System timer. Random: on and off at random, within the random times."},

@@ -66,12 +66,11 @@ func areaOptions() Resource {
 		"bell_tamper": true, "aux_tamper": true, "auto_arm": true, "auto_part_arm": true, "two_wire_smoke": true}
 	fields := make([]Field, 0, len(opts))
 	for _, o := range opts {
-		status := Verified
-		if notChecked[o.key] {
-			status = Inferred
-		}
+		// The ones left alone were read at the keypad (all 40 matched) on a page whose layout the
+		// others prove: verified, but the app can't change them.
 		fields = append(fields, Field{Key: o.key, Label: o.label, Kind: Bitmask, Base: 0x0DD8 + 2*o.n, Size: 2,
-			Options: areas(4), Status: status, Section: o.sec, Help: o.help, Ref: fmt.Sprintf("Area options %02d", o.n)})
+			Options: areas(4), Status: Verified, ReadOnly: notChecked[o.key], Section: o.sec, Help: o.help,
+			Ref: fmt.Sprintf("Area options %02d", o.n)})
 	}
 	return Resource{Key: "area_options", Label: "Area options", Count: 1, First: 1, Fields: fields}
 }
@@ -130,12 +129,10 @@ func systemTimers() Resource {
 		}
 		// Every timer was changed at the keypad and read back on 2026-12-05 (docs/memory-map.md), except
 		// the four left alone for safety (communications and the service interval).
-		status := Verified
-		if notChecked[t.key] {
-			status = Inferred
-		}
+		// The four left alone were read at the keypad (their values matched): verified, read-only.
 		fields = append(fields, Field{Key: t.key, Label: t.label, Kind: Int, Base: addr, Size: 2, Min: 0, Max: 999,
-			Unit: t.unit, Status: status, Section: t.sec, Help: t.help, Ref: fmt.Sprintf("System timers %02d", t.n)})
+			Unit: t.unit, Status: Verified, ReadOnly: notChecked[t.key], Section: t.sec, Help: t.help,
+			Ref: fmt.Sprintf("System timers %02d", t.n)})
 	}
 	return Resource{Key: "system_timers", Label: "System timers", Count: 1, First: 1, Fields: fields}
 }
@@ -219,12 +216,10 @@ func systemConfig() Resource {
 	}
 	fields := make([]Field, 0, len(opts))
 	for _, o := range opts {
-		status := Inferred
-		if checked[o.n] {
-			status = Verified
-		}
+		// The rest were read at the keypad (the state shown matched, in bytes the flipped ones prove):
+		// verified, read-only.
 		fields = append(fields, Field{Key: o.key, Label: o.label, Kind: Enum, Base: 0x1070 + o.n/8, Size: 1,
-			Mask: 1 << (o.n % 8), Options: []Option{{0, o.first}, {1, o.second}}, Status: status,
+			Mask: 1 << (o.n % 8), Options: []Option{{0, o.first}, {1, o.second}}, Status: Verified, ReadOnly: !checked[o.n],
 			Section: o.sec, Help: o.hlp, Ref: fmt.Sprintf("System config %02d", o.n)})
 	}
 	return Resource{Key: "system_config", Label: "System config", Count: 1, First: 1, Fields: fields}
@@ -241,6 +236,7 @@ func systemOptions() Resource {
 	chime.Offset, chime.Min, chime.Max, chime.Status = 1, 1, 8, Verified
 	clock := opt(5, "clock_adjust", "Clock adjustment", "Clock", "Corrects the clock by this many seconds every midnight.")
 	clock.Offset, clock.Min, clock.Max, clock.Unit = -50, -50, 50, "s a day"
+	clock.Status, clock.ReadOnly = Verified, true // read at the keypad ("Adjust Clock By 50"), not changed
 	// Checked at the keypad on 2026-12-05 (docs/memory-map.md): all but the clock adjustment and the
 	// modem level, left alone. Speaker tones live at 0x0C47 (Global Options 8), not 0x1A71.
 	verified := func(f Field) Field { f.Status = Verified; return f }
@@ -254,7 +250,7 @@ func systemOptions() Resource {
 		verified(opt(4, "multiple_knocks", "Multiple knocks", "Alarms", "How many times a double-knock zone in a Multi knock area must activate before it alarms.")),
 		verified(opt(6, "quick_count", "Quick count", "Alarms", "How many 10 ms pulses within 30 seconds set off a Quick response zone.")),
 		clock,
-		{Key: "modem_level", Label: "Modem level", Kind: Enum, Base: 0x107F, Size: 1, Status: Inferred,
+		{Key: "modem_level", Label: "Modem level", Kind: Enum, Base: 0x107F, Size: 1, Status: Verified, ReadOnly: true, // read at the keypad (00)
 			Options: []Option{{2, "+4 dB"}, {1, "+2 dB"}, {0, "0 dB"}, {7, "-2 dB"}, {6, "-4 dB"}, {5, "-6 dB"}, {4, "-8 dB"}, {3, "-10 dB"}},
 			Section: "Communications", Ref: "System options 7", Help: "The Com2400 modem's level."},
 	}}

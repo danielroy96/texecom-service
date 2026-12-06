@@ -279,7 +279,7 @@ func messages() Resource {
 		text("anti_code_reset", "Anti-code message", 0x1120, 32, Verified, "System text", "Shown when the panel needs an anti-code reset."),
 		text("service", "Service message", 0x1140, 32, Verified, "System text", "Shown when the panel needs a daytime (service) reset."),
 		text("location", "Location text", 0x1160, 32, Verified, "System text", "Where the panel is. The engineer sees it in Engineer utilities."),
-		text("printer_header", "Printer header", 0x11A0, 16, Inferred, "System text", "Printed at the top of log printouts and sent with SMS messages."),
+		text("printer_header", "Printer header", 0x11A0, 16, Verified, "System text", "Printed at the top of log printouts and sent with SMS messages."),
 	}
 	for i := range 3 {
 		n := strconv.Itoa(i + 1)
@@ -288,7 +288,7 @@ func messages() Resource {
 	}
 	for i := range 4 {
 		n := strconv.Itoa(i + 1)
-		fields = append(fields, text("custom_output_"+n, "Custom output "+n+" text", 0x1F80+16*i, 16, Inferred, "Custom output text",
+		fields = append(fields, text("custom_output_"+n, "Custom output "+n+" text", 0x1F80+16*i, 16, Verified, "Custom output text",
 			"Shown on the keypads while custom output "+n+" is on. Outputs 3 and 4 also beep every 30 seconds for 3 minutes."))
 	}
 	return Resource{Key: "messages", Label: "Text", Count: 1, First: 1, Fields: fields}

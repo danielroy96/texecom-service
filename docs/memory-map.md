@@ -12,6 +12,7 @@ it over Connect. See the end of this page.
 | Mark | Meaning |
 | --- | --- |
 | **verified** | Checked on this panel: changed at the keypad and diffed, or matched against Connect. Can be written (when `gateway.writes` is on). |
+| **verified, read-only** | Read at the keypad and matched, in a layout that neighbouring changed fields prove, but deliberately not changed (no-touch settings such as the bell type or engineer access), or changed but held back from the app (users' permissions, outputs). The app can't write them (`ReadOnly`). |
 | **decoded** | Address and layout certain, and the values decode consistently with the manual (INS176) and this panel's settings, without a change to prove it. Shown read-only in the dashboard. |
 | **located** | We know which menu the bytes belong to, but not each field. Not in the dashboard. |
 | **unknown** | Holds data; meaning not known. |
@@ -138,11 +139,11 @@ and the snapshot after logging off matched the one before.
 
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
-| 0x0E50 | 16 × 16 | Location text | decoded (blank) |
-| 0x0F50 | 2 × 16 | Areas | decoded |
-| 0x0F70 | 1 × 16 | Auxiliary input (0 = Not used, the manual's default) | decoded |
-| 0x0F80 | 1 × 16 | Sounder options: 7 tones, all on | decoded |
-| 0x0F90 | 1 × 16 | Speaker volume (stored − 1: 3 reads as 4, the manual's default) | decoded |
+| 0x0E50 | 16 × 16 | Location text | verified (2026-12-06) |
+| 0x0F50 | 2 × 16 | Areas | verified (2026-12-06) |
+| 0x0F70 | 1 × 16 | Auxiliary input (0 = Not used, the manual's default) | verified, read-only (2026-12-06) |
+| 0x0F80 | 1 × 16 | Sounder options: 7 tones, all on | verified (2026-12-06) |
+| 0x0F90 | 1 × 16 | Speaker volume (stored − 1: 3 reads as 4, the manual's default) | verified (2026-12-06) |
 | 0x0990 | 22 | Device types and versions on the network (`C2 S3 Y2…`) | unknown |
 | 0x1A80 | 240 | More expander settings | located |
 
@@ -162,9 +163,12 @@ a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Co
 
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
-| 0x11B0 | 4 × 2 | Panel outputs (Bell SAB, Entry/Exit Mode) | decoded |
-| 0x11D0 | 4 × 8 | Digi outputs | decoded |
-| 0x13F0 | 4 × 4 | Keypad outputs | decoded |
+| 0x11B0 | 4 × 2 | Panel outputs (Bell SAB, Entry/Exit Mode): type, group, areas | verified, read-only (read 2026-12-06) |
+| 0x1470 | 1 × 2 | Panel outputs' attributes | verified, read-only (by the pattern; not changed) |
+| 0x11D0 | 4 × 8 | Digi outputs: type, group, areas | verified, read-only (2026-12-06) |
+| 0x1478 | 1 × 8 | Digi outputs' attributes (output 3 Inverted) | verified, read-only (2026-12-06) |
+| 0x13F0 | 4 × 4 | Keypad outputs: type, group, areas | verified, read-only (2026-12-06) |
+| 0x1500 | 1 × 4 | Keypad outputs' attributes | verified, read-only (2026-12-06) |
 | 0x1430 | 4 × 8 | Digi channels 1–8: type, group, areas (the fourth byte isn't attributes, and isn't known) | addresses checked (2026-12-05) |
 | 0x1510 | 1 × 8 | Digi channels 1–8: attributes | addresses checked (2026-12-05) |
 | 0x5A00 | 4 × 8 | Digi channels 9–16: type, group, areas (9 Tamper Alarm, 10 Mains Power Off, 11–16 not used) | addresses checked (2026-12-05) |
@@ -172,6 +176,32 @@ a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Co
 | 0x1450, 0x1518 | 4 × 8, 1 × 8 | Near-copies of channels 1–8 and their attributes, once taken for channels 9–16: perhaps RedCARE pins | located |
 | 0x11F0–0x12EF | 4 × 64 | Repeating 8-output blocks: probably expander outputs or RedCARE pins | located |
 | 0x1980–0x19CF, 0x5A00 | | Custom outputs, X-10, more output settings | located |
+
+**The rest, checked at the keypad, 2026-12-06** (alarm roadmap 11), the panel disarmed and
+everything set back (the snapshot after logging off matched the one before):
+
+- **Expander 1** (Expander Setup, "EXP.*1,1"; Yes steps Areas, Text, Aux I/P, Volume, Sounds):
+  area D (0x0F50 `0100` → `0900`), location text "a" (0x0E50 `20` → `61`; No opens the text
+  editor, a digit types, Reset deletes, Yes saves), volume 4 → 5 (0x0F90 `03` → `04`), chime tone
+  off (0x0F80 `7f` → `3f`). Aux input read only ("Not Used").
+- **Outputs** (nothing is wired to the digi or keypad outputs): digi output 1 and keypad output 1
+  each had area D turned off (0x11D2, 0x13F2: `0f` → `07`) and Pulse 1 turned on, which landed at
+  0x1478 and 0x1500, not in the records; the bytes around them (`00 00` at 0x1470, `00 00 02 …` at
+  0x1478) read as tables of attributes for the panel and digi outputs. Panel outputs read only
+  ("Bell SAB", "Entry/Exit Mode").
+- **Text**: System Text (Global Options 5) lists Reset, Anti-code, Service, Location, Banner, Part
+  arm banner and Printer header; "a" in the printer header wrote 0x11A0. Custom O/P Text (after
+  item 9): outputs 1 and 2 wrote 0x1F80 and 0x1F90.
+- **Read only**: zone 9's screens (Entry/Exit 1, attributes, area A, "Front Door", Chime 1,
+  Remote Test Off, Mode: Always Awake) all matched; the area accounts (UDL/Digi Options 6, which
+  opens on "Monitor Mode", not the manual's "Reset Digi") all blank, as decoded. The fields that
+  were walked but left alone on 2026-12-05 (9 area options, 4 system timers, 30 system config
+  options, clock adjustment, modem level) are now **verified, read-only**.
+- **Not done**: Area Arm Suites (Area Programming 2) shows "Suite01 ArmArea" and areas, but its
+  editing (">*...<", where a digit didn't toggle an area) wasn't worked out; Menu left it unsaved.
+  Suites stay unmapped (roadmap 17). Ricochet Hybrid device mode, wireless device IDs (only shown in
+  the learn and delete menu), the SMS numbers, the area Confirm PA timer (no keypad screen) and the
+  user type (derived) stay as they were.
 
 **System Config and System Options, checked at the keypad, 2026-12-05** (alarm roadmap 11).
 Global Options → System Config (item 1) shows "Configuration NN" and the current choice in words;
@@ -218,9 +248,9 @@ cover the panel, digi and keypad outputs, which weren't changed (panel output 1 
 | 0x0C47 | 1 | Panel speaker tones (all seven on; bit 7 also set) | verified (2026-12-05) |
 | 0x1A71 | 1 | `7f`: once taken for the speaker tones, which didn't move it | unknown |
 | 0x1100–0x11AF | | System text: reset, anti-code and service messages, location text, banners | verified |
-| 0x11A0 | 16 | Printer header | decoded (blank) |
+| 0x11A0 | 16 | Printer header | verified (2026-12-06) |
 | 0x1800 | 16 × 3 | Part arm text | verified |
-| 0x1F80 | 16 × 4 | Custom output text | decoded (blank) |
+| 0x1F80 | 16 × 4 | Custom output text | verified (2026-12-06: 1 and 2 changed) |
 | 0x1698 | 4 | All FF: possibly Monitor hardware | located |
 | | | Control timers, holiday dates, PC output text, language and country code | not found yet |
 
@@ -244,7 +274,7 @@ steps of 8 ms (shown "x8mSec").
 
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
-| 0x0D58 | 6 × 4 | Area account numbers | decoded (blank) |
+| 0x0D58 | 6 × 4 | Area account numbers | decoded (blank; the keypad shows all four blank too, which doesn't prove the address) |
 | 0x1A30 | 16 × 2 | SMS numbers (both set) | decoded |
 | 0x1668 | 24 | UDL password and UDL options | **secret** |
 | 0x1520–0x16A0, 0x17A0, 0x19D0–0x1A2F | | ARC settings, phone numbers, comms text | located |

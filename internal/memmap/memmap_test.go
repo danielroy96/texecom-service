@@ -219,6 +219,32 @@ func TestSystemTimersMatchTheKeypad(t *testing.T) {
 	}
 }
 
+// Expander 1, the printer header and custom output text at the keypad on 2026-12-06; the output
+// fields verified but read-only (outputs switch real things, panel output 1 is the bell).
+func TestExpandersTextAndOutputsMatchTheKeypad(t *testing.T) {
+	for _, c := range []struct {
+		res, key string
+		addr     int
+		writable bool
+	}{
+		{"expanders", "areas", 0x0F50, true},
+		{"expanders", "name", 0x0E50, true},
+		{"expanders", "volume", 0x0F90, true},
+		{"expanders", "sounder", 0x0F80, true},
+		{"expanders", "aux_input", 0x0F70, false},
+		{"messages", "printer_header", 0x11A0, true},
+		{"messages", "custom_output_1", 0x1F80, true},
+		{"messages", "custom_output_2", 0x1F90, true},
+		{"outputs", "areas", 0x11B2, false},
+		{"outputs", "attributes", 0x1470, false},
+	} {
+		_, f := field(t, c.res, c.key)
+		if f.Addr(0) != c.addr || f.Status != memmap.Verified || f.Writable() != c.writable {
+			t.Errorf("%s.%s: %#x, %v, writable %v", c.res, c.key, f.Addr(0), f.Status, f.Writable())
+		}
+	}
+}
+
 // System Config and System Options at the keypad on 2026-12-05: which way round each option's two
 // labels go (bit clear first), from the keypad's text in both states.
 func TestSystemConfigMatchesTheKeypad(t *testing.T) {
@@ -236,14 +262,18 @@ func TestSystemConfigMatchesTheKeypad(t *testing.T) {
 		}
 	}
 	r, _ := memmap.Elite64.Resource("system_config")
-	v := 0
+	v, w := 0, 0
 	for _, f := range r.Fields {
 		if f.Status == memmap.Verified {
 			v++
 		}
+		if f.Writable() {
+			w++
+		}
 	}
-	if v != 29 {
-		t.Errorf("%d system config options verified, want 29", v)
+	// All 59 read at the keypad; the 29 flipped there are the only ones the app may change.
+	if v != 59 || w != 29 {
+		t.Errorf("%d system config options verified and %d writable, want 59 and 29", v, w)
 	}
 	_, tones := field(t, "system_options", "speaker_tones")
 	if tones.Addr(0) != 0x0C47 || !tones.Writable() {
@@ -270,7 +300,9 @@ func TestDigiChannelsMatchTheKeypad(t *testing.T) {
 		{"Digi channel 8", 0x144C, 0x144E, 0x1517},
 		{"Digi channel 9", 0x5A00, 0x5A02, 0x5A20},
 		{"Digi channel 16", 0x5A1C, 0x5A1E, 0x5A27},
-		{"Panel output 1", 0x11B0, 0x11B2, 0x11B3},
+		{"Digi output 1", 0x11D0, 0x11D2, 0x1478},   // 2026-12-06
+		{"Keypad output 1", 0x13F0, 0x13F2, 0x1500}, // 2026-12-06
+		{"Panel output 1", 0x11B0, 0x11B2, 0x1470},  // read only: the pattern
 	} {
 		i := slices.Index(r.Names, c.name)
 		if i < 0 {
@@ -310,8 +342,9 @@ func TestAreaOptionsMatchTheKeypad(t *testing.T) {
 			verified++
 		}
 	}
-	if verified != 31 {
-		t.Errorf("%d verified, want 31", verified)
+	// All 40 read at the keypad; the 9 held ones are verified but read-only.
+	if verified != 40 {
+		t.Errorf("%d verified, want 40", verified)
 	}
 	// Area D alone is bit 3: "...D" was 0800 on the panel.
 	_, f := field(t, "area_options", "part_arm_instant")
