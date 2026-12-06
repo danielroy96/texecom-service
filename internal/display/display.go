@@ -94,7 +94,11 @@ func (r *Reader) Read(ctx context.Context) (Screen, error) {
 		data, err := l.Request(ctx, link.Low, connect.CmdGetLCDDisplay, nil)
 		ok := err == nil && plausible(data)
 		r.mu.Lock()
-		if r.connectOK == nil {
+		// Only a reply decides: a timeout (the panel busy just after the session comes up) says
+		// nothing about whether Connect can read the screen, so the next read tries it again.
+		// Settling on UDL after a timeout left the screen unreadable whenever the panel refused
+		// UDL logins (an engineer in the menu), as on 2026-12-06.
+		if r.connectOK == nil && err == nil {
 			r.connectOK = &ok
 			if ok {
 				r.log.Info("reading the keypad screen over Connect")
