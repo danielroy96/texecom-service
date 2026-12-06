@@ -115,6 +115,7 @@ type Server struct {
 	controlMu   sync.Mutex
 	chime       bool
 	tests       bool
+	codes       bool
 	testMu      sync.Mutex
 	testRun     *testRun  // the test running now, if any (guarded by testMu)
 	testRuns    []TestRun // recent runs, newest last, when there's no data_dir (guarded by testMu)
@@ -134,7 +135,7 @@ type Server struct {
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
 	s := &Server{panel: p, mem: mem, token: token, writes: gw.Writes, keypad: gw.Keypad, protected: gw.Protected,
-		keypadNames: gw.KeypadNames, wired: map[int]*display.Hub{}, reset: gw.Reset, clock: gw.Clock, control: gw.Control, chime: gw.Chime, tests: gw.Tests,
+		keypadNames: gw.KeypadNames, wired: map[int]*display.Hub{}, reset: gw.Reset, clock: gw.Clock, control: gw.Control, chime: gw.Chime, tests: gw.Tests, codes: gw.Codes,
 		log: slog.With("component", "api"), KeepAlive: 15 * time.Second, Location: time.UTC}
 	if l, ok := p.(display.Linker); ok {
 		addr := func() int {
@@ -228,6 +229,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tests", auth(s.getTests))
 	mux.HandleFunc("POST /v1/tests/{test}/start", auth(s.startTest))
 	mux.HandleFunc("POST /v1/tests/stop", auth(s.stopTest))
+	mux.HandleFunc("POST /v1/users/{n}/code", auth(s.setUserCode))
 	mux.HandleFunc("POST /v1/raw/read", auth(s.rawRead))
 	mux.HandleFunc("/", auth(func(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusNotFound, "no such endpoint", nil}
@@ -312,7 +314,7 @@ func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
 		"link": s.panel.Alive(), "panel": nil, "memory_map": nil,
 		"udl":         map[string]any{"logged_in": loggedIn, "banner": banner, "busy_until": nil},
 		"writes":      s.writes,
-		"controls":    map[string]bool{"keypad": s.keypad, "reset": s.reset, "clock": s.clock, "control": s.control, "chime": s.chime, "tests": s.tests},
+		"controls":    map[string]bool{"keypad": s.keypad, "reset": s.reset, "clock": s.clock, "control": s.control, "chime": s.chime, "tests": s.tests, "codes": s.codes},
 		"history":     s.History != nil,
 		"config_size": udl.ConfigSize, "live_size": udl.LiveSize,
 	}
@@ -961,6 +963,9 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
+	}
+	if e.Secret {
+		return httpError{http.StatusConflict, "a code change can't be undone: set the code again", map[string]any{"code": "secret"}}
 	}
 	old, err1 := hex.DecodeString(e.Old)
 	sent, err2 := hex.DecodeString(e.New)

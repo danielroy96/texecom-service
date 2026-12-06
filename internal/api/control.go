@@ -382,8 +382,12 @@ const (
 	optionOmitting  = 3
 )
 
-// configSystemTests is user config's System Tests bit (the user menu's System Tests and Walk Test).
-const configSystemTests = 4
+// User config bits: System Tests (the user menu's System Tests and Walk Test), and Setup Users
+// (adding users and setting their codes).
+const (
+	configSystemTests = 4
+	configSetupUsers  = 5
+)
 
 // checkCode finds the user whose code this is, if they have the option in user options 1
 // (Disarming to unset, Omitting to omit) and every one of the areas. `what` names the action in

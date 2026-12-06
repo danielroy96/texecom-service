@@ -250,8 +250,9 @@ func users() Resource {
 		{5, "Door strike"}, {6, "Call remote PC"}, {7, "Duress code"}, {8, "Open/close reporting"}}
 	config := []Option{{1, "Change code"}, {2, "Chime zones"}, {3, "Change timers"}, {4, "System tests"},
 		{5, "Setup users"}, {6, "Engineer access"}, {7, "Add engineer code"}, {8, "NVM locking"}}
-	// Areas, options and config checked at the keypad on user 5 (2026-12-05, docs/memory-map.md), but
-	// kept read-only: changing what a code can do waits on a decision (alarm roadmap 18).
+	// Areas, options and config checked at the keypad on user 5 (2026-12-05, docs/memory-map.md).
+	// Writable since alarm roadmap 18 (2026-12-06): users are managed from the app. Codes have their
+	// own write path (POST /v1/users/{n}/code), never this one: the code field is a Secret.
 	return Resource{Key: "users", Label: "Users", Count: 50, First: 0, Fields: []Field{
 		{Key: "name", Label: "User name text", Kind: Text, Base: 0x4000, Stride: 8, Size: 8, Status: Verified,
 			Section: "User", Help: "Shown when the code is used and in the log. User 0 is the engineer and user 1 the master user."},
@@ -263,23 +264,22 @@ func users() Resource {
 		{Key: "type", Label: "User type", Kind: Text, Status: Inferred, Section: "User", Derive: userType,
 			Help: "What the user can do. The panel keeps the options below rather than the type, so this is worked out from them. " +
 				"Master: arm, disarm, reset and set up users. Manager: the same, without setting up users. Standard: arm, disarm, omit and change their own code."},
-		{Key: "areas", Label: "User areas", Kind: Bitmask, Base: 0x42EE, Stride: 2, Size: 2, Status: Verified, ReadOnly: true,
+		{Key: "areas", Label: "User areas", Kind: Bitmask, Base: 0x42EE, Stride: 2, Size: 2, Status: Verified,
 			Section: "User", Options: areas(4),
 			Help: "The areas this user can arm, disarm and reset, and whose zones they can omit."},
-		{Key: "options_1", Label: "User options 1", Kind: Bitmask, Base: 0x4352, Stride: 2, Size: 1, Status: Verified, ReadOnly: true,
+		{Key: "options_1", Label: "User options 1", Kind: Bitmask, Base: 0x4352, Stride: 2, Size: 1, Status: Verified,
 			Section: "Options", Options: options1,
 			Help: "Local arming and local disarm: only the areas of the keypad used. Auto 'Yes': no need to press Yes after the code. Disarm first: if the area is armed, the code offers to disarm it."},
-		{Key: "options_2", Label: "User options 2", Kind: Bitmask, Base: 0x4353, Stride: 2, Size: 1, Status: Verified, ReadOnly: true,
+		{Key: "options_2", Label: "User options 2", Kind: Bitmask, Base: 0x4353, Stride: 2, Size: 1, Status: Verified,
 			Section: "Options", Options: options2,
 			Help: "Dual code: needs a second dual-code user to open the area. Vacation: deleted the first time the master code disarms after it's been used. Duress code: also sets off duress outputs. Open/close reporting: arming and disarming are reported to the alarm receiving centre."},
-		{Key: "config", Label: "User config", Kind: Bitmask, Base: 0x43B6, Stride: 1, Size: 1, Status: Verified, ReadOnly: true,
+		{Key: "config", Label: "User config", Kind: Bitmask, Base: 0x43B6, Stride: 1, Size: 1, Status: Verified,
 			Section: "Options", Options: config,
 			Help: "The User menu options this user can reach. Change timers covers overriding and altering timers, part arms, holiday dates and phone numbers. Engineer access: can let an engineer, or remote UDL, in."},
 		// Setup Users -> Locked by timer, on user 5: toggling timer 4 wrote 0x43ED `00` -> `08`
 		// (2026-12-06). The screen shows six flags; the manual names the last two T (tag locked out
 		// while custom output 2 stage A is on) and C (code, stage B), so those two are by order.
-		// Read-only, with the rest of what a code can do (alarm roadmap 18).
-		{Key: "time_lock", Label: "Locked by timer", Kind: Bitmask, Base: 0x43E8, Stride: 1, Size: 1, Status: Verified, ReadOnly: true,
+		{Key: "time_lock", Label: "Locked by timer", Kind: Bitmask, Base: 0x43E8, Stride: 1, Size: 1, Status: Verified,
 			Section: "Options", Options: []Option{{1, "Control timer 1"}, {2, "Control timer 2"}, {3, "Control timer 3"},
 				{4, "Control timer 4"}, {5, "Tag (custom output 2A)"}, {6, "Code (custom output 2B)"}},
 			Help: "The user's code and tag don't work while any of these control timers is on. Tag and Code: only the tag, or only the code, while that custom output stage is on."},

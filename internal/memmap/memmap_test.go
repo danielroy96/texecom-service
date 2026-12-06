@@ -376,8 +376,8 @@ func TestUserFieldsMatchTheKeypad(t *testing.T) {
 		if got := fmt.Sprintf("%x", b); err != nil || got != c.want {
 			t.Errorf("%s = %v: %s %v, want %s", c.key, c.val, got, err, c.want)
 		}
-		if f.Status != memmap.Verified || f.Writable() {
-			t.Errorf("%s: status %v, writable %v; want verified and read-only", c.key, f.Status, f.Writable())
+		if f.Status != memmap.Verified || !f.Writable() { // writable since alarm roadmap 18
+			t.Errorf("%s: status %v, writable %v; want verified and writable", c.key, f.Status, f.Writable())
 		}
 	}
 	// The type last chosen at the keypad: user 5's went 00 -> 03 when Standard was saved.
@@ -607,8 +607,10 @@ func TestRemainingSettingsMatchTheKeypad(t *testing.T) {
 	if b, err := day.Encode([]byte{0x99, 0x35}, 31.0); err != nil || fmt.Sprintf("%x", b) != "9f35" {
 		t.Errorf("day 31 over 25/12/26: %x %v", b, err)
 	}
-	_, user := field(t, "users", "time_lock")
-	if user.Writable() {
-		t.Error("users' time lock is writable before alarm roadmap 18")
+	// Users are managed from the app since alarm roadmap 18; their codes only through their own path.
+	_, lock := field(t, "users", "time_lock")
+	_, code := field(t, "users", "code")
+	if !lock.Writable() || code.Writable() {
+		t.Errorf("time lock writable %v, code writable %v", lock.Writable(), code.Writable())
 	}
 }

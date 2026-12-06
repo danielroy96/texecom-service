@@ -25,6 +25,9 @@ type Write struct {
 	New      string   `json:"new"` // hex
 	By       string   `json:"by,omitempty"`
 	UndoOf   int64    `json:"undo_of,omitempty"` // the write this one undid
+	// Secret: a user code was set or cleared. Old and New are left empty (the bytes are the code),
+	// so it can't be undone.
+	Secret bool `json:"secret,omitempty"`
 }
 
 // Writes is the write journal, writes.jsonl in data_dir.

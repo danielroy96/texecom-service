@@ -69,6 +69,10 @@ gateway:
   # walk test) with a panel user's code that has System Tests (alarm roadmap 16). The bell test
   # is loud and heard outside; bell and speaker tests are refused from 21:00 to 08:00.
   tests: false
+  # Lets texecom-dashboard set or clear a panel user's code (alarm roadmap 18), write only: the
+  # code is never read back out, logged or kept. Needs writes too, and the code of a panel user
+  # with Setup Users who has the user's areas, as at the keypad. Never the engineer or master code.
+  codes: false
   # [start, end) config addresses never read out or written. These are for a Premier Elite 64,
   # V6.06.02; other panels differ.
   protected:
