@@ -38,13 +38,17 @@ type Timing struct {
 	Heartbeat    time.Duration // Wintex sends one every 10 s
 	LoginRetry   time.Duration // the wait before asking again when a login gets no reply
 	Hold         time.Duration // keep the login this long after the last use
-	LoginBackoff time.Duration // after a refused login: wrong passwords can lock UDL out
+	LoginBackoff time.Duration // after refused logins: wrong passwords can lock UDL out
+	// RefusalRetry is the wait after a first refusal; a second refusal in a row waits
+	// LoginBackoff. The panel has refused a right password just after a keypad was used
+	// (2026-12-06), so one refusal isn't proof of a wrong one. Zero: always LoginBackoff.
+	RefusalRetry time.Duration
 	BusyWait     time.Duration // after an unanswered login: answer ErrBusy at once for this long
 }
 
 func DefaultTiming() Timing {
 	return Timing{Heartbeat: 8 * time.Second, Hold: 5 * time.Minute, LoginBackoff: 10 * time.Minute, LoginRetry: 3 * time.Second,
-		BusyWait: 15 * time.Second}
+		BusyWait: 15 * time.Second, RefusalRetry: 90 * time.Second}
 }
 
 type Memory struct {
@@ -58,6 +62,7 @@ type Memory struct {
 	banner      string
 	lastUsed    time.Time
 	pausedUntil time.Time
+	refusals    int // refused logins in a row
 	busyUntil   time.Time
 	logins      int
 
@@ -68,6 +73,16 @@ type Memory struct {
 
 func New(src Source, password string, timing Timing) *Memory {
 	return &Memory{src: src, password: password, timing: timing, log: slog.With("component", "udl")}
+}
+
+// PausedUntil is when UDL will next be tried after a refused login (zero when it isn't paused).
+func (m *Memory) PausedUntil() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if time.Now().Before(m.pausedUntil) {
+		return m.pausedUntil
+	}
+	return time.Time{}
 }
 
 // BusyUntil is when UDL will next be tried, after an unanswered login (zero when it isn't).
@@ -145,9 +160,19 @@ func (m *Memory) login(ctx context.Context, l *link.Link) error {
 	m.logins++
 	banner := udl.LoginBanner(reply)
 	if banner == "" {
-		m.pausedUntil = time.Now().Add(m.timing.LoginBackoff)
+		m.refusals++
+		wait := m.timing.LoginBackoff
+		if m.refusals == 1 && m.timing.RefusalRetry > 0 {
+			wait = m.timing.RefusalRetry
+		}
+		m.pausedUntil = time.Now().Add(wait)
+		// The reply's first bytes, to tell a wrong password from a busy panel later. A refusal
+		// carries no banner, so nothing private.
+		m.log.Warn("UDL login refused", "in_a_row", m.refusals, "retry_in", wait.String(),
+			"reply", fmt.Sprintf("% x", reply[:min(4, len(reply))]), "reply_len", len(reply))
 		return ErrLoginRefused
 	}
+	m.refusals = 0
 	m.session, m.banner = l, banner
 	m.log.Info("UDL logged in", "banner", banner)
 	return nil

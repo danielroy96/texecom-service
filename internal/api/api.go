@@ -250,8 +250,13 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 			retry = max(1, int(time.Until(until).Seconds()+0.999))
 		}
 		he = httpError{http.StatusServiceUnavailable, err.Error(), map[string]any{"code": "udl_busy", "retry_after": retry}}
+	case errors.Is(err, panelmem.ErrLoginRefused), errors.Is(err, panelmem.ErrLoginPaused):
+		extra := map[string]any{"code": "udl_refused"}
+		if until := s.mem.PausedUntil(); !until.IsZero() {
+			extra["retry_after"] = max(1, int(time.Until(until).Seconds()+0.999))
+		}
+		he = httpError{http.StatusServiceUnavailable, err.Error(), extra}
 	case errors.Is(err, panel.ErrNoSession), errors.Is(err, panelmem.ErrNoSession),
-		errors.Is(err, panelmem.ErrLoginRefused), errors.Is(err, panelmem.ErrLoginPaused),
 		errors.Is(err, link.ErrTimeout), errors.Is(err, link.ErrHangup), errors.Is(err, link.ErrClosed):
 		he = httpError{http.StatusServiceUnavailable, err.Error(), nil}
 	default:

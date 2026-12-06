@@ -77,7 +77,7 @@ func TestZoneEventAndStates(t *testing.T) {
 }
 
 func TestAreaEvents(t *testing.T) {
-	for state, want := range map[byte]string{1: "arming", 3: "armed_away", 4: "armed_home", 5: "triggered", 6: "armed_home", 9: "unknown_9"} {
+	for state, want := range map[byte]string{1: "arming", 3: "armed_away", 4: "armed_home", 5: "triggered", 6: "armed_home", 7: "armed_home", 8: "armed_home", 9: "unknown_9"} {
 		if got := DecodeMessage([]byte{MsgArea, 1, state}); got != (AreaEvent{1, want}) {
 			t.Errorf("state %d: got %+v", state, got)
 		}

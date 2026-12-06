@@ -36,6 +36,9 @@ type rig struct {
 	url    string
 }
 
+// memTiming is the rig's UDL timing; a test may change it before start and put it back after.
+var memTiming = panelmem.Timing{Heartbeat: 100 * time.Millisecond, Hold: time.Minute, LoginBackoff: time.Minute, BusyWait: time.Minute}
+
 func start(t *testing.T, writes bool, gatewayYAML ...string) *rig {
 	t.Helper()
 	return startWith(t, nil, writes, gatewayYAML...)
@@ -66,7 +69,7 @@ gateway:
 	timing.Idle, timing.Power, timing.Settle = 100*time.Millisecond, 100*time.Millisecond, 0
 	timing.Link = link.Options{CmdTimeout: 500 * time.Millisecond, UDLTimeout: 500 * time.Millisecond}
 	svc := panel.New(cfg, config.Secrets{UDLPassword: "udl123"}, testutil.NewBroker(), timing)
-	mem := panelmem.New(svc, "udl123", panelmem.Timing{Heartbeat: 100 * time.Millisecond, Hold: time.Minute, LoginBackoff: time.Minute, BusyWait: time.Minute})
+	mem := panelmem.New(svc, "udl123", memTiming)
 	srv := api.New(svc, mem, token, cfg.Gateway)
 	srv.KeepAlive = 100 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
@@ -476,6 +479,35 @@ func TestWrongUDLPasswordPausesLogins(t *testing.T) {
 	}
 	if !r.svc.Alive() {
 		t.Error("Connect should be unaffected")
+	}
+}
+
+// The real panel once refused the right password just after the app typed a code at the virtual
+// keypad (2026-12-06), so a first refusal waits RefusalRetry and only a second waits LoginBackoff.
+func TestOneRefusedLoginRetriesSoon(t *testing.T) {
+	saved := memTiming
+	memTiming.RefusalRetry = 300 * time.Millisecond
+	t.Cleanup(func() { memTiming = saved })
+	r := start(t, false)
+	read := func() (int, map[string]any) {
+		return r.call(t, "POST", "/v1/raw/read", map[string]any{"address": 0, "length": 4}, token)
+	}
+	logins := func() (n int) {
+		r.panel.Lock(func(p *fakepanel.Panel) { n = p.UDLLogins })
+		return n
+	}
+	r.panel.SetPassword("other")
+	if code, body := read(); code != 503 || body["code"] != "udl_refused" {
+		t.Fatalf("refused: %d %v", code, body)
+	}
+	if code, body := read(); code != 503 || body["retry_after"] != 1.0 || logins() != 1 {
+		t.Fatalf("paused: %d %v, %d logins", code, body, logins())
+	}
+	// Refused again after the short wait: now the long one.
+	time.Sleep(400 * time.Millisecond)
+	read()
+	if code, body := read(); code != 503 || body["retry_after"].(float64) < 50 || logins() != 2 {
+		t.Fatalf("second refusal: %d %v, %d logins", code, body, logins())
 	}
 }
 
