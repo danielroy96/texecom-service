@@ -74,8 +74,7 @@ var Elite64 = &Map{
 		zones(),
 		areasResource(),
 		areaOptions(),
-		// No arm suites: 0x1830, once read as suite areas, is the part arm bell delay (2026-12-05).
-		// Where suites live isn't known yet (alarm roadmap 17).
+		suites(),
 		users(),
 		keypads(),
 		expanders(),
@@ -84,6 +83,8 @@ var Elite64 = &Map{
 		systemTimers(),
 		systemConfig(),
 		systemOptions(),
+		controlTimers(),
+		holidays(),
 		messages(),
 		comms(),
 	},
@@ -100,10 +101,19 @@ func zones() Resource {
 		{Key: "areas", Label: "Zone areas", Kind: Bitmask, Base: 0x0A0, Stride: 1, Size: 1, Status: Verified,
 			Section: "Zone", Options: areas(4),
 			Help: "The areas this zone belongs to. A zone in several areas only counts when all of them are armed."},
-		{Key: "chime", Label: "Zone chime", Kind: Enum, Base: 0x050, Stride: 1, Size: 1, Status: Verified,
+		{Key: "chime", Label: "Zone chime", Kind: Enum, Base: 0x050, Stride: 1, Size: 1, Mask: 0x03, Status: Verified,
 			Section: "Zone",
 			Options: []Option{{0, "Off"}, {1, "Chime 1"}, {2, "Chime 2"}, {3, "Chime 3"}},
 			Help:    "The tone the keypads play when the zone opens while chime is on."},
+		// Remote test shares the chime byte: Remote Test On at the keypad wrote 0x077 `00` -> `04`
+		// for zone 40 (2026-12-06), so chime is bits 0-1 only.
+		{Key: "remote_test", Label: "Remote test", Kind: Bool, Base: 0x050, Stride: 1, Size: 1, Mask: 0x04, Status: Verified,
+			Section: "Zone",
+			Help:    "Tested when a remote detector test is started from Wintex (with a Detector Test output): a detector that doesn't go into alarm is reported faulty."},
+		// Zone 40's Group screen (after Wiring) set to 01 wrote 0x207 (2026-12-06).
+		{Key: "group", Label: "Zone group", Kind: Int, Base: 0x1E0, Stride: 1, Size: 1, Min: 0, Max: 4, Status: Verified,
+			Section: "Zone",
+			Help:    "The zone group (1 to 4) whose Zone Group outputs this zone drives. 0: none."},
 		{Key: "attributes_1", Label: "Zone attributes 1", Kind: Bitmask, Base: 0x140, Stride: 2, Size: 1, Status: Verified,
 			Section: "Attributes",
 			Options: []Option{{1, "Omittable"}, {2, "Force omit"}, {3, "Part 1 omit"}, {4, "Part 2 omit"},
@@ -170,6 +180,69 @@ func areasResource() Resource {
 	}}
 }
 
+// suites are the area arm suites (INS176 5.2: 4 on a 48 or 64). Text and arm mode were checked at
+// the keypad on suite 4 (2026-12-06, docs/memory-map.md). Which areas each suite arms isn't mapped:
+// the keypad shows every suite with no areas, its editor didn't add one (No, a digit, Yes saved
+// nothing), and 0x1850 (`0800` for each suite) doesn't match.
+func suites() Resource {
+	return Resource{Key: "suites", Label: "Arm suites", Count: 4, First: 1, Fields: []Field{
+		// "a" in suite 4's Suite Arm Text wrote 0x0618.
+		{Key: "name", Label: "Suite text", Kind: Text, Base: 0x05E8, Stride: 16, Size: 16, Status: Verified,
+			Section: "Suite", Help: "The suite's name on the keypad, when choosing what to arm."},
+		// Suite 4: Entry/Exit wrote 0x0DCB `02` -> `00`, Exit Terminator `01`, Timed Exit `02`; the
+		// keypad's list goes on to Instant and Deferred, as the areas' arming modes do.
+		{Key: "arming_mode", Label: "Suite arm mode", Kind: Enum, Base: 0x0DC8, Stride: 1, Size: 1, Status: Verified,
+			Section: "Suite", Options: []Option{{0, "Entry/Exit"}, {1, "Exit terminator"}, {2, "Timed exit"}, {3, "Instant"}, {4, "Deferred"}},
+			Help: "How the suite arms: once the entry/exit door closes (Entry/Exit), once the exit button is also pressed (Exit terminator), when the exit delay runs out (Timed exit), straight away (Instant), or like timed exit but restarted by activity off the exit route (Deferred)."},
+	}}
+}
+
+// holidays are the 24 holiday dates (INS176 5.3, Global Options 7): days the control timers don't
+// run. Checked at the keypad (2026-12-06): each is 2 bytes, little-endian, packed like a DOS date
+// ((year - 2000) << 9 | month << 5 | day; 25/12/26 is 0x3599), and they're in two banks like the
+// digi channels: 1-8 at 0x17F0 (just before the part arm text), 9-24 at 0x5A2E. 00/00/00 is unset.
+func holidays() Resource {
+	addrs := make([]int, 24)
+	for i := range addrs {
+		addrs[i] = 0x17F0 + 2*i
+		if i >= 8 {
+			addrs[i] = 0x5A2E + 2*(i-8)
+		}
+	}
+	date := func(key, label string, mask uint16, max int, help string) Field {
+		return Field{Key: key, Label: label, Kind: Int, Size: 2, Addrs: addrs, Mask: mask, Min: 0, Max: max,
+			Status: Verified, Section: "Date", Help: help}
+	}
+	return Resource{Key: "holidays", Label: "Holiday dates", Count: 24, First: 1, Fields: []Field{
+		date("day", "Day", 0x001F, 31, "0 when the date isn't set."),
+		date("month", "Month", 0x01E0, 12, "0 when the date isn't set."),
+		date("year", "Year", 0xFE00, 99, "Two digits, as on the keypad: 26 is 2026."),
+	}}
+}
+
+// controlTimers are the 4 control timers (INS176 5.3, Global Options 4), each with two on/off
+// pairs (a and b) and the days each time applies. Checked on timer 4 and timer 1 (2026-12-06):
+// 16 bytes a timer from 0x1080; times are 24-hour hhmm as a 16-bit number (12:34 is 1234); days
+// are a byte, bit 0 Sunday to bit 6 Saturday, bit 7 Holidays. The last 4 bytes weren't seen to
+// change (the keypad's chime "*" on an on time wasn't tried).
+func controlTimers() Resource {
+	days := []Option{{1, "Sun"}, {2, "Mon"}, {3, "Tue"}, {4, "Wed"}, {5, "Thu"}, {6, "Fri"}, {7, "Sat"}, {8, "Holidays"}}
+	time := func(key, label string, off int, section string) Field {
+		return Field{Key: key, Label: label, Kind: Int, Base: 0x1080 + off, Stride: 16, Size: 2, Min: 0, Max: 2359,
+			Unit: "hhmm", Status: Verified, Section: section, Help: "24-hour time as four digits: 1234 is 12:34."}
+	}
+	day := func(key, label string, off int, section string) Field {
+		return Field{Key: key, Label: label, Kind: Bitmask, Base: 0x1080 + off, Stride: 16, Size: 1, Options: days,
+			Status: Verified, Section: section, Help: "The days this time applies. Holidays: also on the holiday dates (otherwise the timer skips them)."}
+	}
+	return Resource{Key: "control_timers", Label: "Control timers", Count: 4, First: 1, Fields: []Field{
+		time("a_on", "On at", 0, "Period a"), day("a_on_days", "On days", 4, "Period a"),
+		time("a_off", "Off at", 2, "Period a"), day("a_off_days", "Off days", 5, "Period a"),
+		time("b_on", "On at", 6, "Period b"), day("b_on_days", "On days", 10, "Period b"),
+		time("b_off", "Off at", 8, "Period b"), day("b_off_days", "Off days", 11, "Period b"),
+	}}
+}
+
 func users() Resource {
 	options1 := []Option{{1, "Arming"}, {2, "Disarming"}, {3, "Omitting"}, {4, "Engineer reset"},
 		{5, "Local arming"}, {6, "Local disarm"}, {7, "Auto 'Yes'"}, {8, "Disarm first"}}
@@ -202,6 +275,14 @@ func users() Resource {
 		{Key: "config", Label: "User config", Kind: Bitmask, Base: 0x43B6, Stride: 1, Size: 1, Status: Verified, ReadOnly: true,
 			Section: "Options", Options: config,
 			Help: "The User menu options this user can reach. Change timers covers overriding and altering timers, part arms, holiday dates and phone numbers. Engineer access: can let an engineer, or remote UDL, in."},
+		// Setup Users -> Locked by timer, on user 5: toggling timer 4 wrote 0x43ED `00` -> `08`
+		// (2026-12-06). The screen shows six flags; the manual names the last two T (tag locked out
+		// while custom output 2 stage A is on) and C (code, stage B), so those two are by order.
+		// Read-only, with the rest of what a code can do (alarm roadmap 18).
+		{Key: "time_lock", Label: "Locked by timer", Kind: Bitmask, Base: 0x43E8, Stride: 1, Size: 1, Status: Verified, ReadOnly: true,
+			Section: "Options", Options: []Option{{1, "Control timer 1"}, {2, "Control timer 2"}, {3, "Control timer 3"},
+				{4, "Control timer 4"}, {5, "Tag (custom output 2A)"}, {6, "Code (custom output 2B)"}},
+			Help: "The user's code and tag don't work while any of these control timers is on. Tag and Code: only the tag, or only the code, while that custom output stage is on."},
 		// Seen on 2026-12-05: saving Standard on user 5 at the keypad wrote 0x5AE9 00 -> 03. Read-only: it
 		// only records what the keypad was last told; the options above are what count.
 		{Key: "type_chosen", Label: "Type last chosen at the keypad", Kind: Enum, Base: 0x5AE4, Stride: 1, Size: 1,
@@ -296,6 +377,12 @@ func messages() Resource {
 		n := strconv.Itoa(i + 1)
 		fields = append(fields, text("custom_output_"+n, "Custom output "+n+" text", 0x1F80+16*i, 16, Verified, "Custom output text",
 			"Shown on the keypads while custom output "+n+" is on. Outputs 3 and 4 also beep every 30 seconds for 3 minutes."))
+	}
+	// PC output 4's text ("a") wrote 0x260 (2026-12-06): 16 each from 0x230, room for 8; the 64 has 4.
+	for i := range 4 {
+		n := strconv.Itoa(i + 1)
+		fields = append(fields, text("pc_output_"+n, "PC output "+n+" text", 0x230+16*i, 16, Verified, "PC output text",
+			"The name of PC control output "+n+", for picking it at a keypad or in Wintex."))
 	}
 	return Resource{Key: "messages", Label: "Text", Count: 1, First: 1, Fields: fields}
 }

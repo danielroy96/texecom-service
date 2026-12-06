@@ -29,12 +29,14 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
 | 0x000 | 1 × 64 | Zone type | verified |
-| 0x050 | 1 × 64 | Chime (off, chime 1–3) | verified |
+| 0x050 | 1 × 64 | Chime (off, chime 1–3) in bits 0–1; bit 2 Remote test | verified (remote test 2026-12-06) |
 | 0x0A0 | 1 × 64 | Areas (bitmask A–D) | verified |
 | 0x0F0 | 1 × 64 | Wiring (low nibble), bit 7 = Ricochet; on wireless zones the low nibble is the device mode | verified (Hybrid mode decoded) |
 | 0x140 | 2 × 64 | Attributes 1 and 2 | verified |
 | 0x6090 | 32 × 64 | Zone text (two 16-character lines) | verified |
-| 0x1C0–0x5E7 | | More per-zone tables, all at default: custom-zone attributes, zone groups, remote test, seismic | located |
+| 0x1E0 | 1 × 80 | Zone group (0 none, 1–4) | verified (2026-12-06) |
+| 0x230 | 16 × 8 | PC output text (4 used on the 64) | verified (2026-12-06) |
+| 0x2B0–0x5E7 | | All FF: perhaps seismic settings | located |
 | 0x768, 0x5BAC | | Per-zone tables, all zeros | located |
 
 ## Areas (4; tables sized for 16)
@@ -49,10 +51,10 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | 0x0D28 | 1 × 16 | Arming mode, 0-based in the manual's order: 0 = Entry/Exit (four set, the rest FF) | verified (2026-12-05) |
 | 0x1830 | 2 × 16 | Part arm bell delay (s; four set, the rest FF) | verified (2026-12-05) |
 | 0x0D38 | 2 × 4 | Confirm PA timer: not on the keypad's area timers page on V6.06 | decoded |
-| 0x0DC8 | 1 × 16 | `02` for areas A–D, FF after: once taken for arming mode, but it didn't move when area A's mode changed. Maybe suite arm modes | unknown |
 | 0x0DD8 | 2 × 42 | Area options 00–39 (and two more): an area mask each, area A = bit 0. Remote arm/disarm, panel speaker and bell output for every area; panel, bell and aux tampers for A | verified (2026-12-05), except 00, 03–07, 22, 26, 34 |
-| 0x05E8 | 16 × 4 | Probably area suite text (blank) | located |
-| 0x0C00–0x0C1B, 0x1850 | | Probably suite arm modes, suite areas and time-arm areas | located |
+| 0x05E8 | 16 × 4 | Arm suite text (blank) | verified (2026-12-06) |
+| 0x0DC8 | 1 × 4 | Suite arm modes, the areas' arming mode order (all 2, Timed Exit) | verified (2026-12-06) |
+| 0x0C00–0x0C1B, 0x1850 | | Perhaps suite areas and time-arm areas. 0x1850 (`0800` for each suite) doesn't match the keypad, which shows every suite with no areas | located |
 
 **Area Options, checked at the keypad, 2026-12-05.** Area Programming → Area Options (item 5)
 shows one option a screen, the label on line 1 and its areas on line 2 ("A..D"); Down steps to the
@@ -95,8 +97,8 @@ arm suites resource until they're found. The keypad lists the area timers Exit, 
 | 0x42EE | 2 × 50 | Areas | verified (2026-12-05), read-only |
 | 0x4352 | 2 × 50 | Options 1 (A D O R a d Y F) and Options 2 (U E D V S R C O) | verified (2026-12-05), read-only |
 | 0x43B6 | 1 × 50 | User config (C Z T S U E A N) | verified (2026-12-05), read-only |
-| 0x43E8 | 1 × 50 | Time lock or door control: user 4 has bit 5 set | located |
-| 0x18B0 | 2 × 50 | Time lock / door control (all zero) | located |
+| 0x43E8 | 1 × 50 | Locked by timer: control timers 1–4 (bits 0–3), then T and C (by the manual's order). User 4 has C | verified (2026-12-06), read-only |
+| 0x18B0 | 2 × 50 | Door control? (all zero) | located |
 | 0x5E4A | 3 × 8 | A second code table, all unprogrammed (`FF EE DD`): probably the banned-code list | located, **secret** |
 | 0x5AE4 | 1 × 50 | The user type last chosen at the keypad: `FF` for users 0 and 1, `02` Manager, `03` Standard, `00` never chosen (user 4, set up as Standard). Saving a type writes it along with that type's options and config | verified, read-only (2026-12-05; `type_chosen`) |
 
@@ -237,6 +239,34 @@ leaving the attributes screen). Snapshot diffs showed nothing else; all were set
 snapshot after logging off matched the one before. The output fields stay inferred: they also
 cover the panel, digi and keypad outputs, which weren't changed (panel output 1 is the bell).
 
+**The remaining settings, checked at the keypad, 2026-12-06 evening** (alarm roadmap 17). The
+engineer menu was driven from the virtual keypad as before, the panel unset, each change on
+something unused and set back straight away, and the snapshot after logging off had the same hash
+as the one before (38 and 46).
+
+- **Suite Arm Modes** (Area Programming 4): one screen a suite, Down to the next (four). Suite 4 set
+  to Entry/Exit, Exit Terminator and back to Timed Exit wrote 0x0DCB `00`, `01`, `02`; the list
+  goes on to Instant and Deferred. **Suite Arm Text** (3): "a" on suite 4 wrote 0x0618.
+- **Area Arm Suites** (2): every suite shows `....`. No opens `>*...<`; Down and Up move a cursor
+  (the area under it lowercase, line 1 its area text); a digit moves the cursor to that area; Part
+  and Chime leave without saving; Yes saves and leaves. No, 4, Yes changed nothing in memory. So
+  which areas a suite arms is still unmapped.
+- **Holiday Dates** (Global Options 7): 24 dates shown `dd/mm/yy`, Up and Down to step, No to edit
+  (digits shift in from the right), Yes to save. Dates 1, 8, 9, 23 and 24 were set and cleared:
+  0x17F0, 0x17FE, 0x5A2E, 0x5A4A and 0x5A4C, two banks as with the digi channels.
+- **Control Timers** (Global Options 4): four timers, Down to the next; Yes steps a on, a on days,
+  a off, a off days, then b. Times: No, four digits, Yes. Days: No, a digit toggles a day (shown
+  `Su Mo Tu We Th Fr Sa HO`), Yes. Every field of timer 4 and timer 1's a-on time was set and cleared.
+- **PC Output Text** (Global Options 9): four outputs; "a" on output 4 wrote 0x260.
+- **Monitor Hardware** (Global Options 3): `P A O B A L B`, all on. Not changed (no-touch).
+- **Zone Setup**, zone 40 (unused; zones wrap at 40 here): after Wiring come Group (`00`, No then
+  digits) and Learn. Remote Test: No flips it at once; On wrote bit 2 of the chime byte (0x077
+  `00` → `04`), so the chime field is now bits 0–1 only. Group 1 wrote 0x207. No DD 243 screen per
+  zone: DD 243 is system config 28.
+- **Setup Users**, user 5 (no code): after Options 1 comes "Locked by timer" with six flags; timer
+  4 wrote 0x43ED `00` → `08`. Door Control only appears for users with Door Strike, which wasn't
+  given (alarm roadmap 18).
+
 ## Global options
 
 | Address | Size | What | Status |
@@ -246,13 +276,15 @@ cover the panel, digi and keypad outputs, which weren't changed (panel output 1 
 | 0x1070 | 8 | System config 00–58, one bit each (option n: byte n/8, bit n%8). Which choice is the clear bit varies; the map's labels follow the keypad (01 Bell is an SAB, 02 24-hour clock, 03 Auto BST, 05 Area bell time, 09 NVM unlocked, 10 User + Engineer) | verified (2026-12-05) for 29 options |
 | 0x1078 | 8 | System options 0–7: volumes (stored − 1), re-arms, anti-code resets, multiple knocks, clock adjustment (50 = none), quick count, modem level | verified (2026-12-05) but clock adjustment and modem level |
 | 0x0C47 | 1 | Panel speaker tones (all seven on; bit 7 also set) | verified (2026-12-05) |
-| 0x1A71 | 1 | `7f`: once taken for the speaker tones, which didn't move it | unknown |
 | 0x1100–0x11AF | | System text: reset, anti-code and service messages, location text, banners | verified |
 | 0x11A0 | 16 | Printer header | verified (2026-12-06) |
 | 0x1800 | 16 × 3 | Part arm text | verified |
 | 0x1F80 | 16 × 4 | Custom output text | verified (2026-12-06: 1 and 2 changed) |
-| 0x1698 | 4 | All FF: possibly Monitor hardware | located |
-| | | Control timers, holiday dates, PC output text, language and country code | not found yet |
+| 0x1080 | 16 × 4 | Control timers: a on, a off (hhmm as a 16-bit number), a on days, a off days, b on, b off, b on days, b off days (bit 0 Sunday … bit 6 Saturday, bit 7 Holidays), 4 bytes not seen to change. 0x10C0–0x10FF zero: room for 8 | verified (2026-12-06) |
+| 0x17F0, 0x5A2E | 2 × 8, 2 × 16 | Holiday dates 1–8 and 9–24: (year − 2000) << 9 \| month << 5 \| day, little-endian; 0 unset | verified (2026-12-06) |
+| 0x1A71 | 1 | `7f`: fits Monitor Hardware's seven flags (all monitored), but it's on the no-touch list, so not changed | located |
+| 0x1698 | 4 | All FF | unknown |
+| | | Language and country code | not found yet |
 
 **System timers, checked at the keypad, 2026-12-05** (alarm roadmap 11). Global Options → System
 Timers lists 38 timers in number order (00 Exit Settle Time … 34 Conf PA Timer, then Seismic

@@ -95,7 +95,11 @@ const (
 	FlagBellSAB       = 28
 	FlagBellSCB       = 29
 	FlagStrobe        = 30
+	FlagDetectorReset = 32
+	FlagWalkTest      = 33 // the panel's walk test is running in the area
 	FlagResetRequired = 36
+	FlagOnTest        = 42 // zones in the area are on soak test
+	FlagTestFail      = 43 // a zone on soak test has activated
 )
 
 const UserNameLength = 8

@@ -539,3 +539,76 @@ func TestEveryFieldFitsInConfigMemory(t *testing.T) {
 		}
 	}
 }
+
+// Alarm roadmap 17: what the keypad wrote on 2026-12-06, each change set back afterwards.
+func TestRemainingSettingsMatchTheKeypad(t *testing.T) {
+	mem := make([]byte, 0x8000)
+	put := func(addr int, hex string) {
+		var b []byte
+		for i := 0; i < len(hex); i += 2 {
+			var v byte
+			fmt.Sscanf(hex[i:i+2], "%02x", &v)
+			b = append(b, v)
+		}
+		copy(mem[addr:], b)
+	}
+	put(0x0077, "05")                         // zone 40: chime 1, Remote Test On
+	put(0x0207, "01")                         // zone 40: group 1
+	put(0x0DCB, "01")                         // suite 4: Exit Terminator
+	put(0x0618, "61")                         // suite 4 text "a"
+	put(0x17F0, "4236")                       // holiday 1: 02/02/27
+	put(0x17FE, "6336")                       // holiday 8: 03/03/27
+	put(0x5A2E, "8436")                       // holiday 9: 04/04/27
+	put(0x5A4C, "9935")                       // holiday 24: 25/12/26
+	put(0x10B0, "d2043709010266003001040800") // timer 4
+	put(0x1080, "0100")                       // timer 1a on 00:01
+	put(0x0260, "61")                         // PC output 4 text "a"
+	put(0x43ED, "08")                         // user 5 locked by timer 4
+
+	for _, c := range []struct {
+		res, key string
+		number   int
+		want     any
+	}{
+		{"zones", "chime", 40, 1},
+		{"zones", "remote_test", 40, true},
+		{"zones", "group", 40, 1},
+		{"suites", "arming_mode", 4, 1},
+		{"suites", "name", 4, "a"},
+		{"holidays", "day", 1, 2}, {"holidays", "month", 1, 2}, {"holidays", "year", 1, 27},
+		{"holidays", "day", 8, 3},
+		{"holidays", "day", 9, 4}, {"holidays", "month", 9, 4},
+		{"holidays", "day", 24, 25}, {"holidays", "month", 24, 12}, {"holidays", "year", 24, 26},
+		{"control_timers", "a_on", 1, 1},
+		{"control_timers", "a_on", 4, 1234},
+		{"control_timers", "a_off", 4, 2359},
+		{"control_timers", "a_on_days", 4, []int{1}},  // Sunday
+		{"control_timers", "a_off_days", 4, []int{2}}, // Monday
+		{"control_timers", "b_on", 4, 102},
+		{"control_timers", "b_off", 4, 304},
+		{"control_timers", "b_on_days", 4, []int{3}},
+		{"control_timers", "b_off_days", 4, []int{4}},
+		{"messages", "pc_output_4", 1, "a"},
+		{"users", "time_lock", 5, []int{4}},
+	} {
+		got := decode(t, mem, c.res, c.key, c.number)
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("%s %d %s = %v, want %v", c.res, c.number, c.key, got, c.want)
+		}
+	}
+
+	// Writing chime keeps remote test, and the other way round.
+	_, chime := field(t, "zones", "chime")
+	if b, err := chime.Encode([]byte{0x05}, 2.0); err != nil || b[0] != 0x06 {
+		t.Errorf("chime 2 over 05: % x %v", b, err)
+	}
+	// A holiday's day, month and year share two bytes.
+	_, day := field(t, "holidays", "day")
+	if b, err := day.Encode([]byte{0x99, 0x35}, 31.0); err != nil || fmt.Sprintf("%x", b) != "9f35" {
+		t.Errorf("day 31 over 25/12/26: %x %v", b, err)
+	}
+	_, user := field(t, "users", "time_lock")
+	if user.Writable() {
+		t.Error("users' time lock is writable before alarm roadmap 18")
+	}
+}

@@ -65,6 +65,10 @@ gateway:
   # key (no code), only while every area is unset. Does nothing until the memory map knows where
   # the panel keeps chime (alarm roadmap 10).
   chime: false
+  # Lets texecom-dashboard run the panel's own tests from the user menu (bell, strobe, speaker,
+  # walk test) with a panel user's code that has System Tests (alarm roadmap 16). The bell test
+  # is loud and heard outside; bell and speaker tests are refused from 21:00 to 08:00.
+  tests: false
   # [start, end) config addresses never read out or written. These are for a Premier Elite 64,
   # V6.06.02; other panels differ.
   protected:

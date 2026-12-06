@@ -37,7 +37,8 @@ func DefaultTiming() Timing {
 type Keeper struct {
 	Logs      *Logs
 	Snapshots *Snapshots
-	Writes    *Writes // the write journal
+	Writes    *Writes   // the write journal
+	Tests     *TestRuns // panel tests run from the app
 	panel     Panel
 	mem       Reader
 	protected [][2]int // config ranges never kept, besides the map's own secrets
@@ -66,8 +67,12 @@ func Open(dir string, p Panel, mem Reader, protected [][2]int, timing Timing) (*
 	if err != nil {
 		return nil, fmt.Errorf("write journal: %w", err)
 	}
+	tests, err := OpenTestRuns(dir)
+	if err != nil {
+		return nil, fmt.Errorf("test runs: %w", err)
+	}
 	now := time.Now()
-	return &Keeper{Logs: logs, Snapshots: snaps, Writes: writes, panel: p, mem: mem, protected: protected, timing: timing,
+	return &Keeper{Logs: logs, Snapshots: snaps, Writes: writes, Tests: tests, panel: p, mem: mem, protected: protected, timing: timing,
 		log: slog.With("component", "history"), logsAt: now, snapAt: now, reason: "service started",
 		wake: make(chan struct{}, 1)}, nil
 }

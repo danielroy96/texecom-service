@@ -361,7 +361,7 @@ func (s *Server) usersTable(ctx context.Context, p link.Priority) (memmap.Resour
 		return memmap.Resource{}, nil, errors.New("the memory map has no users")
 	}
 	tables := map[string][]byte{}
-	for _, key := range []string{"code", "name", "areas", "options_1", "options_2"} {
+	for _, key := range []string{"code", "name", "areas", "options_1", "options_2", "config"} {
 		f, ok := res.Field(key)
 		if !ok {
 			return memmap.Resource{}, nil, fmt.Errorf("the memory map's users have no %s", key)
@@ -382,10 +382,20 @@ const (
 	optionOmitting  = 3
 )
 
-// checkCode finds the user whose code this is, if they have the option (user options 1: Disarming
-// to unset, Omitting to omit) and every one of the areas. `what` names the action in the log.
-// Every user's code is compared, so the time taken doesn't say how far the search got.
+// configSystemTests is user config's System Tests bit (the user menu's System Tests and Walk Test).
+const configSystemTests = 4
+
+// checkCode finds the user whose code this is, if they have the option in user options 1
+// (Disarming to unset, Omitting to omit) and every one of the areas. `what` names the action in
+// the log.
 func (s *Server) checkCode(ctx context.Context, code string, areas []int, option int, what string) (codeUser, error) {
+	return s.checkCodeFor(ctx, code, areas, "options_1", option, what)
+}
+
+// checkCodeFor finds the user whose code this is, if their `table` (options_1, config) has the
+// bit and they have every one of the areas. Every user's code is compared, so the time taken
+// doesn't say how far the search got.
+func (s *Server) checkCodeFor(ctx context.Context, code string, areas []int, table string, option int, what string) (codeUser, error) {
 	res, tables, err := s.usersTable(ctx, link.High)
 	if err != nil {
 		return codeUser{}, err
@@ -422,7 +432,7 @@ func (s *Server) checkCode(ctx context.Context, code string, areas []int, option
 	case number == 0:
 		s.log.Warn(what + " from the app: the engineer code isn't accepted here")
 		return codeUser{}, errWrongCode
-	case !has("options_1", option):
+	case !has(table, option):
 		s.log.Warn(what+" from the app: this user doesn't have the option", "user", number, "option", option)
 		return codeUser{}, errWrongCode
 	case has("options_2", 7): // Duress code: the app can't raise duress, so it doesn't use one

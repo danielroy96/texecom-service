@@ -83,6 +83,10 @@ type Gateway struct {
 	// Chime lets texecom-dashboard turn chime on and off (POST /v1/areas/{n}/chime), by pressing
 	// the virtual keypad's Chime key, which needs no code.
 	Chime bool `yaml:"chime"`
+	// Tests lets texecom-dashboard run the panel's own tests (bell, strobe, speaker, walk test)
+	// from the user menu, with a panel user's code that has System Tests (POST /v1/tests/{test}/start).
+	// The bell test is loud and can be heard outside.
+	Tests bool `yaml:"tests"`
 	// Config addresses never read out or written, as [start, end) pairs: the UDL password and
 	// user codes. The memory map's secret fields are protected as well.
 	Protected [][2]int `yaml:"protected"`

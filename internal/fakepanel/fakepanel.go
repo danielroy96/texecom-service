@@ -16,6 +16,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,9 +100,19 @@ type Panel struct {
 	// NoOmitMenu makes the Omit key do nothing, as if the panel's omit sequence were different.
 	NoOmitMenu bool
 
-	// The virtual keypad's menu: what's been typed, and whether it's in the Omit menu.
+	// NoUserMenu makes Menu after a code offer only the arming menu, as if the panel's user menu
+	// were reached another way.
+	NoUserMenu bool
+	// Testing is the system test the virtual keypad has running ("bell", "strobe", "speaker",
+	// "walk"), or "".
+	Testing string
+	// TestsRun are the tests started at the virtual keypad, in order.
+	TestsRun []string
+
+	// The virtual keypad's menu: what's been typed, which menu it's in, and the item chosen.
 	typed     []byte
 	menu      string
+	item      int
 	messageAt time.Time
 
 	Received    []int // Connect commands, in order
@@ -286,6 +297,9 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		if p.Alarm || p.ResetRequired {
 			flags[connect.FlagResetRequired] = 1
 		}
+		if p.Testing == "walk" {
+			flags[connect.FlagWalkTest] = 1
+		}
 		reply(flags[body[0]:min(int(body[0])+int(body[1]), len(flags))]...)
 	case connect.CmdGetSystemPower:
 		reply(p.Power...)
@@ -423,14 +437,30 @@ func (p *Panel) codeTyped() bool {
 	return false
 }
 
+// systemTests are the items in the user menu's System Tests, in Down order: the engineer's
+// "Do Bell Test" list from the installation manual (INS176). The user menu's own list isn't
+// known.
+var systemTests = []string{"Test Bell", "Test Strobe", "Test Speaker", "Test Digi", "Test Panel", "LCD Display"}
+
+// userMenu are the user menu's items (INS176's menu table), by number.
+var userMenu = map[int]string{0: "Exit Menu", 1: "View Event Log", 2: "Change Code", 3: "Edit Chime Zones",
+	4: "System Tests", 5: "Walk Test", 6: "Enable Engineer", 7: "Set System Time", 8: "Set System Date", 9: "Override Timers"}
+
 // virtualKey runs the virtual keypad's menus, as far as the simulator knows them: Chime toggles
 // chime (no code); a code then Yes sets the area; a code then Omit opens the Omit menu, where a
 // zone number then Yes omits or reinstates that zone (if it has the Omittable attribute). No
-// leaves a menu. This is the sequence alarm roadmap 09 expects, still to be checked on the real
-// panel.
+// leaves a menu. A code then Menu asks "Do you want Arming Menu ?", Menu again "User Menu ?"
+// (as the installation manual's screens suggest), and Yes opens it; in the user menu a digit picks
+// an item and Yes opens it. System Tests (4) lists tests, Down steps, Yes starts one and Menu
+// stops it; Walk Test (5) asks for areas, then Yes starts it. Menu goes back a level and Reset
+// back to the idle screen. These are the sequences alarm roadmaps 09 and 16 expect, still to be
+// checked on the real panel.
 func (p *Panel) virtualKey(k byte) {
 	p.Message = nil
 	digit := map[byte]byte{0x01: '1', 0x02: '2', 0x03: '3', 0x04: '4', 0x05: '5', 0x06: '6', 0x07: '7', 0x08: '8', 0x09: '9', 0x0A: '0'}
+	if p.userMenuKey(k, digit[k]) {
+		return
+	}
 	switch {
 	case k == 0x14: // Chime
 		p.Live[ChimeAddr] ^= 0x01
@@ -452,9 +482,88 @@ func (p *Panel) virtualKey(k byte) {
 	case k == 0x0D && p.menu == "" && p.codeTyped() && !p.Armed && !p.Exiting: // a code, then Yes: full set
 		p.typed = nil
 		p.arm(connect.ArmFull)
+	case k == 0x0C && p.menu == "" && p.codeTyped() && !p.Armed && !p.Exiting: // a code, then Menu
+		p.menu, p.typed = "ask_arming", nil
 	default: // No, Menu and the rest: back to the start
 		p.menu, p.typed = "", nil
 	}
+}
+
+// userMenuKey handles a key in the arming and user menus; false when the keypad isn't in one.
+func (p *Panel) userMenuKey(k, digit byte) bool {
+	const menu, yes, reset, down, up = 0x0C, 0x0D, 0x15, 0x17, 0x16
+	switch p.menu {
+	case "ask_arming":
+		switch {
+		case k == menu && !p.NoUserMenu:
+			p.menu = "ask_user"
+		case k == yes:
+			p.menu = "arming"
+		default:
+			p.menu = ""
+		}
+	case "ask_user":
+		if k == yes {
+			p.menu, p.item = "user", 0
+		} else {
+			p.menu = ""
+		}
+	case "arming":
+		p.menu = "" // the simulator doesn't run the arming menu
+	case "user":
+		switch {
+		case digit != 0:
+			p.item = int(digit - '0')
+		case k == yes && p.item == 4:
+			p.menu, p.item = "systests", 0
+		case k == yes && p.item == 5:
+			p.menu = "walkareas"
+		case k == menu || k == reset:
+			p.menu = ""
+		}
+	case "systests":
+		switch k {
+		case down:
+			p.item = (p.item + 1) % len(systemTests)
+		case up:
+			p.item = (p.item + len(systemTests) - 1) % len(systemTests)
+		case yes:
+			if key := strings.ToLower(strings.TrimPrefix(systemTests[p.item], "Test ")); slices.Contains([]string{"bell", "strobe", "speaker"}, key) {
+				p.menu, p.Testing = "testing", key
+				p.TestsRun = append(p.TestsRun, key)
+			}
+		case menu:
+			p.menu, p.item = "user", 4
+		case reset:
+			p.menu = ""
+		}
+	case "testing":
+		if k == menu || k == reset || k == yes {
+			p.Testing = ""
+			p.menu = map[bool]string{true: "", false: "systests"}[k == reset]
+		}
+	case "walkareas":
+		switch k {
+		case yes:
+			p.menu, p.Testing = "walking", "walk"
+			p.TestsRun = append(p.TestsRun, "walk")
+			p.addLog(74, 0, 2, 1) // User Walk Test Start
+		case menu:
+			p.menu = "user"
+		case reset:
+			p.menu = ""
+		}
+	case "walking":
+		if k == menu || k == reset {
+			p.Testing = ""
+			p.addLog(74, 0x80, 2, 1) // ... End (a restore)
+			p.menu = map[bool]string{true: "", false: "user"}[k == reset]
+		}
+	default:
+		return false
+	}
+	p.typed = nil
+	return true
 }
 
 // armed ends the exit delay: armed, or part armed.
@@ -517,6 +626,25 @@ func (p *Panel) Screen() []byte {
 	}
 	if p.menu == "omit" {
 		return []byte(fmt.Sprintf("%-16s%-16s", "Omit zones", "Zone: "+string(p.typed)))
+	}
+	screen := func(a, b string) []byte { return []byte(fmt.Sprintf("%-16.16s%-16.16s", a, b)) }
+	switch p.menu {
+	case "ask_arming":
+		return screen("Do you want", "Arming Menu ?")
+	case "ask_user":
+		return screen("Do you want", "User Menu ?")
+	case "arming":
+		return screen("Arming Menu", "Exit Menu")
+	case "user":
+		return screen("Select Option:", fmt.Sprintf("%d %s", p.item, userMenu[p.item]))
+	case "systests":
+		return screen("System Tests", systemTests[p.item])
+	case "testing":
+		return screen(systemTests[p.item], "Active")
+	case "walkareas":
+		return screen("Walk Test Areas", ">A<")
+	case "walking":
+		return screen("Zones that need", "testing: 09 10")
 	}
 	banner := string(bytes.TrimRight(p.Mem[0x1180:0x1190], " "))
 	t := p.Clock()
