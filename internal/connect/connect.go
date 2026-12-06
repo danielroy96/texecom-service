@@ -204,9 +204,11 @@ func OutputLocationName(loc int) string {
 	return fmt.Sprintf("Location %d", loc)
 }
 
-// AreaStates maps AREA message states to Home Assistant alarm_control_panel states.
+// AreaStates maps AREA message states to Home Assistant alarm_control_panel states. 6 follows
+// 4 straight away on the lab's Elite 64 whenever an area part arms (from a keypad or Connect,
+// 2026-12-06), so it's a part-armed state too; it isn't in the decoders this follows.
 var AreaStates = map[byte]string{
-	0: "disarmed", 1: "arming", 2: "pending", 3: "armed_away", 4: "armed_home", 5: "triggered",
+	0: "disarmed", 1: "arming", 2: "pending", 3: "armed_away", 4: "armed_home", 5: "triggered", 6: "armed_home",
 }
 
 func DecodeMessage(payload []byte) Message {
