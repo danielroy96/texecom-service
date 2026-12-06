@@ -37,7 +37,8 @@ func TestControlIsOffByDefault(t *testing.T) {
 func TestArmAndDisarmWithAPanelCode(t *testing.T) {
 	r := start(t, false, "  control: true")
 	code, out := r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full", "by": "Dan"}, token)
-	if code != 200 || out["exit_seconds"] != 30.0 {
+	// The lab panel's remote arming is Instant (System config 58), so no exit time.
+	if code != 200 || out["exit_seconds"] != 0.0 {
 		t.Fatalf("arm: %d %v", code, out)
 	}
 	testutil.Eventually(t, 5*time.Second, "armed", func() bool { return areaState(t, r) == "armed_away" })
@@ -216,5 +217,15 @@ func TestLiveReadsHideTypedCodes(t *testing.T) {
 	}
 	if data := out["data"].(string); data[2*0xF:2*0x17] != "0000000000000000" {
 		t.Errorf("typed code read out: %s", data)
+	}
+}
+
+// With remote arming Timed (System config 58 clear), the app counts down the area's exit delay.
+func TestArmWithTimedRemoteArming(t *testing.T) {
+	r := start(t, false, "  control: true")
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Mem[0x1070+58/8] &^= 1 << (58 % 8) })
+	code, out := r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full", "by": "Dan"}, token)
+	if code != 200 || out["exit_seconds"] != 30.0 {
+		t.Fatalf("arm: %d %v", code, out)
 	}
 }

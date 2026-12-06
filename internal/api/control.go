@@ -286,6 +286,20 @@ func (s *Server) exitSeconds(ctx context.Context, area int) (int, error) {
 	if !ok {
 		return 0, errors.New("no exit time")
 	}
+	// System config 58: remote arming (Connect's, so the app's) is Timed (the area's exit delay)
+	// or Instant. The lab panel's is Instant ("Rem. Arm Instant" at the keypad, 2026-12-06), so
+	// there's no exit time to count down.
+	if cfg, ok := m.Resource("system_config"); ok {
+		if rf, ok := cfg.Field("remote_arming"); ok {
+			rb, err := s.mem.Read(ctx, link.Normal, rf.Addr(0), rf.Size, CacheAge)
+			if err != nil {
+				return 0, err
+			}
+			if v, _ := rf.Decode(rb).(int); v == 1 {
+				return 0, nil
+			}
+		}
+	}
 	b, err := s.mem.Read(ctx, link.Normal, f.Addr(i), f.Size, CacheAge)
 	if err != nil {
 		return 0, err
