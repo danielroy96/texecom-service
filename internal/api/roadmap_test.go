@@ -271,3 +271,30 @@ func TestWritesAreJournalled(t *testing.T) {
 		t.Errorf("an unchanged write was journalled: %v", out)
 	}
 }
+
+// Task 12: a journalled write can be undone, only while the panel still holds what it sent.
+func TestUndoAWrite(t *testing.T) {
+	r := startWith(t, fastHistory, true)
+	if code, _ := r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall door"}}, token); code != 200 {
+		t.Fatalf("write: %d", code)
+	}
+	code, out := r.call(t, "POST", "/v1/writes/1/undo", map[string]any{"by": "test"}, token)
+	if code != 200 {
+		t.Fatalf("undo: %d %v", code, out)
+	}
+	if _, item := r.get(t, "/v1/config/zones/9?fresh=1"); item["values"].(map[string]any)["name"] != "Front Door" {
+		t.Errorf("after the undo: %v", item["values"])
+	}
+	_, j := r.get(t, "/v1/writes")
+	ws := j["writes"].([]any)
+	if len(ws) != 2 || ws[0].(map[string]any)["undo_of"] != 1.0 || ws[0].(map[string]any)["by"] != "test" {
+		t.Errorf("journal: %v", ws)
+	}
+	// Undoing it again: the panel no longer holds what write 1 sent.
+	if code, out := r.call(t, "POST", "/v1/writes/1/undo", map[string]any{}, token); code != 409 || out["code"] != "changed_since" {
+		t.Errorf("second undo: %d %v", code, out)
+	}
+	if code, _ := r.call(t, "POST", "/v1/writes/99/undo", map[string]any{}, token); code != 404 {
+		t.Errorf("no such write: %d", code)
+	}
+}

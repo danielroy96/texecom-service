@@ -98,7 +98,7 @@ arm suites resource until they're found. The keypad lists the area timers Exit, 
 | 0x43E8 | 1 × 50 | Time lock or door control: user 4 has bit 5 set | located |
 | 0x18B0 | 2 × 50 | Time lock / door control (all zero) | located |
 | 0x5E4A | 3 × 8 | A second code table, all unprogrammed (`FF EE DD`): probably the banned-code list | located, **secret** |
-| 0x5AE4 | 1 × 50 | The user type last chosen at the keypad: `FF` for users 0 and 1, `02` Manager, `03` Standard, `00` never chosen (user 4, set up as Standard). Saving a type writes it along with that type's options and config | located (2026-12-05) |
+| 0x5AE4 | 1 × 50 | The user type last chosen at the keypad: `FF` for users 0 and 1, `02` Manager, `03` Standard, `00` never chosen (user 4, set up as Standard). Saving a type writes it along with that type's options and config | verified, read-only (2026-12-05; `type_chosen`) |
 
 **Setup Users, checked at the keypad, 2026-12-05** (alarm roadmap 11), on user 5 (no code, no
 name). Setup Users opens on the first free user ("User005:"); Yes shows "Enter User Code", and

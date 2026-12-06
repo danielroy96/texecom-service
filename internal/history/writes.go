@@ -24,6 +24,7 @@ type Write struct {
 	Old      string   `json:"old"` // hex
 	New      string   `json:"new"` // hex
 	By       string   `json:"by,omitempty"`
+	UndoOf   int64    `json:"undo_of,omitempty"` // the write this one undid
 }
 
 // Writes is the write journal, writes.jsonl in data_dir.
@@ -78,6 +79,18 @@ func (w *Writes) Add(e Write) (Write, error) {
 	w.next++
 	w.all = append(w.all, e)
 	return e, nil
+}
+
+// Get is one write by its ID.
+func (w *Writes) Get(id int64) (Write, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, e := range w.all {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return Write{}, false
 }
 
 // List is every write, newest first.

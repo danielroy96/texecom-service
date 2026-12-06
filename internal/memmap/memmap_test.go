@@ -380,6 +380,11 @@ func TestUserFieldsMatchTheKeypad(t *testing.T) {
 			t.Errorf("%s: status %v, writable %v; want verified and read-only", c.key, f.Status, f.Writable())
 		}
 	}
+	// The type last chosen at the keypad: user 5's went 00 -> 03 when Standard was saved.
+	r, f := field(t, "users", "type_chosen")
+	if i, _ := r.Index(5); f.Addr(i) != 0x5AE9 || f.Writable() || f.Decode([]byte{3}) != 3 {
+		t.Errorf("type_chosen: %#x, writable %v", f.Addr(i), f.Writable())
+	}
 }
 
 // Keypad Setup on keypad 1, 2026-12-05: zone mapping Z1 063 and Z2 064 (saved together once Z2 is

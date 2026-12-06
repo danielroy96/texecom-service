@@ -202,6 +202,12 @@ func users() Resource {
 		{Key: "config", Label: "User config", Kind: Bitmask, Base: 0x43B6, Stride: 1, Size: 1, Status: Verified, ReadOnly: true,
 			Section: "Options", Options: config,
 			Help: "The User menu options this user can reach. Change timers covers overriding and altering timers, part arms, holiday dates and phone numbers. Engineer access: can let an engineer, or remote UDL, in."},
+		// Seen on 2026-12-05: saving Standard on user 5 at the keypad wrote 0x5AE9 00 -> 03. Read-only: it
+		// only records what the keypad was last told; the options above are what count.
+		{Key: "type_chosen", Label: "Type last chosen at the keypad", Kind: Enum, Base: 0x5AE4, Stride: 1, Size: 1,
+			Status: Verified, ReadOnly: true, Section: "User",
+			Options: []Option{{0, "Never chosen"}, {2, "Manager"}, {3, "Standard"}, {255, "Fixed (engineer, master)"}},
+			Help:    "The user type last picked on the keypad's Setup Users menu. 0 means it was never picked there."},
 	}}
 }
 

@@ -18,6 +18,7 @@
 //	                                archive when data_dir is set (?from, ?to, ?limit, ?cursor; ?fresh=1
 //	                                reads the panel first), else straight from the panel
 //	GET   /v1/writes                the write journal: every write's old and new bytes (data_dir)
+//	POST  /v1/writes/{id}/undo      {"by": "<who>"}: put a write's old bytes back, if nothing's changed since
 //	GET   /v1/snapshots             config snapshots, newest first (data_dir)
 //	POST  /v1/snapshots             take one now
 //	GET   /v1/snapshots/{a}/diff/{b} what changed between two, decoded through the memory map
@@ -202,6 +203,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/log", auth(s.getLog))
 	mux.HandleFunc("GET /v1/snapshots", auth(s.listSnapshots))
 	mux.HandleFunc("GET /v1/writes", auth(s.listWrites))
+	mux.HandleFunc("POST /v1/writes/{id}/undo", auth(s.undoWrite))
 	mux.HandleFunc("POST /v1/snapshots", auth(s.takeSnapshot))
 	mux.HandleFunc("GET /v1/snapshots/{a}/diff/{b}", auth(s.diffSnapshots))
 	mux.HandleFunc("GET /v1/alerts", auth(s.getAlerts))
@@ -919,6 +921,97 @@ func (s *Server) listWrites(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"writes": h.Writes.List()})
+	return nil
+}
+
+// undoWrite puts back the bytes a journalled write replaced, with the same checks as a PATCH:
+// writes on, every area disarmed, the fields still writable, and the panel still holding exactly
+// what that write sent (so a later change, from the app or the keypad, is never overwritten).
+// The undo is journalled too.
+func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
+	h, err := s.history()
+	if err != nil {
+		return err
+	}
+	if !s.writes {
+		return httpError{http.StatusForbidden, "writes are turned off (gateway.writes in config.yml)", nil}
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return httpError{http.StatusBadRequest, "bad write id", nil}
+	}
+	e, ok := h.Writes.Get(id)
+	if !ok {
+		return httpError{http.StatusNotFound, "no such write", nil}
+	}
+	var body struct {
+		By string `json:"by"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	old, err1 := hex.DecodeString(e.Old)
+	sent, err2 := hex.DecodeString(e.New)
+	if err1 != nil || err2 != nil || len(old) != len(sent) || len(old) == 0 {
+		return httpError{http.StatusInternalServerError, "that journal entry can't be read", nil}
+	}
+	m, err := s.memmap()
+	if err != nil {
+		return err
+	}
+	res, ok := m.Resource(e.Resource)
+	if !ok {
+		return httpError{http.StatusConflict, "the memory map no longer has " + e.Resource, nil}
+	}
+	i, ok := res.Index(e.Number)
+	if !ok {
+		return httpError{http.StatusConflict, "the memory map no longer has that item", nil}
+	}
+	for _, key := range e.Fields {
+		f, ok := res.Field(key)
+		if !ok || !f.Writable() || f.Addr(i) > e.Address || f.Addr(i)+f.Size < e.Address+len(old) {
+			return httpError{http.StatusForbidden, key + " can't be changed now", nil}
+		}
+	}
+	if s.overlapsProtected(e.Address, len(old)) {
+		return httpError{http.StatusForbidden, "that address is protected", nil}
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	ctx := r.Context()
+	idle, err := s.panel.PanelIdle(ctx)
+	if err != nil {
+		return err
+	}
+	if !idle {
+		return httpError{http.StatusLocked, "an area is armed, arming, in entry or in alarm", nil}
+	}
+	current, err := s.mem.Read(ctx, link.High, e.Address, len(old), 0)
+	if err != nil {
+		return err
+	}
+	if string(current) != string(sent) {
+		return httpError{http.StatusConflict, "the panel has changed since that write, so it wasn't undone",
+			map[string]any{"code": "changed_since", "current": fmt.Sprintf("%x", current)}}
+	}
+	u, err := h.Writes.Add(history.Write{Resource: e.Resource, Number: e.Number, Fields: e.Fields,
+		Address: e.Address, Old: e.New, New: e.Old, By: who(body.By), UndoOf: e.ID})
+	if err != nil {
+		return httpError{http.StatusInternalServerError, "couldn't record the undo, so it wasn't sent: " + err.Error(), nil}
+	}
+	s.log.Info("undoing a write", "id", e.ID, "as", u.ID, "resource", e.Resource, "number", e.Number, "by", u.By)
+	if err := s.mem.Write(ctx, e.Address, old); err != nil {
+		return err
+	}
+	after, err := s.mem.Read(ctx, link.High, e.Address, len(old), 0)
+	if err != nil {
+		return err
+	}
+	if string(after) != string(old) {
+		return httpError{http.StatusInternalServerError, fmt.Sprintf("the panel didn't keep the undo at %#06x", e.Address), nil}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "undo": u})
 	return nil
 }
 
