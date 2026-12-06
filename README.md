@@ -123,7 +123,7 @@ It starts only when `GATEWAY_TOKEN` is set. Every request except `/healthz` need
 - **Chime and keypad messages** are only sent while every area is unset. Chime presses the Chime key (no code) and reads the result back; messages need `gateway.keypad`.
 - **Resets and the clock have their own switches** (`gateway.reset`, `gateway.clock`), off by default, and are logged. A reset only goes to an area that's unset and wants one. The clock is set to the server's time, never one the client sends, and only while every area is unset.
 
-Not built yet: switching PC Control outputs (their place in the Elite 64's live memory isn't known), and the follow-up commands Wintex sends after some writes (`U 01` after zone changes, a "Site Data Changed" log entry). Check whether the panel needs them before turning on writes to zone types.
+Not built yet: switching PC Control outputs (their place in the Elite 64's live memory isn't known), and the follow-up commands Wintex sends after some writes (`U 01` after zone changes, a "Site Data Changed" log entry). On 2026-12-06 the panel showed UDL writes at once without them: a zone's text at the keypad's Zone Setup, and area A's exit delay on its Timers screen, even when written while an engineer was in the menu. Whether a zone *type* change takes effect without `U 01`, and whether a new exit delay is used when arming, is still to be checked at home.
 
 ## History (`data_dir`)
 
