@@ -1,6 +1,9 @@
 package api
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCodeDigits(t *testing.T) {
 	for raw, want := range map[string]string{
@@ -25,5 +28,21 @@ func TestCodeLayout(t *testing.T) {
 		if got := codeLayout([]byte(raw)); got != want {
 			t.Errorf("% x: %q, want %q", raw, got, want)
 		}
+	}
+}
+
+func TestMatchLayout(t *testing.T) {
+	for raw, want := range map[string]string{
+		"\xF7\x05\x09": "right-aligned, pad F, zero 0",
+		"\x07\x05\x09": "right-aligned, pad 0, zero 0",
+		"\x7A\x5A\x9D": "left-aligned, pad D, zero A",
+		"\x07\x05\xD9": "left-aligned, pad D, zero 0, nibbles swapped",
+	} {
+		if got, ok := matchLayout([]byte(raw), "70509"); !ok || !strings.Contains(got, want) {
+			t.Errorf("% x: %q %v, want %q", raw, got, ok, want)
+		}
+	}
+	if _, ok := matchLayout([]byte("\x12\x34\x5D"), "70509"); ok {
+		t.Error("another code matched")
 	}
 }

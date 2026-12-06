@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -64,6 +65,71 @@ func codeLayout(b []byte) string {
 		}
 	}
 	return sb.String()
+}
+
+// matchLayout tries the plausible ways the panel might store a code (left- or right-aligned in
+// six nibbles; padded with one filler nibble, 0 or A-F, or the unprogrammed FF EE DD pattern; 0 as
+// 0 or as A; nibbles swapped within each byte) against stored bytes, and names the one that's
+// exactly equal (all of them, since several can give the same bytes).
+func matchLayout(stored []byte, code string) (string, bool) {
+	var found []string
+	pads := []struct {
+		name string
+		nib  func(i int) byte
+	}{{"FFEEDD", func(i int) byte { return []byte{0xF, 0xF, 0xE, 0xE, 0xD, 0xD}[i] }}}
+	for p := byte(0); p <= 0xF; p++ {
+		if p == 0 || p >= 0xA {
+			pad := p
+			pads = append(pads, struct {
+				name string
+				nib  func(i int) byte
+			}{strings.ToUpper(strconv.FormatInt(int64(pad), 16)), func(int) byte { return pad }})
+		}
+	}
+	for _, right := range []bool{false, true} {
+		for _, pad := range pads {
+			for _, zero := range []byte{0x0, 0xA} {
+				for _, swap := range []bool{false, true} {
+					nibs := make([]byte, 6)
+					for i := range nibs {
+						nibs[i] = pad.nib(i)
+					}
+					start := 0
+					if right {
+						start = 6 - len(code)
+					}
+					for i, c := range code {
+						d := byte(c - '0')
+						if d == 0 {
+							d = zero
+						}
+						nibs[start+i] = d
+					}
+					b := make([]byte, 3)
+					for i := range b {
+						hi, lo := nibs[2*i], nibs[2*i+1]
+						if swap {
+							hi, lo = lo, hi
+						}
+						b[i] = hi<<4 | lo
+					}
+					if subtle.ConstantTimeCompare(b, stored) == 1 {
+						name := fmt.Sprintf("pad %s, zero %X", pad.name, zero)
+						if right {
+							name = "right-aligned, " + name
+						} else {
+							name = "left-aligned, " + name
+						}
+						if swap {
+							name += ", nibbles swapped"
+						}
+						found = append(found, name)
+					}
+				}
+			}
+		}
+	}
+	return strings.Join(found, "; "), len(found) > 0
 }
 
 // codesClash reports whether two codes can't both be used: the same, or one the start of the other.
@@ -183,6 +249,16 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": n, "changed": false, "set": code != "",
 			"same_layout": subtle.ConstantTimeCompare(old, data) == 1, "stored_as": codeLayout(old)})
 		return nil
+	}
+	// Not readable as this code, but maybe a layout codeDigits doesn't know yet: try each
+	// plausible one of the code typed, byte for byte. A match is reported and nothing is written
+	// (the caller typed the code, so naming its layout tells them nothing new).
+	if code != "" {
+		if name, ok := matchLayout(old, code); ok {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": n, "changed": false, "set": true,
+				"same_layout": false, "stored_as": codeLayout(old), "layout": name})
+			return nil
+		}
 	}
 	if len(code) == 4 || len(code) == 5 {
 		if !WriteShortCodes {
