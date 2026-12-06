@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -242,5 +243,31 @@ func TestClockSettingOffByDefault(t *testing.T) {
 	}
 	if code, _ := r.call(t, "POST", "/v1/clock", map[string]any{}, token); code != 403 {
 		t.Errorf("set: %d", code)
+	}
+}
+
+// Task 12: every write is journalled, with the bytes before and after, before it's sent.
+func TestWritesAreJournalled(t *testing.T) {
+	r := startWith(t, fastHistory, true)
+	code, _ := r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{
+		"values": map[string]any{"name": "Hall door"}, "expect": map[string]any{"name": "Front Door"}, "by": "test"}, token)
+	if code != 200 {
+		t.Fatalf("write: %d", code)
+	}
+	_, out := r.get(t, "/v1/writes")
+	ws := out["writes"].([]any)
+	if len(ws) != 1 {
+		t.Fatalf("journal: %v", out)
+	}
+	w := ws[0].(map[string]any)
+	if w["resource"] != "zones" || w["number"] != 9.0 || w["by"] != "test" ||
+		!strings.HasPrefix(w["old"].(string), "46726f6e7420446f6f72") || // "Front Door"
+		!strings.HasPrefix(w["new"].(string), "48616c6c20646f6f72") { // "Hall door"
+		t.Errorf("journal entry: %v", w)
+	}
+	// Writing the same value again changes nothing, so it isn't journalled.
+	r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall door"}}, token)
+	if _, out := r.get(t, "/v1/writes"); len(out["writes"].([]any)) != 1 {
+		t.Errorf("an unchanged write was journalled: %v", out)
 	}
 }

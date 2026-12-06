@@ -81,7 +81,8 @@ It starts only when `GATEWAY_TOKEN` is set. Every request except `/healthz` need
 | `GET /v1/schema` | Resources and fields: kinds, options, ranges, help, status, `writable` |
 | `GET /v1/config/{resource}` | Every item, decoded: `{"items": [{"number": 9, "values": {"name": "Front Door", "type": 1, …}}]}` |
 | `GET /v1/config/{resource}/{n}` | One item. Add `?fresh=1` to skip the 1-minute cache |
-| `PATCH /v1/config/{resource}/{n}` | `{"values": {"name": "Hall door"}, "expect": {"name": "Front Door"}}` → the item as it now reads, with `"changed"` |
+| `PATCH /v1/config/{resource}/{n}` | `{"values": {"name": "Hall door"}, "expect": {"name": "Front Door"}, "by": "<who>"}` → the item as it now reads, with `"changed"`. With `data_dir`, each write is journalled (old and new bytes) before it's sent, and refused if it can't be |
+| `GET /v1/writes` | The write journal, newest first: `{"id", "time", "resource", "number", "fields", "address", "old", "new", "by"}` (bytes as hex), so any write can be undone exactly |
 | `GET /v1/log?log=system` | One of the panel's logs (`system`, `mandatory`, `alarm`: the schema lists them), newest first. With `data_dir` it's served from the archive (`"archive": true`), a page at a time: `?limit=` (default 200), `?cursor=` (the last page's `next`), `?from=`/`?to=` (panel time, `YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS`, inclusive), `?fresh=1` to read the panel first. Each entry says whether the panel still holds it (`on_panel`), and the reply says when the log was last read (`read_at`). Without `data_dir`, it's read from the panel each time; the alarm log has no pointer, so `"ordered": false` |
 | `GET /v1/snapshots` | Config snapshots, newest first: `{"id", "taken", "reason", "panel", "firmware"}` |
 | `POST /v1/snapshots` | Read the whole of config memory now (about a minute on the real panel) and keep it if anything changed: `{"snapshot", "new"}` |
@@ -130,6 +131,8 @@ With `data_dir` set (`/data` in the image, a volume on the lab VM), the service 
 
 - **`log.jsonl`, the event log archive.** Every event Connect pushes is appended as it happens. On start (once UDL answers), and daily, all three logs are read from the panel and merged in. Entries match on (log, panel time, code, parameter, areas), counted, so an event the panel logs twice in a second is kept twice, and a restart neither loses nor repeats anything. A UDL login can add a "Download Start" to the panel's log, so that's about one a day.
 - **`snapshots/`, config snapshots.** All 32 KB of config memory, with every secret (the memory map's secret fields, its protected ranges and `gateway.protected`) and the logs zeroed, taken on start, daily, and 20 s after the panel logs "Site Data Changed" or "Installer Programming End". One is only kept when it differs from the last. The reads run at low priority, so arming never waits on them.
+
+- **`writes.jsonl`, the write journal.** Every write to config memory, with the bytes before and after and who asked, synced to disk before the write is sent.
 
 - **`zone-activity.json`, zone activations.** Counted from Connect's live zone events: how many times each zone has gone active, and when it was last active or in tamper, since `since`. Written every 30 s when it's changed. Without `data_dir` the counts start again with the service.
 

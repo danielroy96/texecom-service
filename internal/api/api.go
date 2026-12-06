@@ -17,6 +17,7 @@
 //	GET   /v1/log[?log=key]         one of the panel's logs (schema "logs"), newest first: from the
 //	                                archive when data_dir is set (?from, ?to, ?limit, ?cursor; ?fresh=1
 //	                                reads the panel first), else straight from the panel
+//	GET   /v1/writes                the write journal: every write's old and new bytes (data_dir)
 //	GET   /v1/snapshots             config snapshots, newest first (data_dir)
 //	POST  /v1/snapshots             take one now
 //	GET   /v1/snapshots/{a}/diff/{b} what changed between two, decoded through the memory map
@@ -200,6 +201,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/keypad", auth(s.pressKey))
 	mux.HandleFunc("GET /v1/log", auth(s.getLog))
 	mux.HandleFunc("GET /v1/snapshots", auth(s.listSnapshots))
+	mux.HandleFunc("GET /v1/writes", auth(s.listWrites))
 	mux.HandleFunc("POST /v1/snapshots", auth(s.takeSnapshot))
 	mux.HandleFunc("GET /v1/snapshots/{a}/diff/{b}", auth(s.diffSnapshots))
 	mux.HandleFunc("GET /v1/alerts", auth(s.getAlerts))
@@ -489,6 +491,7 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
 		Values map[string]any `json:"values"`
 		Expect map[string]any `json:"expect"`
+		By     string         `json:"by"` // who asked, for the write journal
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
@@ -569,6 +572,21 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		changed++
+		// Journal it first (with data_dir): a write that couldn't be undone isn't sent.
+		if s.History != nil && s.History.Writes != nil {
+			var keys []string
+			for _, key := range sortedKeys(body.Values) {
+				if fields[key].Addr(i) == addr {
+					keys = append(keys, key)
+				}
+			}
+			e, err := s.History.Writes.Add(history.Write{Resource: res.Key, Number: res.First + i, Fields: keys,
+				Address: addr, Old: fmt.Sprintf("%x", p.old), New: fmt.Sprintf("%x", p.data), By: who(body.By)})
+			if err != nil {
+				return httpError{http.StatusInternalServerError, "couldn't record the write, so it wasn't sent: " + err.Error(), nil}
+			}
+			s.log.Info("write journalled", "id", e.ID)
+		}
 		s.log.Info("writing", "resource", res.Key, "number", res.First+i, "address", fmt.Sprintf("%#06x", addr), "bytes", len(p.data))
 		if err := s.mem.Write(ctx, addr, p.data); err != nil {
 			return err
@@ -890,6 +908,18 @@ func validPanelTime(v string) bool {
 		}
 	}
 	return false
+}
+
+// ----------------------------------------------------------------------------- writes
+
+// listWrites is the write journal, newest first: each write's old and new bytes.
+func (s *Server) listWrites(w http.ResponseWriter, r *http.Request) error {
+	h, err := s.history()
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"writes": h.Writes.List()})
+	return nil
 }
 
 // ----------------------------------------------------------------------------- snapshots
