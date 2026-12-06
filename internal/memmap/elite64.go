@@ -257,7 +257,7 @@ func users() Resource {
 		{Key: "name", Label: "User name text", Kind: Text, Base: 0x4000, Stride: 8, Size: 8, Status: Verified,
 			Section: "User", Help: "Shown when the code is used and in the log. User 0 is the engineer and user 1 the master user."},
 		{Key: "code", Label: "User code", Kind: Secret, Base: 0x4190, Stride: 3, Size: 3, Status: Verified,
-			Section: "User", IsSet: codeSet, Help: "Never shown: only whether one is set."},
+			Section: "User", IsSet: CodeSet, Help: "Never shown: only whether one is set."},
 		{Key: "keyfob", Label: "Keyfob", Kind: Secret, Base: 0x4226, Stride: 4, Size: 4, Status: Inferred,
 			Section: "User", IsSet: func(b []byte) bool { return !bytes.Equal(b, []byte{0xFF, 0xFF, 0xFF, 0xFF}) },
 			Help: "Whether a Ricochet keyfob (SmartKey) is learned to this user. The fob's ID is never shown."},
@@ -414,8 +414,9 @@ func tones() []Option {
 		{5, "Entry tones"}, {6, "Exit tones"}, {7, "Chime tones"}}
 }
 
-// codeSet: an unprogrammed code is FF EE DD (pialarm's Wintex captures), or blank memory.
-func codeSet(b []byte) bool {
+// An unprogrammed code is FF EE DD (pialarm's Wintex captures), or blank memory.
+// CodeSet reports whether stored code bytes hold a code (not one of the unprogrammed patterns).
+func CodeSet(b []byte) bool {
 	for _, empty := range [][]byte{{0xFF, 0xEE, 0xDD}, {0xFF, 0xFF, 0xFF}, {0, 0, 0}} {
 		if bytes.Equal(b, empty) {
 			return false

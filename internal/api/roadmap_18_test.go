@@ -76,6 +76,17 @@ func TestSetUserCode(t *testing.T) {
 		}
 	}
 
+	// A code the panel already holds in another layout (as if set at the keypad, with 0 as A) is
+	// left alone, and the reply says how it's stored.
+	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Mem[0x4190+3*7:], []byte{0x7A, 0x5A, 0x9D}) })
+	code, out = set(7, "70509", "5678")
+	if code != 200 || out["changed"] != false || out["same_layout"] != false || out["stored_as"] != "dAdAdD" || userCode(r, 7) != "7a5a9d" {
+		t.Errorf("keypad's layout: %d %v, stored %s", code, out, userCode(r, 7))
+	}
+	if code, out := set(7, "70509", "5678"); code != 200 || out["changed"] != false {
+		t.Errorf("again: %d %v", code, out)
+	}
+
 	// The journal says a code changed, with no bytes, and won't undo it.
 	_, wr := r.get(t, "/v1/writes")
 	writes, _ := wr["writes"].([]any)

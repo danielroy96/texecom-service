@@ -7,9 +7,11 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/memmap"
 )
 
 // Setting a user's code from the app (alarm roadmap 18), behind gateway.codes and gateway.writes.
@@ -40,6 +42,22 @@ func encodeCode(code string) []byte {
 		nibs[i] = byte(c - '0')
 	}
 	return []byte{nibs[0]<<4 | nibs[1], nibs[2]<<4 | nibs[3], nibs[4]<<4 | nibs[5]}
+}
+
+// codeLayout describes a stored code's nibbles without its digits: d for a digit 0-9, and the hex
+// of anything else (A, or the filler D, E, F). "ddddDD" is a 4-digit code.
+func codeLayout(b []byte) string {
+	var sb strings.Builder
+	for _, c := range b {
+		for _, nib := range []byte{c >> 4, c & 0x0F} {
+			if nib <= 9 {
+				sb.WriteByte('d')
+			} else {
+				sb.WriteString(strings.ToUpper(strconv.FormatInt(int64(nib), 16)))
+			}
+		}
+	}
+	return sb.String()
 }
 
 // codesClash reports whether two codes can't both be used: the same, or one the start of the other.
@@ -152,8 +170,12 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	addr := codeField.Addr(i)
 	old := table[addr-lo : addr-lo+codeField.Size]
 	data := encodeCode(code)
-	if subtle.ConstantTimeCompare(old, data) == 1 {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": n, "changed": false, "set": code != ""})
+	// Already this code, however the panel laid it out (a code set at the keypad): leave it, and
+	// say how it's stored. The caller typed the code, so its layout tells them nothing new; it's
+	// how encodeCode is checked against the keypad's own.
+	if held := codeDigits(old); subtle.ConstantTimeCompare([]byte(held), []byte(code)) == 1 && (code != "" || !memmap.CodeSet(old)) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": n, "changed": false, "set": code != "",
+			"same_layout": subtle.ConstantTimeCompare(old, data) == 1, "stored_as": codeLayout(old)})
 		return nil
 	}
 	if s.History != nil && s.History.Writes != nil {
