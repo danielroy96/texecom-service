@@ -414,43 +414,52 @@ func tones() []Option {
 		{5, "Entry tones"}, {6, "Exit tones"}, {7, "Chime tones"}}
 }
 
-// A user code is 3 bytes. A 4-digit code is a digit a nibble, high nibble first, then DD (checked
-// at the keypad on the Elite 64, V6.06.02, 2026-12-07). Set at the keypad, a 5-digit code is laid
-// out dd dd Dd and a 6-digit one dd dd dd, but not with the digits in typed order, nor with the
-// third byte's nibbles swapped as read here for now (alarm roadmap 18): which digit goes where is
-// still being found, so the app only writes 4-digit codes.
-func codeNibbles(b []byte) []byte {
-	return []byte{b[0] >> 4, b[0] & 0xF, b[1] >> 4, b[1] & 0xF, b[2] & 0xF, b[2] >> 4}
-}
+// A user code is 3 bytes. The last four digits are the first two bytes, a digit a nibble, high
+// nibble first; any digits before them (a 5- or 6-digit code) are the third byte, right-aligned
+// behind the D filler. So 1234 is 12 34 DD, 51234 is 12 34 D5 and 561234 is 12 34 56; FF EE DD
+// is unprogrammed. Found on the Elite 64 (V6.06.02) on 2026-12-07 with codes of 4, 5 and 6
+// digits set at the keypad (alarm roadmap 18, /v1/codes/probe).
 
 // CodeDigits reads stored code bytes as the code's digits: "" for an unprogrammed code, or for
-// bytes that aren't a code (a digit after the filler).
+// bytes that aren't a code.
 func CodeDigits(b []byte) string {
 	if len(b) != 3 {
 		return ""
 	}
-	var out []byte
-	for i, n := range codeNibbles(b) {
-		if n > 9 {
-			for _, rest := range codeNibbles(b)[i:] {
-				if rest <= 9 {
-					return ""
-				}
-			}
-			break
+	digit := func(n byte) bool { return n <= 9 }
+	last4 := []byte{b[0] >> 4, b[0] & 0xF, b[1] >> 4, b[1] & 0xF}
+	var lead []byte
+	switch hi, lo := b[2]>>4, b[2]&0xF; {
+	case hi == 0xD && lo == 0xD:
+	case hi == 0xD && digit(lo):
+		lead = []byte{lo}
+	case digit(hi) && digit(lo):
+		lead = []byte{hi, lo}
+	default:
+		return ""
+	}
+	out := make([]byte, 0, 6)
+	for _, n := range append(lead, last4...) {
+		if !digit(n) {
+			return ""
 		}
 		out = append(out, '0'+n)
 	}
 	return string(out)
 }
 
-// EncodeCode lays out a code of up to 6 digits as the panel stores it; "" is unprogrammed.
+// EncodeCode lays out a code of 4 to 6 digits as the panel stores it; "" is unprogrammed.
 func EncodeCode(code string) []byte {
-	nibs := []byte{0xF, 0xF, 0xE, 0xE, 0xD, 0xD}
-	for i, c := range code {
-		nibs[i] = byte(c - '0')
+	if code == "" {
+		return []byte{0xFF, 0xEE, 0xDD}
 	}
-	return []byte{nibs[0]<<4 | nibs[1], nibs[2]<<4 | nibs[3], nibs[5]<<4 | nibs[4]}
+	n := len(code)
+	d := func(i int) byte { return code[i] - '0' }
+	lead := []byte{0xD, 0xD}
+	for i := range n - 4 { // right-aligned behind the filler
+		lead[2-(n-4)+i] = d(i)
+	}
+	return []byte{d(n-4)<<4 | d(n-3), d(n-2)<<4 | d(n-1), lead[0]<<4 | lead[1]}
 }
 
 // An unprogrammed code is FF EE DD (pialarm's Wintex captures), or blank memory.

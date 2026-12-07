@@ -33,7 +33,7 @@ func TestSetUserCode(t *testing.T) {
 			t.Errorf("user %d: %d %v", u, code, out)
 		}
 	}
-	for _, c := range []any{"123", "1234567", "12a4", nil, "13579", "135790"} { // 5 and 6 digits: not yet
+	for _, c := range []any{"123", "1234567", "12a4", nil} {
 		if code, _ := set(5, c, "5678"); code != 400 {
 			t.Errorf("code %v: %d", c, code)
 		}
@@ -70,7 +70,7 @@ func TestSetUserCode(t *testing.T) {
 		}
 	}
 	// "" clears.
-	for _, c := range []struct{ code, want string }{{"8642", "8642dd"}, {"2580", "2580dd"}, {"", "ffeedd"}} {
+	for _, c := range []struct{ code, want string }{{"8642", "8642dd"}, {"97531", "7531d9"}, {"864209", "420986"}, {"", "ffeedd"}} {
 		if code, out := set(6, c.code, "5678"); code != 200 || userCode(r, 6) != c.want {
 			t.Errorf("code %q: %d %v, stored %s", c.code, code, out, userCode(r, 6))
 		}

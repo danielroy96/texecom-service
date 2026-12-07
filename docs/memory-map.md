@@ -92,7 +92,7 @@ arm suites resource until they're found. The keypad lists the area timers Exit, 
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
 | 0x4000 | 8 × 50 | Name | verified |
-| 0x4190 | 3 × 50 | Code. Test codes of 4, 5 and 6 digits (each with a 0) set at the keypad on 2026-12-07 and read with `/v1/codes/probe` (which never returns a digit): a 4-digit code is a digit a nibble, in order, then `DD` (0 as 0); a 5-digit one is laid out `dd dd Dd` and a 6-digit one `dd dd dd`, but not in typed order (nor reversed, aligned otherwise or nibble-swapped), so which digit goes where is still being found. Nothing else in config memory changed (snapshots identical), and no other copy of a code turned up. Delete User at the keypad only clears the code | verified, **secret** |
+| 0x4190 | 3 × 50 | Code. Test codes of 4, 5 and 6 digits (each with a 0) set at the keypad on 2026-12-07 and read with `/v1/codes/probe` (which never returns a digit): the **last four digits** are the first two bytes, a digit a nibble (0 as 0), and any digits before them are the third byte, **right-aligned behind the `D` filler**: `1234` is `12 34 DD`, `51234` is `12 34 D5`, `561234` is `12 34 56` (the probe's digit places: `1 2 3 4 D D`, `2 3 4 5 D 1`, `3 4 5 6 1 2`). Nothing else in config memory changed (snapshots identical), and no other copy of a code turned up. Delete User at the keypad only clears the code | verified, **secret** |
 | 0x4226 | 4 × 50 | Keyfob (SmartKey) ID: set for users 2–4 | decoded, **secret** |
 | 0x42EE | 2 × 50 | Areas | verified (2026-12-05), read-only |
 | 0x4352 | 2 × 50 | Options 1 (A D O R a d Y F) and Options 2 (U E D V S R C O) | verified (2026-12-05), read-only |
