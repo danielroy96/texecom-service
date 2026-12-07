@@ -120,6 +120,7 @@ type Server struct {
 	testRun     *testRun  // the test running now, if any (guarded by testMu)
 	testRuns    []TestRun // recent runs, newest last, when there's no data_dir (guarded by testMu)
 	guard       codeGuard
+	codeWatch   codeWatch
 	log         *slog.Logger
 	// KeepAlive is the SSE comment interval.
 	KeepAlive time.Duration
@@ -230,6 +231,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/tests/{test}/start", auth(s.startTest))
 	mux.HandleFunc("POST /v1/tests/stop", auth(s.stopTest))
 	mux.HandleFunc("POST /v1/users/{n}/code", auth(s.setUserCode))
+	mux.HandleFunc("POST /v1/codes/probe", auth(s.probeCodes))
+	mux.HandleFunc("POST /v1/codes/watch", auth(s.startCodeWatch))
+	mux.HandleFunc("GET /v1/codes/watch", auth(s.getCodeWatch))
 	mux.HandleFunc("POST /v1/raw/read", auth(s.rawRead))
 	mux.HandleFunc("/", auth(func(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusNotFound, "no such endpoint", nil}
