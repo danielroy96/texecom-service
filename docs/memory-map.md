@@ -92,7 +92,7 @@ arm suites resource until they're found. The keypad lists the area timers Exit, 
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
 | 0x4000 | 8 × 50 | Name | verified |
-| 0x4190 | 3 × 50 | Code | verified, **secret** |
+| 0x4190 | 3 × 50 | Code: the codes in use read as plain digits, left to right. A 5-digit test code set at the keypad (2026-12-06) didn't read back in any layout tried (aligned either way, any filler, 0 as 0 or A, nibbles swapped), so shorter codes may live elsewhere too. Delete User at the keypad only clears the code | verified, **secret** |
 | 0x4226 | 4 × 50 | Keyfob (SmartKey) ID: set for users 2–4 | decoded, **secret** |
 | 0x42EE | 2 × 50 | Areas | verified (2026-12-05), read-only |
 | 0x4352 | 2 × 50 | Options 1 (A D O R a d Y F) and Options 2 (U E D V S R C O) | verified (2026-12-05), read-only |
