@@ -1,0 +1,122 @@
+# Texecom Connect protocol (Premier Elite, from the firmware)
+
+How the Premier Elite's firmware handles Connect frames. It was read from the panel firmware V6.06.03 LS1 in Ghidra (alarm roadmap task 20). The lab panel runs V6.06.02, and the protocol code is the same as far as we know. The command handler is the routine at 0x0F8D60.
+
+**How sure:** the frame format and the commands the service already uses are proven on the panel. Everything else comes from reading the firmware and **hasn't been tried on the panel**. RAM addresses are given so the findings can be checked again in Ghidra. Config addresses are UDL addresses (see `memory-map.md`).
+
+## Frames
+
+```
+'t'  type  length  seq  command  payload...  crc
+```
+
+- **type:** `C` command (to the panel), `R` response, `M` message (unsolicited, from the panel).
+  - The panel acts only on `C`. Frames of type `R` and `M` sent to it are ignored, and anything else is rejected.
+- **length:** the whole frame from `t` to the CRC. So a command with no payload has length 6.
+- **crc:** CRC-8 (polynomial 0x85, initial 0xFF) over everything before it.
+- **seq:** copied into the reply.
+- **Reply:** an `R` frame whose payload is the command number, then the data.
+  - "ACK" below means the reply is the command number then `06`.
+  - Any failure replies with the command number then `15` (NAK). Failures include a wrong length, a value out of range, an unknown command, not being logged in, or the panel refusing.
+- **Exact lengths:** most commands want one exact frame length and NAK anything else.
+- **Logging in:** until a port has logged in, only command 1 is accepted.
+
+Each serial port has its own state (a 0x237-byte block per port from RAM 0x305A): its receive buffer, login state and session timer.
+
+### Login, session and lockout
+
+- **Login (command 1):** the payload is the UDL password (config 0x1668), compared byte for byte. The frame length must be 10–22, so the password is 4–16 characters.
+- **Success:** the port is logged in, and its session timer (RAM 0x3270 + port × 0x237) is set to 60. Arm, disarm, reset, zone changes and the comms-module commands set it back to 60. The units weren't confirmed.
+- **Failure:** after **4 wrong passwords** the panel sets a lockout flag (RAM 0x389F) and a countdown of 240 (RAM 0x389A). While the flag is set, every frame is rejected, so the service must never retry a login with a password it isn't sure of.
+
+### Encrypted mode
+
+Each port has an encryption flag (RAM 0x326F + port × 0x237). When it's set, frames are decrypted before they're parsed, with keys held in the panel. It's used by Texecom's own comms modules, not by a plain serial link like ours, so it wasn't decoded further.
+
+## Commands
+
+The service-name column gives the constant in `internal/connect`, where there is one. "Len" is the frame length.
+
+| Cmd | What | Len | Payload | Reply data | In service |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Login | 10–22 | UDL password | ACK | `CmdLogin` |
+| 2 | Zone state | 8 | first zone (≥1), count (1–168); last zone ≤ 80 | one byte a zone (state bits; bit 5 = bypassed, from RAM 0x1122 + 2 × (zone−1)) | `CmdGetZoneState` |
+| 3 | Zone details | 7 | zone (1–80) | zone type (config 0x000 + zone−1), area mask (1 byte), 32 bytes of zone text (config 0x6090) | `CmdGetZoneDetails` |
+| 4 | **Bypass (omit) a zone** | 7 | zone (1–80) | ACK | not yet |
+| 5 | **Reinstate a zone** | 7 | zone (1–80) | ACK | not yet |
+| 6 | Arm areas | 8 | mode (0 full, 1–3 part sets), area mask | ACK | `CmdArmAreas` |
+| 7 | Protocol version? | 6 | none | always `01 02` | not yet |
+| 8 | Disarm areas | 7 | area mask | ACK | `CmdDisarmAreas` |
+| 9 | Reset areas | 7 | area mask | ACK | `CmdResetAreas` |
+| 10 | System flags | 6 | none | 8 bytes (RAM 0x16AE–0x16B5) | `CmdGetSystemFlags` |
+| 11 | Area flags | 8 | first flag, count; first + count ≤ 73 | one byte a flag: a bit per area | `CmdGetAreaFlags` |
+| 12 | Key press | 7 | key code (1–23) | ACK | `CmdKeyPress` |
+| 13 | LCD display | 6 | none | 32 bytes of the keypad screen (RAM 0x0C0A) | `CmdGetLCDDisplay` |
+| 14 | Set LCD display | 38 | **exactly 32 bytes of text** | ACK | `CmdSetLCDDisplay` |
+| 15 | Log pointer | 6 | none | 2 bytes, the event log's next slot (RAM 0x1064) | `CmdGetLogPointer` |
+| 16 | **Log entries** | 9 | log slot (2 bytes, little-endian, ≤ the last slot), count (≤ 10) | 8 bytes an entry, raw, from slot onwards (event log at config 0x2000) | not yet |
+| 17 | **Log entry as text** | 8 | log slot (2 bytes) | the entry as the panel's text (length set by the panel) | not yet |
+| 18 | Internal output flags | 6 | none | 2 bytes (RAM 0x394E, 0x3958) | not yet |
+| 19 | Set internal output flags | 10 | value, mask, value 2, mask 2 | ACK | **never send** |
+| 20 | Output group | 7 | group (0–16) | 1 byte, the group's outputs | not yet |
+| 21 | Set output group | 9 | group, value, mask | ACK | **never send** |
+| 22 | Panel identification | 6 | none | 32 bytes: model text, firmware version | `CmdGetPanelIdentification` |
+| 23 | Date and time | 6 | none | day, month, year − 2000, hour, minute, second | `CmdGetDateTime` |
+| 24 | Set date and time | 12 | the same 6 bytes (day ≤ 31, month ≤ 12, hour ≤ 24, minute ≤ 60; seconds aren't checked) | ACK | `CmdSetDateTime` |
+| 25 | System power | 6 | none | 5 bytes: a status byte, then four voltages/currents ÷ 4 (RAM 0x10F8, 0x10FC, 0x1106, 0x1100) | `CmdGetSystemPower` |
+| 26 | Set user | 30 | user, user record | ACK; logs "user changed" | **never send** |
+| 27 | Get user | 7 | user | user record (holds the code) | `CmdGetUser` (name only) |
+| 28 | Delete user | 7 | user | ACK; writes a blank record, logs "user deleted" | **never send** |
+| 29 | Arm areas as a user | 7 | user | ACK | not yet |
+| 30 | Disarm areas as a user | 7 | user | ACK | not yet |
+| 31 | Set zone text | 8 + 32 × n | first zone, n (≤ 4), then n × 32 bytes; last zone ≤ 80 | ACK (writes config 0x6090) | not yet |
+| 32 | Zone text | 8 | first zone, n (≤ 4) | n × 32 bytes | not yet |
+| 33 | Set area text | 8 + 16 × n | first area, n, then n × 16 bytes; last area ≤ 4 | ACK (writes config 0x16A0) | not yet |
+| 34 | Area text | 8 | first area, n; last area ≤ 4 | n × 16 bytes | not yet |
+| 35 | Area details | 7 | area (1–4) | area, 16 bytes of area text, then exit, entry 1, entry 2 and second entry delays (2 bytes each, config 0x0C48 / 0x0C68 / 0x0C88 / 0x0CA8) | `CmdGetAreaDetails` |
+| 36 | Zone changes | 6 | none | 10 bytes, a bit per zone that changed (RAM 0x21B4); **reading clears them** | `CmdGetZoneChanges` |
+| 37 | Set event messages | 8 | 2 bytes of flags (top bit of the second dropped) | ACK; **stored in config memory** for that port (0x1A67/68 port 0, 0x1A69/6A port 1, 0x1A6B/6C port 2) | `CmdSetEventMessages` |
+| 38 | Comms module status | 7 | status bits | ACK; writes line fault and restore events to the log | **never send** |
+| 39 | Comms module handshake | varies | | | **never send** |
+| 0xE0 | **Reboots the panel** (marks config 0x169F, then a software reset) | any | | none | **never send** |
+| 0xE1 | Upgrade marker (writes `55` to config 0x169E) | 6 | | ACK | **never send** |
+| 0xE2 | Comms module mode | 7 | mode (0–5); mode 5 turns the 0x169E marker to `AA` | ACK | **never send** |
+| 0xE7 | Recognised, does nothing | | | | |
+
+Any other number is NAKed.
+
+### Notes on the commands
+
+- **Remote arm and disarm limits:**
+  - Arm (6) and arm as a user (29) only act on areas in area option 03, Remote arm (config 0x0DDE).
+  - Disarm (8) and disarm as a user (30) only act on areas in area option 04, Remote disarm (config 0x0DE0).
+  - If none of the requested areas are allowed, the panel NAKs.
+  - Arm also ACKs without doing anything when the areas have nothing to arm.
+- **29 and 30 (as a user):** they use the user's areas (config 0x42EE + 2 × user), limited as above, and first make two checks on the user (probably that they exist and may arm or disarm). Once those pass, they ACK even if nothing changed, unlike 6 and 8.
+- **4 and 5 (bypass):**
+  - Bypass needs the zone's *Omittable* attribute (bit 0 of config 0x140 + 2 × zone) and a zone area the port may use (RAM 0x104C).
+  - It sets bit 5 of the zone state and logs the omit (event 7). Reinstating logs event 8.
+  - The handler doesn't check that the areas are unset. The keypad path the service uses now (`/v1/zones/{n}/omit`) does check this, so keep those checks if the service moves to command 4.
+- **14 (set LCD text):** takes exactly 32 bytes, confirmed (roadmap task 14 guessed this).
+- **16 (log entries):** returns the same 8-byte records the service already decodes from UDL, so the event log could be read over Connect without a UDL login.
+- **20 and 21 (output groups):**
+  - Groups 0–9 are RAM bytes 0x394F, 0x3950, 0x168C, 0x168D, 0x3951–0x3955 and 0x3958, and 10–16 are another table.
+  - Groups 0 and 1 are copied to the processor's output port pins, which drive the panel's own outputs (the bell output is panel output 1).
+  - 21 sets the bits in the mask to the value, so **one frame can sound the bell**. Read with 20 only.
+- **36 (zone changes):** clears the flags it returns, so only one reader should use it.
+- **37 (event messages):** written to config memory, so the setting survives a restart and is per port.
+- **Login lockout:** see above. A wrong password four times locks the port out.
+
+## Unsolicited messages (`M`)
+
+The service already handles these (`MsgZone` … `MsgLog`, turned on with command 37). From the firmware's log routine (0x0F02C2): a log message carries type 5, length 8, then the same 8-byte log entry that command 16 returns.
+
+## Commands never to send
+
+- **0xE0** reboots the panel straight away, with no length check.
+- **0xE1 and 0xE2** are for firmware upgrades and comms modules.
+- **38 and 39** are comms-module commands. 39 can rewrite the UDL password.
+- **19 and 21** drive outputs directly.
+- **26 and 28** change or delete users and their codes.
+
+`internal/connect` should refuse to send these numbers. That stops a bug or a crafted request from reaching them.

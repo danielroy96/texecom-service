@@ -51,7 +51,7 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | 0x0D28 | 1 × 16 | Arming mode, 0-based in the manual's order: 0 = Entry/Exit (four set, the rest FF) | verified (2026-12-05) |
 | 0x1830 | 2 × 16 | Part arm bell delay (s; four set, the rest FF) | verified (2026-12-05) |
 | 0x0D38 | 2 × 4 | Confirm PA timer: not on the keypad's area timers page on V6.06 | decoded |
-| 0x0DD8 | 2 × 42 | Area options 00–39 (and two more): an area mask each, area A = bit 0. Remote arm/disarm, panel speaker and bell output for every area; panel, bell and aux tampers for A | verified (2026-12-05), except 00, 03–07, 22, 26, 34 |
+| 0x0DD8 | 2 × 42 | Area options 00–39 (and two more): an area mask each, area A = bit 0. Remote arm/disarm, panel speaker and bell output for every area; panel, bell and aux tampers for A | verified (2026-12-05), except 00, 03–07, 22, 26, 34. The firmware's Connect arm and disarm commands use 03 (0x0DDE) and 04 (0x0DE0) as the areas they may act on |
 | 0x05E8 | 16 × 4 | Arm suite text (blank) | verified (2026-12-06) |
 | 0x0DC8 | 1 × 4 | Suite arm modes, the areas' arming mode order (all 2, Timed Exit) | verified (2026-12-06) |
 | 0x0C00–0x0C1B, 0x1850 | | Perhaps suite areas and time-arm areas. 0x1850 (`0800` for each suite) doesn't match the keypad, which shows every suite with no areas | located |
@@ -327,7 +327,9 @@ steps of 8 ms (shown "x8mSec").
 | 0x1FC6–0x1FDF | | Panel serial number (BCD) and bytes Wintex reads first | located |
 | 0x5FD9 | 16 | Same bytes as pytexalarm's Elite 24: firmware data | unknown |
 | 0x7800–0x7FEF | 2,032 | A byte ring of variable-length records: the firmware's routine at 0xB2482 appends from a RAM buffer, write pointer at 0x7FF0 (word), the other word at 0x7FF2 probably the read pointer; the defaults clear it to FF. One writer, called from the main loop, adds an `O` marker about every 18 hours, and this panel's ring is full of them (`FF FF 21 FD 54 4F` repeated): an internal diagnostic trace, nothing a user sets | firmware |
-| 0x169E, 0x7FFE | 1 | `AA` markers | unknown |
+| 0x169E, 0x169F | 1 each | Firmware upgrade markers: Connect command 0xE1 writes `55` to 0x169E, and 0xE2 mode 5 turns it to `AA` (this panel has `AA`); 0xE0 writes `55` to 0x169F and reboots (see `connect-protocol.md`) | firmware |
+| 0x1A67–0x1A6C | 2 × 3 | Connect event-message flags for serial ports 0–2, written by Connect command 37 | firmware |
+| 0x7FFE | 1 | `AA` marker | unknown |
 
 ## Live state (not config memory)
 
