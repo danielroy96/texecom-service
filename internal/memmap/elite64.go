@@ -37,7 +37,9 @@ var Elite64 = &Map{
 	Logs: []Log{
 		{Key: "system", Label: "System log", Pointer: 0x1FFE, Base: 0x2000, Entries: 500, RecordSize: 8},
 		{Key: "mandatory", Label: "Mandatory log", Pointer: 0x1FC8, Base: 0x2FA0, Entries: 500, RecordSize: 8},
-		{Key: "alarm", Label: "Alarm log", Base: 0x3F40, Entries: 20, RecordSize: 8},
+		// The alarm log's pointer is one byte, the next slot to write (the firmware's log routine,
+		// 0xF02C2, read in Ghidra 2026-12-07; checked on the panel: 0x0F, slot 14 the newest).
+		{Key: "alarm", Label: "Alarm log", Pointer: 0x1FDC, PointerSize: 1, Base: 0x3F40, Entries: 20, RecordSize: 8},
 	},
 	// The virtual keypad's screen in live memory (what Connect's Get LCD Display returns, and what
 	// UDL K and Connect keypresses drive): banner, then time and date, updating every second. A

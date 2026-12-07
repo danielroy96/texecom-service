@@ -141,12 +141,15 @@ func (r Resource) Index(number int) (int, bool) {
 // one to be written (so also the oldest). With no pointer (0), the records are listed in slot
 // order.
 type Log struct {
-	Key        string
-	Label      string
-	Pointer    int
-	Base       int
-	Entries    int
-	RecordSize int
+	Key   string
+	Label string
+	// Pointer is where the panel keeps the slot it writes next (0: none known). PointerSize is
+	// its width in bytes; 0 means 2.
+	Pointer     int
+	PointerSize int
+	Base        int
+	Entries     int
+	RecordSize  int
 }
 
 // Map is one panel model's layout.
@@ -425,12 +428,20 @@ func sorted(l []int) []int {
 
 // LogRanges are the [start, end) addresses of the logs and their pointers, and the other
 // ranges the panel changes by itself (Volatile): config snapshots leave them out.
+// PointerLen is the width of the log's pointer in bytes.
+func (l Log) PointerLen() int {
+	if l.PointerSize == 0 {
+		return 2
+	}
+	return l.PointerSize
+}
+
 func (m *Map) LogRanges() [][2]int {
 	out := slices.Clone(m.Volatile)
 	for _, l := range m.Logs {
 		out = append(out, [2]int{l.Base, l.Base + l.Entries*l.RecordSize})
 		if l.Pointer != 0 {
-			out = append(out, [2]int{l.Pointer, l.Pointer + 2})
+			out = append(out, [2]int{l.Pointer, l.Pointer + l.PointerLen()})
 		}
 	}
 	return out

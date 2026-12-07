@@ -38,16 +38,18 @@ type Record struct {
 	connect.LogEvent
 }
 
-// ReadPanelLog reads one of the panel's logs over UDL, oldest first. Logs with a pointer are in
-// the order the panel wrote them; the alarm log (no pointer) is in slot order.
+// ReadPanelLog reads one of the panel's logs over UDL, oldest first: in the order the panel wrote
+// them when the log has a pointer, else in slot order.
 func ReadPanelLog(ctx context.Context, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration) ([]Record, error) {
 	next := 0
 	if lg.Pointer != 0 {
-		ptr, err := mem.Read(ctx, p, lg.Pointer, 2, maxAge)
+		ptr, err := mem.Read(ctx, p, lg.Pointer, lg.PointerLen(), maxAge)
 		if err != nil {
 			return nil, err
 		}
-		next = int(ptr[0]) | int(ptr[1])<<8
+		for i, b := range ptr {
+			next |= int(b) << (8 * i)
+		}
 	}
 	data, err := mem.Read(ctx, p, lg.Base, lg.Entries*lg.RecordSize, maxAge)
 	if err != nil {

@@ -323,10 +323,10 @@ steps of 8 ms (shown "x8mSec").
 | --- | --- | --- | --- |
 | 0x1FFE / 0x2000 | 8 × 500 | System log and its pointer (next slot) | verified |
 | 0x1FC8 / 0x2FA0 | 8 × 500 | Mandatory log (EN 50131 events: arming, tampers, mains, code and setting changes) and its pointer | decoded |
-| 0x3F40 | 8 × 20 | Alarm log: zone, panel and expander tampers and alarms. No pointer found, so listed by time | decoded |
+| 0x3F40 | 8 × 20 | Alarm log: zone, panel and expander tampers and alarms (the log routine writes entries of group 1, 3 and 11 here). Its pointer is the **byte at 0x1FDC**, the next slot to write (found in the firmware; on the panel 0x0F, and slot 14 holds the newest entry) | decoded |
 | 0x1FC6–0x1FDF | | Panel serial number (BCD) and bytes Wintex reads first | located |
 | 0x5FD9 | 16 | Same bytes as pytexalarm's Elite 24: firmware data | unknown |
-| 0x7800–0x7FEF | 6 × 340 | Repeated default records (`FF FF 21 FD 54 4F`) | unknown |
+| 0x7800–0x7FEF | 2,032 | A byte ring of variable-length records: the firmware's routine at 0xB2482 appends from a RAM buffer, write pointer at 0x7FF0 (word), the other word at 0x7FF2 probably the read pointer; the defaults clear it to FF. One writer, called from the main loop, adds an `O` marker about every 18 hours, and this panel's ring is full of them (`FF FF 21 FD 54 4F` repeated): an internal diagnostic trace, nothing a user sets | firmware |
 | 0x169E, 0x7FFE | 1 | `AA` markers | unknown |
 
 ## Live state (not config memory)
@@ -391,5 +391,32 @@ calls in the listing. What it showed:
   bitmap: it writes the blank code (`FF EE DD`) and an all-FF tag, then logs event 84 ("Access Code
   Changed/Deleted") with group 19 (Deleted). Radio keyfobs (0x5320 + 4n) aren't in the record: only
   the radio code touches them.
-- Next: the same address map can settle what's still unmapped (suite areas, timed-arm areas,
-  outputs).
+- **Tables for a bigger panel**: many tables are sized for more items than the Elite 64 has, which
+  is why unmapped bytes hold values: area timers have 16 areas (exit time 0x0C48 + 2n, and so on; this
+  panel uses A–D, the rest are factory defaults), zone tables 80 zones (0x00E0 and 0x0130 are zones 65–80
+  of the area and wiring tables, 0x6890–0x6A8F their names), expanders 16 (names to 0x0F4F, then
+  per-expander bytes at 0x0F56, 0x0F83, 0x0F93…).
+- **Per-event table** at 0x0B90 + event code (codes 204–212 at 0x5F92 + code): the log routine reads
+  it for every event and the reporting module writes it. Mostly `05`. Not decoded.
+- **Modes and recipes**: rule records at 0x4C35 (5 × 250), 0x03F4 (5 × 100), 0x48CA (5 × 175),
+  0x441A (6 × 200), headers at 0x5E61 (13 × 25), and 0x5117, 0x5167 and 0x5170. The code at
+  0xE5C86–0xE62CE reads them; 0xE600C picks one of 10 modes (RAM 0x2F35) and logs event 126 "Mode"
+  with its number. Rules are typed by their first byte (0–9, 0x91, 0xE0/0xE1/0xEE, FF for none).
+  All blank on this panel, so the feature isn't in use. How it's set up isn't known.
+- **Blank and not placed**: 0x5400 (4 × 50, FF): nothing in the firmware reads it by a fixed
+  address.
+
+What's set on this panel but not in the app (2026-12-07; every config byte that isn't blank, isn't in
+a resource and isn't a secret, sorted by what the firmware does with it):
+
+- Comms and reporting: ARC numbers and text (0x1520–0x17E8, 0x52C0), the per-event and reporting-code
+  tables (0x0B90, 0x1B80–0x1F6C, 0x5950–0x599D, 0x5D1D, 0x5FFA, 0x605E), com ports and ComIP/WiFi/4G
+  (0x0A60–0x0B3F, 0x5A4F–0x5AE0, 0x5C65–0x5CE6, 0x7090–0x7530). The panel isn't monitored, so they're
+  probably factory values.
+- Outputs: the repeating 8-output blocks (0x11F0–0x12DA), digi channels 9–16 (0x1450), custom outputs
+  (0x1980–0x19CF).
+- Devices: per-wireless-device byte (0x06E8), devices on the network (0x0998), expander settings
+  (0x0F56–0x100F, 0x1A80).
+- Suites: 0x1850 (`0800` per suite).
+- Everything else that isn't blank is a default for an item this panel doesn't have (above), a log,
+  or the diagnostic ring at 0x7800.

@@ -45,6 +45,7 @@ const (
 	systemLogPointer = 0x1FFE
 	systemLogEntries = 500
 	alarmLog         = 0x3F40
+	alarmLogPointer  = 0x1FDC
 )
 
 type Write struct {
@@ -596,11 +597,13 @@ func (p *Panel) addLog(code, group, parameter, areas byte) {
 	p.push(append([]byte{connect.MsgLog}, rec...))
 }
 
-// AlarmLog writes an entry into the alarm log's slot (it has no pointer).
+// AlarmLog writes an entry into the alarm log's slot and moves its pointer (one byte, the next
+// slot) past it.
 func (p *Panel) AlarmLog(slot int, code, group, parameter, areas byte, t time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	copy(p.Mem[alarmLog+8*slot:], append([]byte{code, group, parameter, areas}, Stamp(t)...))
+	p.Mem[alarmLogPointer] = byte((slot + 1) % 20)
 }
 
 // ScreenAddr is where live memory holds the virtual keypad's screen, and WiredScreenAddr the
@@ -819,5 +822,6 @@ func Fixture(password string) []byte {
 	copy(m[0x2FA8:], append([]byte{37, 5, 2, 1}, stamp(26, 12, 2, 17, 2, 9)...))
 	binary.LittleEndian.PutUint16(m[0x1FC8:], 2)
 	copy(m[0x3F40:], append([]byte{68, 11, 10, 0}, stamp(26, 2, 2, 17, 58, 26)...))
+	m[alarmLogPointer] = 1
 	return m
 }

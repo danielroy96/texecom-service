@@ -303,7 +303,7 @@ func TestOtherLogs(t *testing.T) {
 		t.Errorf("mandatory log %v", m)
 	}
 	_, a := r.get(t, "/v1/log?log=alarm")
-	if entries := a["entries"].([]any); len(entries) != 1 || a["ordered"] != false {
+	if entries := a["entries"].([]any); len(entries) != 1 || a["ordered"] != true {
 		t.Errorf("alarm log %v", a)
 	}
 	if code, _ := r.get(t, "/v1/log?log=nope"); code != 404 {
