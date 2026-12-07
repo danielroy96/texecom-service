@@ -21,7 +21,7 @@ import (
 //	POST /v1/tests/{test}/start   {"code": "1234", "seconds": 60, "by": "<who>"}
 //	POST /v1/tests/stop           {"by": "<who>"}
 //
-// No Connect command for these is known (alarm roadmap 20), so the service runs them from the
+// Connect has no command for these (docs/connect-protocol.md), so the service runs them from the
 // user menu at the virtual keypad, as the user guide (INS555) describes: a code with System Tests,
 // Menu, Yes for the user menu, then 4 (System Tests) or 5 (Walk Test) and Yes. Inside System
 // Tests it presses Down until the screen names the test (Bell, Strobe, Speaker), then Yes.

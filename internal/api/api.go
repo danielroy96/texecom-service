@@ -89,6 +89,7 @@ type Panel interface {
 	DisarmArea(ctx context.Context, area int, by string) (bool, error)
 	Zones() (map[int]connect.ZoneDetails, map[int]connect.ZoneState)
 	ZoneStateNow(ctx context.Context, zone int) (connect.ZoneState, error)
+	ZoneCommand(ctx context.Context, cmd byte, zone int) (bool, error)
 	Outputs() map[int]panel.OutputState
 	Power() (*connect.Power, []byte, time.Time)
 }
@@ -876,7 +877,7 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusNotFound, "no such log", nil}
 	}
 	if s.History == nil {
-		records, err := history.ReadPanelLog(r.Context(), s.mem, lg, link.Low, maxAge(r))
+		records, err := history.ReadLog(r.Context(), s.logSource(), s.mem, lg, link.Low, maxAge(r))
 		if err != nil {
 			return err
 		}
@@ -1153,6 +1154,12 @@ func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// logSource reads the system log over Connect, when the panel service can.
+func (s *Server) logSource() history.LogSource {
+	src, _ := s.panel.(history.LogSource)
+	return src
+}
+
 // alarmsSinceReset reads the panel's alarm log (20 entries) and keeps those after the last
 // "Reset After Alarm", newest first. Without the archive, the system log is read to find it.
 func (s *Server) alarmsSinceReset(ctx context.Context, lastReset string) ([]map[string]any, string, error) {
@@ -1161,7 +1168,7 @@ func (s *Server) alarmsSinceReset(ctx context.Context, lastReset string) ([]map[
 		return nil, "", err
 	}
 	if lastReset == "" && s.History == nil {
-		records, err := history.ReadPanelLog(ctx, s.mem, m.Logs[0], link.Normal, CacheAge)
+		records, err := history.ReadLog(ctx, s.logSource(), s.mem, m.Logs[0], link.Normal, CacheAge)
 		if err != nil {
 			return nil, "", err
 		}

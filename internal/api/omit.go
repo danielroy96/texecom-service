@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/link"
 )
 
@@ -17,20 +18,16 @@ import (
 //	POST /v1/zones/{n}/omit       {"code": "1234", "by": "<who>"}
 //	POST /v1/zones/{n}/reinstate  {"code": "1234", "by": "<who>"}
 //
-// No Connect command for omitting is known (alarm roadmap 20), so the service does it at the
-// virtual keypad, as a user would: their code, Omit, the zone number, Yes. Before any key is
-// pressed it checks everything it can: the zone has the Omittable attribute, its areas are unset,
-// and the code is a panel user's with Omitting and the zone's areas (so a wrong code never reaches
-// the keypad, where wrong digits count towards a code tamper). Afterwards it reads the zone's state
-// back: only the panel saying it's omitted counts. If it doesn't, No is pressed to leave any menu,
-// and the areas' states are reported, in case the keys did something else. The sequence is still
-// to be checked on the real panel.
+// The service sends Connect's Bypass Zone (4) or Unbypass Zone (5), found in the panel firmware
+// (docs/connect-protocol.md). It used to press the virtual keypad's keys instead. Before
+// anything is sent it checks what the keypad would: the zone has the Omittable attribute, its
+// areas are unset (the firmware's handler doesn't check this), and the code is a panel user's
+// with Omitting and the zone's areas. The panel ACKs Bypass Zone whether or not it omitted the
+// zone, so afterwards the service reads the zone's state back: only the panel saying it's omitted
+// counts.
 
-// OmitWait is how long the panel has to report the zone omitted (or reinstated) after the keys.
+// OmitWait is how long the panel has to report the zone omitted (or reinstated) after the command.
 var OmitWait = 5 * time.Second
-
-// zoneDigits is how many digits the keypad takes for a zone number: 2 up to 99 zones, else 3.
-func zoneDigits(zones int) int { return max(2, len(strconv.Itoa(zones))) }
 
 // codeKeys are the key codes for a run of digits.
 func codeKeys(digits string) []byte {
@@ -127,17 +124,17 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 		}
 		s.guard.reset()
 
-		info, _ := s.panel.Info()
-		keys := codeKeys(body.Code)
-		keys = append(keys, Keys["omit"])
-		keys = append(keys, codeKeys(fmt.Sprintf("%0*d", zoneDigits(info.Zones), z))...)
-		keys = append(keys, Keys["yes"])
-		kctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		err = s.pressKeys(kctx, keys, nil)
-		cancel()
+		cmd := byte(connect.CmdBypassZone)
+		if !omit {
+			cmd = connect.CmdUnbypassZone
+		}
+		acked, err := s.panel.ZoneCommand(ctx, cmd, z)
 		if err != nil {
-			s.leaveMenu()
-			return httpError{http.StatusServiceUnavailable, "couldn't press the keys: " + err.Error(), nil}
+			return httpError{http.StatusServiceUnavailable, "couldn't send the command: " + err.Error(), nil}
+		}
+		if !acked {
+			s.log.Warn(verb+" from the app: the panel refused it", "zone", z, "by", by)
+			return httpError{http.StatusConflict, "the panel refused to " + verb + " the zone", map[string]any{"code": "refused"}}
 		}
 		done := false
 		for deadline := time.Now().Add(OmitWait); ; {
@@ -151,7 +148,6 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 			time.Sleep(300 * time.Millisecond)
 		}
 		if !done {
-			s.leaveMenu()
 			states := map[int]string{}
 			if f, err := s.panel.AreaFlagsNow(context.WithoutCancel(ctx), link.High); err == nil {
 				for _, a := range areas {
@@ -159,21 +155,11 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 				}
 			}
 			s.log.Warn(verb+" from the app: the panel didn't confirm it", "zone", z, "areas", states, "by", by)
-			return httpError{http.StatusConflict, fmt.Sprintf("the keys were pressed, but the panel didn't report the zone %sed", verb),
+			return httpError{http.StatusConflict, fmt.Sprintf("the panel took the command, but didn't report the zone %sed", verb),
 				map[string]any{"code": "not_confirmed", "areas": states}}
 		}
 		s.log.Info("zone "+verb+"ed from the app", "zone", z, "user", user.number, "user_name", user.name, "by", by)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "zone": z, "omitted": omit, "user": user.name})
 		return nil
-	}
-}
-
-// leaveMenu presses No twice, to leave whatever menu a sequence that didn't work left the virtual
-// keypad in. No does nothing at the idle screen.
-func (s *Server) leaveMenu() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.pressKeys(ctx, []byte{Keys["no"], Keys["no"]}, nil); err != nil {
-		s.log.Warn("couldn't press No to leave the keypad's menu", "err", err)
 	}
 }

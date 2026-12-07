@@ -38,6 +38,53 @@ type Record struct {
 	connect.LogEvent
 }
 
+// LogSource reads the system log over Connect (panel.Service): the slot written next, and n
+// 8-byte entries from a slot on.
+type LogSource interface {
+	LogPointer(ctx context.Context, p link.Priority) (int, error)
+	LogEvents(ctx context.Context, p link.Priority, slot, n int) ([]byte, error)
+}
+
+// ReadLog reads one of the panel's logs, oldest first. A log the panel serves over Connect
+// (memmap.Log.Connect) is read that way when src isn't nil, so no UDL login is needed; if that
+// fails, or for the other logs, it's read over UDL (ReadPanelLog).
+func ReadLog(ctx context.Context, src LogSource, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration) ([]Record, error) {
+	if src != nil && lg.Connect && lg.RecordSize == 8 {
+		records, err := readLogConnect(ctx, src, lg, p)
+		if err == nil {
+			return records, nil
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		slog.Warn("couldn't read the log over Connect: reading it over UDL", "log", lg.Key, "err", err)
+	}
+	return ReadPanelLog(ctx, mem, lg, p, maxAge)
+}
+
+func readLogConnect(ctx context.Context, src LogSource, lg memmap.Log, p link.Priority) ([]Record, error) {
+	next, err := src.LogPointer(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if next < 0 || next >= lg.Entries {
+		return nil, fmt.Errorf("log pointer %d out of range", next)
+	}
+	data := make([]byte, 0, lg.Entries*lg.RecordSize)
+	for slot := 0; slot < lg.Entries; slot += connect.MaxLogEvents {
+		n := min(connect.MaxLogEvents, lg.Entries-slot)
+		b, err := src.LogEvents(ctx, p, slot, n)
+		if err != nil {
+			return nil, err
+		}
+		if len(b) != n*lg.RecordSize {
+			return nil, fmt.Errorf("log entries from slot %d: %d bytes, want %d", slot, len(b), n*lg.RecordSize)
+		}
+		data = append(data, b...)
+	}
+	return orderLog(lg, next, data), nil
+}
+
 // ReadPanelLog reads one of the panel's logs over UDL, oldest first: in the order the panel wrote
 // them when the log has a pointer, else in slot order.
 func ReadPanelLog(ctx context.Context, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration) ([]Record, error) {
@@ -55,6 +102,11 @@ func ReadPanelLog(ctx context.Context, mem Reader, lg memmap.Log, p link.Priorit
 	if err != nil {
 		return nil, err
 	}
+	return orderLog(lg, next, data), nil
+}
+
+// orderLog turns a log's slots into records, oldest first, given the slot written next.
+func orderLog(lg memmap.Log, next int, data []byte) []Record {
 	out := []Record{}
 	for k := lg.Entries; k >= 1; k-- {
 		i := ((next-k)%lg.Entries + lg.Entries) % lg.Entries // oldest is the one at the pointer
@@ -67,7 +119,7 @@ func ReadPanelLog(ctx context.Context, mem Reader, lg memmap.Log, p link.Priorit
 		}
 		out = append(out, Record{i, connect.DecodeLogRecord(rec)})
 	}
-	return out, nil
+	return out
 }
 
 func blank(b []byte) bool {

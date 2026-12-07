@@ -101,6 +101,9 @@ type Panel struct {
 	RefuseMessage bool
 	// NoOmitMenu makes the Omit key do nothing, as if the panel's omit sequence were different.
 	NoOmitMenu bool
+	// IgnoreBypass ACKs Bypass Zone and Unbypass Zone without doing anything, as the real panel
+	// does when it won't (the firmware ACKs either way).
+	IgnoreBypass bool
 
 	// NoUserMenu makes Menu after a code offer only the arming menu, as if the panel's user menu
 	// were reached another way.
@@ -335,6 +338,50 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		}
 		data := append(slices.Clone(p.Mem[userNames+8*u:userNames+8*u+8]), p.Mem[userCodes+3*u:userCodes+3*u+3]...)
 		reply(append(data, make([]byte, 12)...)...) // the name, then the code, as on the real panel
+	case connect.CmdBypassZone, connect.CmdUnbypassZone:
+		// As the firmware's handler: zone 1-80, else NAK; then ACK whatever happened. Omitting
+		// needs the Omittable attribute (bit 0 of attributes 1), and doesn't look at the areas.
+		if len(body) != 1 || body[0] == 0 || int(body[0]) > Zones {
+			ack(false)
+			return
+		}
+		ack(true)
+		z := int(body[0])
+		omit := cmd == connect.CmdBypassZone
+		if p.IgnoreBypass || p.Omitted[z] == omit || (omit && p.Mem[0x140+2*(z-1)]&0x01 == 0) {
+			return
+		}
+		if omit {
+			p.Omitted[z] = true
+		} else {
+			delete(p.Omitted, z)
+		}
+		group := byte(7) // the log's omit group; 8 reinstates
+		if !omit {
+			group = 8
+		}
+		p.addLog(p.Mem[zoneTypes+z-1], group, byte(z), p.Mem[zoneAreas+z-1])
+		p.push([]byte{connect.MsgZone, byte(z), p.zoneByte(z)})
+	case connect.CmdGetLogPointer:
+		reply(p.Mem[systemLogPointer], p.Mem[systemLogPointer+1])
+	case connect.CmdGetLogEvents:
+		if len(body) != 3 || int(body[2]) > connect.MaxLogEvents || int(binary.LittleEndian.Uint16(body)) >= systemLogEntries {
+			ack(false)
+			return
+		}
+		slot, n := int(binary.LittleEndian.Uint16(body)), int(body[2])
+		var out []byte
+		for i := range n {
+			k := (slot + i) % systemLogEntries
+			out = append(out, p.Mem[systemLog+8*k:systemLog+8*k+8]...)
+		}
+		reply(out...)
+	case connect.CmdGetOutputs:
+		if len(body) != 1 || body[0] > 0x10 {
+			ack(false)
+			return
+		}
+		reply(p.Outputs[int(body[0])])
 	case connect.CmdArmAreas:
 		if len(body) < 2 || body[0] > 3 || p.Armed || p.Exiting {
 			ack(false)

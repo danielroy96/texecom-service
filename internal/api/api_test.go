@@ -645,7 +645,7 @@ func TestUDLBusyAnswersAtOnce(t *testing.T) {
 	var challenges int
 	r.panel.Lock(func(p *fakepanel.Panel) { challenges = p.IgnoreLogins })
 	began := time.Now()
-	for _, p := range []string{"/v1/config/zones?fresh=1", "/v1/log?log=system&fresh=1", "/v1/display?screen=keypad1"} {
+	for _, p := range []string{"/v1/config/zones?fresh=1", "/v1/log?log=mandatory&fresh=1", "/v1/display?screen=keypad1"} {
 		if code, body := r.get(t, p); code != 503 || body["code"] != "udl_busy" {
 			t.Errorf("%s while busy: %d %v", p, code, body)
 		}
@@ -661,6 +661,10 @@ func TestUDLBusyAnswersAtOnce(t *testing.T) {
 	_, panelInfo := r.get(t, "/v1/panel")
 	if panelInfo["udl"].(map[string]any)["busy_until"] == nil {
 		t.Errorf("panel doesn't say UDL is busy: %v", panelInfo["udl"])
+	}
+	// The system log is read over Connect (Get Log Events), so it doesn't need UDL at all.
+	if code, body := r.get(t, "/v1/log?log=system&fresh=1"); code != 200 || len(body["entries"].([]any)) == 0 {
+		t.Errorf("system log while UDL is busy: %d %v", code, body)
 	}
 }
 

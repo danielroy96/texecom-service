@@ -150,6 +150,9 @@ type Log struct {
 	Base        int
 	Entries     int
 	RecordSize  int
+	// Connect: the panel's Get Log Pointer and Get Log Events (Connect 15, 16) read this log, so
+	// it can be read without a UDL login.
+	Connect bool
 }
 
 // Map is one panel model's layout.

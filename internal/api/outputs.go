@@ -14,8 +14,9 @@ import (
 //	GET /v1/outputs
 //
 // The panel pushes an OUTPUT message (Connect message type 3) when an output location's outputs
-// change: a bit per output. There's no Connect read for them, so a location is unknown ("on":
-// null) until its first message after the service starts. Each output in the settings (its
+// change: a bit per output. At the start of each session the service also reads the panel's own
+// ten locations with Connect's Get Outputs (20, found in the firmware), so they're known before
+// any message; each location says which ("source": "read" or "message"). Each output in the settings (its
 // type from the outputs resource) is matched to its location and bit through the memory map's
 // OutputBits, which are inferred. Switching PC Control outputs isn't built: their place in live
 // memory on the Elite 64 isn't known.

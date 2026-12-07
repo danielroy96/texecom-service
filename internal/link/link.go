@@ -27,6 +27,8 @@ var (
 	ErrHangup  = errors.New("panel ended the session (+++)")
 	ErrClosed  = errors.New("link closed")
 	ErrTimeout = errors.New("no reply from the panel")
+	// ErrForbidden: a command in connect.Forbidden, refused before it reaches the panel.
+	ErrForbidden = errors.New("forbidden command")
 )
 
 // Options are the protocol timings. The zero value is filled with the defaults.
@@ -111,7 +113,11 @@ func (l *Link) fail(err error) {
 }
 
 // Request sends a Connect command and returns the response's data (after the command byte).
+// Commands in connect.Forbidden are refused without sending anything.
 func (l *Link) Request(ctx context.Context, p Priority, cmd byte, body []byte) ([]byte, error) {
+	if what, bad := connect.Forbidden[cmd]; bad {
+		return nil, fmt.Errorf("%w: Connect command %d (%s) is never sent", ErrForbidden, cmd, what)
+	}
 	return l.submit(ctx, p, &request{cmd: cmd, body: body, timeout: l.opts.CmdTimeout})
 }
 

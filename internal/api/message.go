@@ -16,8 +16,8 @@ import (
 //
 //	POST /v1/keypad/message  {"text": "Window latch\nUse back door", "by": "<who>"}
 //
-// Sent with Connect's Set LCD Display (14), whose payload isn't documented: 32 characters, the
-// two 16-character lines, as Get LCD Display returns them, is the guess. Which keypads show it,
+// Sent with Connect's Set LCD Display (14): exactly 32 characters, the two 16-character lines, as
+// Get LCD Display returns them (the firmware NAKs any other length). Which keypads show it,
 // for how long and what clears it are still to be found on the real panel, so the reply carries
 // the virtual keypad's screen as read straight afterwards. Only while every area is unset, so a
 // message never hides an exit or entry countdown.

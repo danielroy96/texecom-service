@@ -146,13 +146,15 @@ type Service struct {
 	outputs            map[int]OutputState // by Connect output location, from OUTPUT messages
 }
 
-// OutputState is one output location's last OUTPUT message: a bit per output, and when it came.
-// Nothing is known about a location until the panel sends one (there's no Connect read for them).
+// OutputState is one output location's state: a bit per output, when it was read or reported,
+// and how: "read" (Connect's Get Outputs, at the start of each session) or "message" (an OUTPUT
+// message from the panel).
 type OutputState struct {
 	Location int       `json:"location"`
 	Name     string    `json:"name"`
 	State    byte      `json:"state"`
 	At       time.Time `json:"at"`
+	Source   string    `json:"source"`
 }
 
 func New(cfg *config.Config, sec config.Secrets, broker Broker, timing Timing) *Service {
@@ -662,7 +664,7 @@ func (s *Service) onMessage(m connect.Message) {
 		s.onLog(m)
 	case connect.OutputEvent:
 		old, known := s.outputs[m.Location]
-		s.outputs[m.Location] = OutputState{m.Location, connect.OutputLocationName(m.Location), m.State, time.Now()}
+		s.outputs[m.Location] = OutputState{m.Location, connect.OutputLocationName(m.Location), m.State, time.Now(), "message"}
 		if !known || old.State != m.State {
 			s.log.Debug("outputs", "location", connect.OutputLocationName(m.Location), "state", fmt.Sprintf("%08b", m.State))
 		}
@@ -996,6 +998,55 @@ func (s *Service) Outputs() map[int]OutputState {
 	return maps.Clone(s.outputs)
 }
 
+// LogPointer is the system log's next slot, from Get Log Pointer.
+func (s *Service) LogPointer(ctx context.Context, p link.Priority) (int, error) {
+	l := s.Link()
+	if l == nil {
+		return 0, ErrNoSession
+	}
+	data, err := l.Request(ctx, p, connect.CmdGetLogPointer, nil)
+	if err != nil {
+		return 0, err
+	}
+	if len(data) != 2 { // a NAK is one byte
+		return 0, fmt.Errorf("log pointer reply % x", data)
+	}
+	return int(data[0]) | int(data[1])<<8, nil
+}
+
+// LogEvents reads n (at most connect.MaxLogEvents) 8-byte system log entries from slot on, with
+// Get Log Events.
+func (s *Service) LogEvents(ctx context.Context, p link.Priority, slot, n int) ([]byte, error) {
+	l := s.Link()
+	if l == nil {
+		return nil, ErrNoSession
+	}
+	if n < 1 || n > connect.MaxLogEvents || slot < 0 || slot > 0xFFFF {
+		return nil, fmt.Errorf("log events %d from slot %d", n, slot)
+	}
+	data, err := l.Request(ctx, p, connect.CmdGetLogEvents, []byte{byte(slot), byte(slot >> 8), byte(n)})
+	if err != nil {
+		return nil, err
+	}
+	if len(data) != 8*n {
+		return nil, fmt.Errorf("log events reply: %d bytes, want %d", len(data), 8*n)
+	}
+	return data, nil
+}
+
+// ZoneCommand sends a Connect command whose payload is one zone number (Bypass Zone, Unbypass
+// Zone) and reports whether the panel ACKed it.
+func (s *Service) ZoneCommand(ctx context.Context, cmd byte, zone int) (bool, error) {
+	l := s.Link()
+	if l == nil {
+		return false, ErrNoSession
+	}
+	if zone < 1 || zone > 255 {
+		return false, fmt.Errorf("no such zone %d", zone)
+	}
+	return l.Acked(ctx, link.High, cmd, []byte{byte(zone)})
+}
+
 // ZoneStateNow reads one zone's state fresh from the panel.
 func (s *Service) ZoneStateNow(ctx context.Context, zone int) (connect.ZoneState, error) {
 	l := s.Link()
@@ -1166,7 +1217,32 @@ func (s *Service) setup(ctx context.Context, l *link.Link) error {
 	if err := s.refreshAreas(ctx, l); err != nil {
 		return err
 	}
+	s.refreshOutputs(ctx, l)
 	return s.refreshPower(ctx, l)
+}
+
+// OutputLocations are the panel's own output locations (Connect's numbering, as
+// OutputLocationName): panel and digi outputs, digi channels, Redcare, custom outputs 1-4, X-10.
+const OutputLocations = 10
+
+// refreshOutputs reads each of the panel's own output locations with Get Outputs, so they're
+// known before the first OUTPUT message. In the firmware, Get Outputs' location numbers are the
+// ten output bytes in the same order as OutputLocationName's names. A location the panel won't
+// read stays unknown; nothing here stops the session.
+func (s *Service) refreshOutputs(ctx context.Context, l *link.Link) {
+	for loc := range OutputLocations {
+		data, err := l.Request(ctx, link.Normal, connect.CmdGetOutputs, []byte{byte(loc)})
+		// The firmware never NAKs locations 0-9, so a one-byte reply is always the state.
+		if err != nil || len(data) != 1 {
+			s.log.Debug("couldn't read an output location", "location", loc, "err", err, "reply", fmt.Sprintf("% x", data))
+			continue
+		}
+		s.mu.Lock()
+		if old, ok := s.outputs[loc]; !ok || old.Source != "message" || time.Since(old.At) > time.Minute {
+			s.outputs[loc] = OutputState{loc, connect.OutputLocationName(loc), data[0], time.Now(), "read"}
+		}
+		s.mu.Unlock()
+	}
 }
 
 func (s *Service) fetchUser(l *link.Link, user int) {

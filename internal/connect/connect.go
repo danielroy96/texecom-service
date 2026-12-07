@@ -34,6 +34,8 @@ const (
 	CmdLogin                  = 1
 	CmdGetZoneState           = 2
 	CmdGetZoneDetails         = 3
+	CmdBypassZone             = 4 // zone: omits it if it's Omittable. The panel ACKs either way: read the zone back
+	CmdUnbypassZone           = 5 // zone: reinstates it. ACKs either way, like 4
 	CmdArmAreas               = 6
 	CmdDisarmAreas            = 8
 	CmdResetAreas             = 9
@@ -41,8 +43,10 @@ const (
 	CmdGetAreaFlags           = 11
 	CmdKeyPress               = 12 // one key byte (Wintex's key codes); the panel ACKs. From shuuryou/texmond's reply table
 	CmdGetLCDDisplay          = 13
-	CmdSetLCDDisplay          = 14 // from shuuryou/texmond's command table; payload not documented (32 bytes of text is a guess, alarm roadmap 14)
-	CmdGetLogPointer          = 15
+	CmdSetLCDDisplay          = 14 // exactly 32 bytes of text: the panel NAKs any other length (firmware, docs/connect-protocol.md)
+	CmdGetLogPointer          = 15 // the system log's next slot, 2 bytes little-endian
+	CmdGetLogEvents           = 16 // slot (2 bytes LE), count (1-10): count 8-byte entries from slot on
+	CmdGetOutputs             = 20 // an output location (0-9 the panel's own, as OutputLocationName): its state byte
 	CmdGetPanelIdentification = 22
 	CmdGetDateTime            = 23 // reply: day, month, year-2000, hour, minute, second
 	CmdSetDateTime            = 24 // the same 6 bytes; the panel ACKs and logs Date and Time Changed (from shuuryou/texmond; works on the Elite 64 V6.06.02, 2026-12-05)
@@ -52,6 +56,20 @@ const (
 	CmdGetZoneChanges         = 36
 	CmdSetEventMessages       = 37
 )
+
+// MaxLogEvents is the most entries one Get Log Events returns.
+const MaxLogEvents = 10
+
+// Forbidden are command numbers the service must never send (docs/connect-protocol.md, read from
+// the panel firmware): 0xE0 reboots the panel, 0xE1/0xE2 are for firmware upgrades, 19 and 21
+// drive outputs directly (one frame could sound the bell), 26 and 28 change or delete users and
+// their codes, and 38 and 39 are for Texecom's comms modules (39 can rewrite the UDL password).
+// The link refuses them, so no bug or crafted request can reach the panel with one.
+var Forbidden = map[byte]string{
+	19: "set output flags", 21: "set outputs", 26: "set user", 28: "delete user",
+	38: "comms module status", 39: "comms module handshake",
+	0xE0: "reboot", 0xE1: "upgrade marker", 0xE2: "comms module mode", 0xE7: "comms module",
+}
 
 // Message types, and the SET_EVENT_MESSAGES flags (bit per type).
 const (

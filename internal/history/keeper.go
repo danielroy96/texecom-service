@@ -215,7 +215,8 @@ func (k *Keeper) SyncLogs(ctx context.Context) error {
 func (k *Keeper) SyncLog(ctx context.Context, lg memmap.Log, p link.Priority) error {
 	k.work.Lock()
 	defer k.work.Unlock()
-	records, err := ReadPanelLog(ctx, k.mem, lg, p, 0)
+	src, _ := k.panel.(LogSource)
+	records, err := ReadLog(ctx, src, k.mem, lg, p, 0)
 	if err != nil {
 		return err
 	}

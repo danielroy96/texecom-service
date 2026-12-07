@@ -42,8 +42,8 @@ The service-name column gives the constant in `internal/connect`, where there is
 | 1 | Login | 10–22 | UDL password | ACK | `CmdLogin` |
 | 2 | Zone state | 8 | first zone (≥1), count (1–168); last zone ≤ 80 | one byte a zone (state bits; bit 5 = bypassed, from RAM 0x1122 + 2 × (zone−1)) | `CmdGetZoneState` |
 | 3 | Zone details | 7 | zone (1–80) | zone type (config 0x000 + zone−1), area mask (1 byte), 32 bytes of zone text (config 0x6090) | `CmdGetZoneDetails` |
-| 4 | **Bypass (omit) a zone** | 7 | zone (1–80) | ACK | not yet |
-| 5 | **Reinstate a zone** | 7 | zone (1–80) | ACK | not yet |
+| 4 | **Bypass (omit) a zone** | 7 | zone (1–80) | ACK (even when it didn't omit) | `CmdBypassZone`: omit |
+| 5 | **Reinstate a zone** | 7 | zone (1–80) | ACK (always) | `CmdUnbypassZone`: reinstate |
 | 6 | Arm areas | 8 | mode (0 full, 1–3 part sets), area mask | ACK | `CmdArmAreas` |
 | 7 | Protocol version? | 6 | none | always `01 02` | not yet |
 | 8 | Disarm areas | 7 | area mask | ACK | `CmdDisarmAreas` |
@@ -53,12 +53,12 @@ The service-name column gives the constant in `internal/connect`, where there is
 | 12 | Key press | 7 | key code (1–23) | ACK | `CmdKeyPress` |
 | 13 | LCD display | 6 | none | 32 bytes of the keypad screen (RAM 0x0C0A) | `CmdGetLCDDisplay` |
 | 14 | Set LCD display | 38 | **exactly 32 bytes of text** | ACK | `CmdSetLCDDisplay` |
-| 15 | Log pointer | 6 | none | 2 bytes, the event log's next slot (RAM 0x1064) | `CmdGetLogPointer` |
-| 16 | **Log entries** | 9 | log slot (2 bytes, little-endian, ≤ the last slot), count (≤ 10) | 8 bytes an entry, raw, from slot onwards (event log at config 0x2000) | not yet |
+| 15 | Log pointer | 6 | none | 2 bytes, the event log's next slot (RAM 0x1064) | `CmdGetLogPointer`: system log |
+| 16 | **Log entries** | 9 | log slot (2 bytes, little-endian, ≤ the last slot), count (≤ 10) | 8 bytes an entry, raw, from slot onwards (event log at config 0x2000) | `CmdGetLogEvents`: system log |
 | 17 | **Log entry as text** | 8 | log slot (2 bytes) | the entry as the panel's text (length set by the panel) | not yet |
 | 18 | Internal output flags | 6 | none | 2 bytes (RAM 0x394E, 0x3958) | not yet |
 | 19 | Set internal output flags | 10 | value, mask, value 2, mask 2 | ACK | **never send** |
-| 20 | Output group | 7 | group (0–16) | 1 byte, the group's outputs | not yet |
+| 20 | Output group | 7 | group (0–16) | 1 byte, the group's outputs | `CmdGetOutputs`: outputs at session start |
 | 21 | Set output group | 9 | group, value, mask | ACK | **never send** |
 | 22 | Panel identification | 6 | none | 32 bytes: model text, firmware version | `CmdGetPanelIdentification` |
 | 23 | Date and time | 6 | none | day, month, year − 2000, hour, minute, second | `CmdGetDateTime` |
@@ -95,12 +95,14 @@ Any other number is NAKed.
 - **29 and 30 (as a user):** they use the user's areas (config 0x42EE + 2 × user), limited as above, and first make two checks on the user (probably that they exist and may arm or disarm). Once those pass, they ACK even if nothing changed, unlike 6 and 8.
 - **4 and 5 (bypass):**
   - Bypass needs the zone's *Omittable* attribute (bit 0 of config 0x140 + 2 × zone) and a zone area the port may use (RAM 0x104C).
-  - It sets bit 5 of the zone state and logs the omit (event 7). Reinstating logs event 8.
-  - The handler doesn't check that the areas are unset. The keypad path the service uses now (`/v1/zones/{n}/omit`) does check this, so keep those checks if the service moves to command 4.
+  - It sets bit 5 of the zone state and logs the omit: a log entry whose code is the zone's type and whose group is 7 (8 for reinstating), with the zone as the parameter.
+  - The handler doesn't check that the areas are unset. The service's `/v1/zones/{n}/omit` checks that (and the user's code) before sending command 4.
+  - It ACKs whether or not it omitted the zone, so read the zone state back.
 - **14 (set LCD text):** takes exactly 32 bytes, confirmed (roadmap task 14 guessed this).
 - **16 (log entries):** returns the same 8-byte records the service already decodes from UDL, so the event log could be read over Connect without a UDL login.
 - **20 and 21 (output groups):**
   - Groups 0–9 are RAM bytes 0x394F, 0x3950, 0x168C, 0x168D, 0x3951–0x3955 and 0x3958, and 10–16 are another table.
+  - Ten groups, in the same order as the output locations of the panel's OUTPUT messages (panel outputs, digi outputs, digi channels 1–8 and 9–16, Redcare, custom outputs 1–4, X-10). So the group number is taken to be the message's location number. That still needs checking against a live OUTPUT message.
   - Groups 0 and 1 are copied to the processor's output port pins, which drive the panel's own outputs (the bell output is panel output 1).
   - 21 sets the bits in the mask to the value, so **one frame can sound the bell**. Read with 20 only.
 - **36 (zone changes):** clears the flags it returns, so only one reader should use it.
@@ -119,4 +121,4 @@ The service already handles these (`MsgZone` … `MsgLog`, turned on with comman
 - **19 and 21** drive outputs directly.
 - **26 and 28** change or delete users and their codes.
 
-`internal/connect` should refuse to send these numbers. That stops a bug or a crafted request from reaching them.
+`internal/link` refuses to send these numbers (`connect.Forbidden`), so no bug or crafted request can reach the panel with one.

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/api"
+	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
 	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/testutil"
@@ -23,6 +24,19 @@ func connectKeys(r *rig) []byte {
 	return keys
 }
 
+// sent counts the Connect commands the fake panel received with this number.
+func sent(r *rig, cmd int) int {
+	n := 0
+	r.panel.Lock(func(p *fakepanel.Panel) {
+		for _, c := range p.Received {
+			if c == cmd {
+				n++
+			}
+		}
+	})
+	return n
+}
+
 // keys spells a key sequence in the virtual keypad's codes.
 func keys(names ...string) []byte {
 	var out []byte
@@ -32,13 +46,13 @@ func keys(names ...string) []byte {
 	return out
 }
 
-// Task 09: omitting and reinstating zones, at the virtual keypad.
+// Task 09: omitting and reinstating zones, with Connect's Bypass Zone and Unbypass Zone.
 func TestOmitAndReinstate(t *testing.T) {
 	r := start(t, false, "  control: true")
 	omit := func(zone, code string) (int, map[string]any) {
 		return r.call(t, "POST", "/v1/zones/"+zone+"/omit", map[string]any{"code": code, "by": "Dan"}, token)
 	}
-	// Refused before any key is pressed: no Omittable attribute (the front door), a zone not in
+	// Refused before anything is sent: no Omittable attribute (the front door), a zone not in
 	// use, a code that isn't a user's, and the engineer's.
 	if code, out := omit("9", "2468"); code != 409 || out["code"] != "not_omittable" {
 		t.Errorf("front door: %d %v", code, out)
@@ -51,16 +65,19 @@ func TestOmitAndReinstate(t *testing.T) {
 			t.Errorf("code %s: %d %v", c, code, out)
 		}
 	}
-	if k := connectKeys(r); len(k) != 0 {
-		t.Fatalf("keys pressed before the checks passed: %d", len(k))
+	if n := sent(r, connect.CmdBypassZone); n != 0 {
+		t.Fatalf("Bypass Zone sent before the checks passed: %d", n)
 	}
 
-	// Dan's code: code, Omit, zone 10, Yes; the panel reports the zone omitted.
+	// Dan's code: Bypass Zone 10; the panel reports the zone omitted. No keys are pressed.
 	if code, out := omit("10", "2468"); code != 200 || out["user"] != "Dan" || out["omitted"] != true {
 		t.Fatalf("omit the living room: %d %v", code, out)
 	}
-	if want := keys("2", "4", "6", "8", "omit", "1", "0", "yes"); !slices.Equal(connectKeys(r), want) {
-		t.Errorf("keys % x, want % x", connectKeys(r), want)
+	if n := sent(r, connect.CmdBypassZone); n != 1 {
+		t.Errorf("Bypass Zone sent %d times", n)
+	}
+	if k := connectKeys(r); len(k) != 0 {
+		t.Errorf("keys pressed: % x", k)
 	}
 	if zoneOf(t, r, "10")["bypassed"] != true {
 		t.Error("zone 10 isn't shown omitted")
@@ -98,6 +115,9 @@ func TestOmitAndReinstate(t *testing.T) {
 			t.Error("the panel still has zone 11 omitted")
 		}
 	})
+	if n := sent(r, connect.CmdUnbypassZone); n != 1 {
+		t.Errorf("Unbypass Zone sent %d times", n)
+	}
 }
 
 func TestOmitIsOffByDefault(t *testing.T) {
@@ -105,28 +125,25 @@ func TestOmitIsOffByDefault(t *testing.T) {
 	if code, _ := r.call(t, "POST", "/v1/zones/10/omit", map[string]any{"code": "2468"}, token); code != 403 {
 		t.Errorf("omit with control off: %d", code)
 	}
-	if k := connectKeys(r); len(k) != 0 {
-		t.Errorf("%d keys pressed", len(k))
+	if n := sent(r, connect.CmdBypassZone); n != 0 {
+		t.Errorf("Bypass Zone sent %d times", n)
 	}
 }
 
-// When the panel doesn't report the zone omitted (the real panel's sequence differs), the
-// service says so, leaves the menu with No, and the area isn't set.
+// When the panel ACKs Bypass Zone but doesn't report the zone omitted, the service says so, with
+// the areas' states.
 func TestOmitNotConfirmed(t *testing.T) {
 	old := api.OmitWait
 	api.OmitWait = 500 * time.Millisecond
 	t.Cleanup(func() { api.OmitWait = old })
 	r := start(t, false, "  control: true")
-	r.panel.Lock(func(p *fakepanel.Panel) { p.NoOmitMenu = true })
+	r.panel.Lock(func(p *fakepanel.Panel) { p.IgnoreBypass = true })
 	code, out := r.call(t, "POST", "/v1/zones/10/omit", map[string]any{"code": "2468"}, token)
 	if code != 409 || out["code"] != "not_confirmed" {
-		t.Fatalf("omit without an Omit menu: %d %v", code, out)
+		t.Fatalf("omit the panel ignored: %d %v", code, out)
 	}
 	if a := out["areas"].(map[string]any); a["1"] != "disarmed" {
 		t.Errorf("areas after: %v", a)
-	}
-	if k := connectKeys(r); !slices.Equal(k[len(k)-2:], keys("no", "no")) {
-		t.Errorf("didn't leave the menu: % x", k)
 	}
 }
 
@@ -209,8 +226,15 @@ func TestOutputs(t *testing.T) {
 	if out["config_error"] != nil {
 		t.Errorf("config: %v", out["config_error"])
 	}
-	if o := output(out, "Digi output 1"); o["on"] != nil || o["location"] != 1.0 || o["bit"] != 0.0 {
+	// Read with Get Outputs at the start of the session, before any message.
+	if o := output(out, "Digi output 1"); o["on"] != false || o["location"] != 1.0 || o["bit"] != 0.0 {
 		t.Errorf("digi output 1 before any message: %v", o)
+	}
+	if locs := out["locations"].([]any); len(locs) != 10 || locs[0].(map[string]any)["source"] != "read" {
+		t.Errorf("locations read at the start: %v", locs)
+	}
+	if n := sent(r, connect.CmdGetOutputs); n != 10 {
+		t.Errorf("Get Outputs sent %d times", n)
 	}
 	if o := output(out, "Digi channel 10"); o["location"] != 3.0 || o["bit"] != 1.0 {
 		t.Errorf("digi channel 10: %v", o)
@@ -225,14 +249,14 @@ func TestOutputs(t *testing.T) {
 			output(out, "Digi output 3")["on"] == true
 	})
 	_, out = r.get(t, "/v1/outputs")
-	if locs := out["locations"].([]any); len(locs) != 1 || locs[0].(map[string]any)["name"] != "Digi outputs" {
-		t.Errorf("locations %v", locs)
+	if l := out["locations"].([]any)[1].(map[string]any); l["name"] != "Digi outputs" || l["source"] != "message" {
+		t.Errorf("digi outputs location %v", l)
 	}
-	if o := output(out, "Panel output 1"); o["on"] != nil {
-		t.Errorf("panel output 1 with no message for its location: %v", o)
+	if o := output(out, "Panel output 1"); o["on"] != false {
+		t.Errorf("panel output 1, read at the start: %v", o)
 	}
 	_, st := r.get(t, "/v1/state")
-	if outs := st["outputs"].([]any); len(outs) != 1 || outs[0].(map[string]any)["state"] != 5.0 {
+	if outs := st["outputs"].([]any); len(outs) != 10 || outs[1].(map[string]any)["state"] != 5.0 {
 		t.Errorf("state outputs %v", st["outputs"])
 	}
 }

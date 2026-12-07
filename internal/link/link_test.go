@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -125,7 +126,7 @@ func TestHighPriorityGoesFirst(t *testing.T) {
 	}
 	start(Normal, 1)
 	time.Sleep(10 * time.Millisecond)
-	for _, cmd := range []byte{20, 21, 22} {
+	for _, cmd := range []byte{20, 22, 23} {
 		start(Low, cmd)
 	}
 	time.Sleep(10 * time.Millisecond)
@@ -160,5 +161,33 @@ func TestTimeoutAndClose(t *testing.T) {
 	}
 	if _, err := l.Request(context.Background(), Normal, 1, nil); err == nil {
 		t.Error("request on a closed link")
+	}
+}
+
+// The commands that could reboot the panel, sound the bell or change users never leave the link.
+func TestForbiddenCommandsAreNeverSent(t *testing.T) {
+	a, b := net.Pipe()
+	sent := make(chan []byte, 1)
+	go func() {
+		buf := make([]byte, 64)
+		n, err := b.Read(buf)
+		if err == nil {
+			sent <- buf[:n]
+		}
+	}()
+	l := New(a, Options{CmdTimeout: 20 * time.Millisecond, CmdRetries: 1}, func(Frame) {})
+	defer l.Close()
+	for _, cmd := range []byte{0xE0, 0xE1, 0xE2, 19, 21, 26, 28, 38, 39} {
+		if _, err := l.Request(context.Background(), High, cmd, []byte{1}); !errors.Is(err, ErrForbidden) {
+			t.Errorf("command %d: %v", cmd, err)
+		}
+		if _, err := l.Acked(context.Background(), High, cmd, nil); !errors.Is(err, ErrForbidden) {
+			t.Errorf("command %d acked: %v", cmd, err)
+		}
+	}
+	select {
+	case f := <-sent:
+		t.Errorf("a frame reached the panel: % x", f)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
