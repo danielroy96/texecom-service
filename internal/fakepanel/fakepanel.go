@@ -22,6 +22,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
@@ -416,17 +417,7 @@ const ChimeAddr = 0x1650
 
 // userCode is user u's code as typed, or "" for none.
 func (p *Panel) userCode(u int) string {
-	var nibs []byte
-	for _, c := range p.Mem[userCodes+3*u : userCodes+3*u+3] {
-		nibs = append(nibs, c>>4, c&0x0F)
-	}
-	var out []byte
-	for _, n := range nibs { // filler (over 9) at either end, as the real panel may right-align
-		if n <= 9 {
-			out = append(out, '0'+n)
-		}
-	}
-	return string(out)
+	return memmap.CodeDigits(p.Mem[userCodes+3*u : userCodes+3*u+3])
 }
 
 func (p *Panel) codeTyped() bool {
@@ -757,7 +748,7 @@ func Fixture(password string) []byte {
 	// Secrets outside any resource: the Unique ID, the second code table and module PINs.
 	copy(m[0x5CF4:], []byte("UNIQUE-ID-AND-RADIO-KEY-32-BYTES"))
 	for i := range 8 {
-		copy(m[0x5E4A+3*i:], []byte{0x12, 0x34, 0xDD})
+		copy(m[0x5E49+3*i:], []byte{0x12, 0x34, 0xDD})
 	}
 	copy(m[0x72C4:], []byte("999999\x00\x004321"))
 	for z := range 80 {

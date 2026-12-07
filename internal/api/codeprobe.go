@@ -256,7 +256,7 @@ func (s *Server) probeCodes(w http.ResponseWriter, r *http.Request) error {
 		}
 		slices.SortFunc(found, func(a, b hit) int { return cmpString(a.Address, b.Address) })
 		matches := matchCandidates(slot, cands)
-		reads := subtle.ConstantTimeCompare([]byte(codeDigits(slot)), []byte(p.code)) == 1
+		reads := subtle.ConstantTimeCompare([]byte(memmap.CodeDigits(slot)), []byte(p.code)) == 1
 		if !reads && len(matches) == 0 && len(found) == 0 {
 			missed = true
 		}
@@ -281,7 +281,7 @@ func (s *Server) probeCodes(w http.ResponseWriter, r *http.Request) error {
 
 // secondCodeTable is the start of the Elite 64's second table of codes (all unprogrammed so far;
 // banned codes?), one of the map's protected ranges.
-const secondCodeTable = 0x5E4A
+const secondCodeTable = 0x5E49
 
 func cmpString(a, b string) int {
 	switch {

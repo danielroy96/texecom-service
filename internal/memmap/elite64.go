@@ -56,7 +56,7 @@ var Elite64 = &Map{
 	Protected: [][2]int{
 		{0x1668, 0x1680}, // the UDL password and UDL options
 		{0x5CF4, 0x5D14}, // the Unique ID (Texecom Connect pairing) and radio keys
-		{0x5E4A, 0x5E62}, // a second code table, all unprogrammed (banned codes?)
+		{0x5E49, 0x5E62}, // a second code table (entries from 0x5E49), all unprogrammed (banned codes?)
 		{0x72C4, 0x72D4}, // comms module PINs
 	},
 	Volatile: [][2]int{
@@ -412,6 +412,45 @@ func areas(n int) []Option {
 func tones() []Option {
 	return []Option{{1, "Fire tones"}, {2, "Alarm tones"}, {3, "Fault tones"}, {4, "Service tones"},
 		{5, "Entry tones"}, {6, "Exit tones"}, {7, "Chime tones"}}
+}
+
+// A user code is 3 bytes. Digits 1 to 4 are a nibble each, high nibble first; digit 5 is the third
+// byte's LOW nibble and digit 6 its high nibble. Places a shorter code doesn't use keep the filler
+// of the unprogrammed pattern FF EE DD, so a 4-digit code ends DD and a 5-digit one's third byte
+// is D then the fifth digit. Checked on the Elite 64 (V6.06.02) on 2026-12-07 with 4-, 5- and
+// 6-digit codes set at the keypad (alarm roadmap 18).
+func codeNibbles(b []byte) []byte {
+	return []byte{b[0] >> 4, b[0] & 0xF, b[1] >> 4, b[1] & 0xF, b[2] & 0xF, b[2] >> 4}
+}
+
+// CodeDigits reads stored code bytes as the code's digits: "" for an unprogrammed code, or for
+// bytes that aren't a code (a digit after the filler).
+func CodeDigits(b []byte) string {
+	if len(b) != 3 {
+		return ""
+	}
+	var out []byte
+	for i, n := range codeNibbles(b) {
+		if n > 9 {
+			for _, rest := range codeNibbles(b)[i:] {
+				if rest <= 9 {
+					return ""
+				}
+			}
+			break
+		}
+		out = append(out, '0'+n)
+	}
+	return string(out)
+}
+
+// EncodeCode lays out a code of up to 6 digits as the panel stores it; "" is unprogrammed.
+func EncodeCode(code string) []byte {
+	nibs := []byte{0xF, 0xF, 0xE, 0xE, 0xD, 0xD}
+	for i, c := range code {
+		nibs[i] = byte(c - '0')
+	}
+	return []byte{nibs[0]<<4 | nibs[1], nibs[2]<<4 | nibs[3], nibs[5]<<4 | nibs[4]}
 }
 
 // An unprogrammed code is FF EE DD (pialarm's Wintex captures), or blank memory.

@@ -3,10 +3,8 @@ package api
 import (
 	"crypto/subtle"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -27,32 +25,14 @@ import (
 // changed at the keypad. A new code is refused if it matches another user's, or if either is the
 // start of the other (with Auto 'Yes', the shorter one would be taken before the longer one was
 // finished). The write is journalled as "code changed for user n" with no bytes, and can't be
-// undone. When the panel already holds exactly the bytes that would be written, nothing is
-// written and "changed" is false: that's also how the encoding was checked against codes set at
-// the keypad (docs/memory-map.md).
+// undone. When the panel already holds the code, nothing is written and "changed" is false.
+// Codes are laid out as memmap.EncodeCode says (checked against codes set at the keypad).
 
 var codeOrEmpty = regexp.MustCompile(`^([0-9]{4,6})?$`)
 
-// WriteShortCodes lets the app write 4- and 5-digit codes. Off: those have filler nibbles, and
-// where the keypad puts them isn't settled (a 5-digit code set at the keypad on 2026-12-06 wasn't
-// laid out as encodeCode lays it out). A shorter code the panel already holds is still reported,
-// with its layout, which is how this gets settled.
-var WriteShortCodes = false
-
-// encodeCode stores a code as the panel does: a digit a nibble, then filler nibbles from the
-// unprogrammed pattern FF EE DD (a 4-digit code ends DD; a 5-digit one is taken to end in D).
-// "" is unprogrammed.
-func encodeCode(code string) []byte {
-	filler := []byte{0xF, 0xF, 0xE, 0xE, 0xD, 0xD}
-	nibs := slices.Clone(filler)
-	for i, c := range code {
-		nibs[i] = byte(c - '0')
-	}
-	return []byte{nibs[0]<<4 | nibs[1], nibs[2]<<4 | nibs[3], nibs[4]<<4 | nibs[5]}
-}
-
-// codeLayout describes a stored code's nibbles without its digits: d for a digit 0-9, and the hex
-// of anything else (A, or the filler D, E, F). "ddddDD" is a 4-digit code.
+// codeLayout describes stored code bytes without their digits, nibble by nibble in byte order: d
+// for a digit 0-9, and the hex of anything else (the filler D, E, F). "ddddDD" is a 4-digit code,
+// "ddddDd" a 5-digit one (memmap.CodeDigits).
 func codeLayout(b []byte) string {
 	var sb strings.Builder
 	for _, c := range b {
@@ -65,71 +45,6 @@ func codeLayout(b []byte) string {
 		}
 	}
 	return sb.String()
-}
-
-// matchLayout tries the plausible ways the panel might store a code (left- or right-aligned in
-// six nibbles; padded with one filler nibble, 0 or A-F, or the unprogrammed FF EE DD pattern; 0 as
-// 0 or as A; nibbles swapped within each byte) against stored bytes, and names the one that's
-// exactly equal (all of them, since several can give the same bytes).
-func matchLayout(stored []byte, code string) (string, bool) {
-	var found []string
-	pads := []struct {
-		name string
-		nib  func(i int) byte
-	}{{"FFEEDD", func(i int) byte { return []byte{0xF, 0xF, 0xE, 0xE, 0xD, 0xD}[i] }}}
-	for p := byte(0); p <= 0xF; p++ {
-		if p == 0 || p >= 0xA {
-			pad := p
-			pads = append(pads, struct {
-				name string
-				nib  func(i int) byte
-			}{strings.ToUpper(strconv.FormatInt(int64(pad), 16)), func(int) byte { return pad }})
-		}
-	}
-	for _, right := range []bool{false, true} {
-		for _, pad := range pads {
-			for _, zero := range []byte{0x0, 0xA} {
-				for _, swap := range []bool{false, true} {
-					nibs := make([]byte, 6)
-					for i := range nibs {
-						nibs[i] = pad.nib(i)
-					}
-					start := 0
-					if right {
-						start = 6 - len(code)
-					}
-					for i, c := range code {
-						d := byte(c - '0')
-						if d == 0 {
-							d = zero
-						}
-						nibs[start+i] = d
-					}
-					b := make([]byte, 3)
-					for i := range b {
-						hi, lo := nibs[2*i], nibs[2*i+1]
-						if swap {
-							hi, lo = lo, hi
-						}
-						b[i] = hi<<4 | lo
-					}
-					if subtle.ConstantTimeCompare(b, stored) == 1 {
-						name := fmt.Sprintf("pad %s, zero %X", pad.name, zero)
-						if right {
-							name = "right-aligned, " + name
-						} else {
-							name = "left-aligned, " + name
-						}
-						if swap {
-							name += ", nibbles swapped"
-						}
-						found = append(found, name)
-					}
-				}
-			}
-		}
-	}
-	return strings.Join(found, "; "), len(found) > 0
 }
 
 // codesClash reports whether two codes can't both be used: the same, or one the start of the other.
@@ -232,7 +147,7 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 				continue
 			}
 			at := codeField.Addr(j) - lo
-			if codesClash(code, codeDigits(table[at:at+codeField.Size])) {
+			if codesClash(code, memmap.CodeDigits(table[at:at+codeField.Size])) {
 				s.log.Warn("setting a code from the app refused: it clashes with another user's", "user", n, "by", by)
 				return httpError{http.StatusConflict, "that code can't be used: it's another user's, or the start of one (or theirs is the start of it)",
 					map[string]any{"code": "in_use"}}
@@ -241,30 +156,13 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	}
 	addr := codeField.Addr(i)
 	old := table[addr-lo : addr-lo+codeField.Size]
-	data := encodeCode(code)
-	// Already this code, however the panel laid it out (a code set at the keypad): leave it, and
-	// say how it's stored. The caller typed the code, so its layout tells them nothing new; it's
-	// how encodeCode is checked against the keypad's own.
-	if held := codeDigits(old); subtle.ConstantTimeCompare([]byte(held), []byte(code)) == 1 && (code != "" || !memmap.CodeSet(old)) {
+	data := memmap.EncodeCode(code)
+	// Already this code (say, set at a keypad): nothing is written. same_layout says whether the
+	// panel's bytes are the ones the app would have written, which is how the layout was checked.
+	if held := memmap.CodeDigits(old); subtle.ConstantTimeCompare([]byte(held), []byte(code)) == 1 && (code != "" || !memmap.CodeSet(old)) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": n, "changed": false, "set": code != "",
-			"same_layout": subtle.ConstantTimeCompare(old, data) == 1, "stored_as": codeLayout(old)})
+			"same_layout": subtle.ConstantTimeCompare(old, data) == 1})
 		return nil
-	}
-	// Not readable as this code, but maybe a layout codeDigits doesn't know yet: try each
-	// plausible one of the code typed, byte for byte. A match is reported and nothing is written
-	// (the caller typed the code, so naming its layout tells them nothing new).
-	if code != "" {
-		if name, ok := matchLayout(old, code); ok {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": n, "changed": false, "set": true,
-				"same_layout": false, "stored_as": codeLayout(old), "layout": name})
-			return nil
-		}
-	}
-	if len(code) == 4 || len(code) == 5 {
-		if !WriteShortCodes {
-			return httpError{http.StatusBadRequest, "4- and 5-digit codes are set at a keypad for now: use 6 digits here",
-				map[string]any{"code": "six_digits"}}
-		}
 	}
 	if s.History != nil && s.History.Writes != nil {
 		e, err := s.History.Writes.Add(history.Write{Resource: res.Key, Number: n, Fields: []string{"code"},

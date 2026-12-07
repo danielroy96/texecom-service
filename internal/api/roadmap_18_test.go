@@ -33,7 +33,7 @@ func TestSetUserCode(t *testing.T) {
 			t.Errorf("user %d: %d %v", u, code, out)
 		}
 	}
-	for _, c := range []any{"123", "1234567", "12a4", "8642", "86420", nil} { // 4 and 5 digits: not written, for now
+	for _, c := range []any{"123", "1234567", "12a4", nil} {
 		if code, _ := set(5, c, "5678"); code != 400 {
 			t.Errorf("code %v: %d", c, code)
 		}
@@ -48,12 +48,12 @@ func TestSetUserCode(t *testing.T) {
 		t.Fatalf("user 5's code changed by a refused request: %s", got)
 	}
 
-	// The master's code sets user 5's: a digit a nibble, 0 as 0.
+	// The master's code sets user 5's: a digit a nibble, the last byte's two the other way round.
 	code, out := set(5, "135790", "5678")
 	if code != 200 || out["changed"] != true || out["set"] != true {
 		t.Fatalf("set: %d %v", code, out)
 	}
-	if got := userCode(r, 5); got != "135790" {
+	if got := userCode(r, 5); got != "135709" {
 		t.Errorf("stored %s", got)
 	}
 	b, _ := json.Marshal(out)
@@ -70,21 +70,16 @@ func TestSetUserCode(t *testing.T) {
 		}
 	}
 	// "" clears.
-	for _, c := range []struct{ code, want string }{{"864209", "864209"}, {"", "ffeedd"}} {
+	for _, c := range []struct{ code, want string }{{"864209", "864290"}, {"2580", "2580dd"}, {"97531", "9753d1"}, {"", "ffeedd"}} {
 		if code, out := set(6, c.code, "5678"); code != 200 || userCode(r, 6) != c.want {
 			t.Errorf("code %q: %d %v, stored %s", c.code, code, out, userCode(r, 6))
 		}
 	}
 
-	// A code the panel already holds in another layout (as if set at the keypad, with 0 as A) is
-	// left alone, and the reply says how it's stored.
-	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Mem[0x4190+3*7:], []byte{0x7A, 0x5A, 0x9D}) })
-	code, out = set(7, "70509", "5678")
-	if code != 200 || out["changed"] != false || out["same_layout"] != false || out["stored_as"] != "dAdAdD" || userCode(r, 7) != "7a5a9d" {
-		t.Errorf("keypad's layout: %d %v, stored %s", code, out, userCode(r, 7))
-	}
-	if code, out := set(7, "70509", "5678"); code != 200 || out["changed"] != false {
-		t.Errorf("again: %d %v", code, out)
+	// A code the panel already holds (as if set at the keypad) is left alone.
+	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Mem[0x4190+3*7:], []byte{0x86, 0x53, 0xD1}) })
+	if code, out := set(7, "86531", "5678"); code != 200 || out["changed"] != false || out["same_layout"] != true {
+		t.Errorf("held already: %d %v, stored %s", code, out, userCode(r, 7))
 	}
 
 	// The journal says a code changed, with no bytes, and won't undo it.

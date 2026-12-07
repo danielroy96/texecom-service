@@ -330,37 +330,6 @@ type codeUser struct {
 	name   string
 }
 
-// codeDigits decodes a stored user code: a digit a nibble (0xA read as 0, as Wintex numbers the 0
-// key, in case the panel stores it that way), with filler nibbles (over 0xA) trimmed from either
-// end. Unprogrammed codes are FF EE DD. 4-digit codes have been seen left-aligned (12 34 DD); a
-// 5-digit code set at the keypad on 2026-12-06 wasn't, so the digits may be right-aligned behind
-// leading filler instead, which this reads too. Filler between digits isn't a code: "".
-func codeDigits(b []byte) string {
-	nibs := make([]byte, 0, 2*len(b))
-	for _, c := range b {
-		nibs = append(nibs, c>>4, c&0x0F)
-	}
-	lo, hi := 0, len(nibs)
-	for lo < hi && nibs[lo] > 0xA {
-		lo++
-	}
-	for hi > lo && nibs[hi-1] > 0xA {
-		hi--
-	}
-	out := make([]byte, 0, hi-lo)
-	for _, n := range nibs[lo:hi] {
-		switch {
-		case n <= 9:
-			out = append(out, '0'+n)
-		case n == 0xA:
-			out = append(out, '0')
-		default:
-			return ""
-		}
-	}
-	return string(out)
-}
-
 // usersTable reads the user fields the code check needs, for every user (cached up to CodeAge).
 func (s *Server) usersTable(ctx context.Context, p link.Priority) (memmap.Resource, map[string][]byte, error) {
 	m, err := s.memmap()
@@ -424,7 +393,7 @@ func (s *Server) checkCodeFor(ctx context.Context, code string, areas []int, tab
 	match := -1
 	for i := range res.Count {
 		_, raw := field("code", i)
-		stored := codeDigits(raw)
+		stored := memmap.CodeDigits(raw)
 		if len(stored) >= 4 && subtle.ConstantTimeCompare([]byte(stored), []byte(code)) == 1 && match < 0 {
 			match = i
 		}

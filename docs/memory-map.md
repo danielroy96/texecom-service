@@ -92,14 +92,14 @@ arm suites resource until they're found. The keypad lists the area timers Exit, 
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
 | 0x4000 | 8 × 50 | Name | verified |
-| 0x4190 | 3 × 50 | Code: the codes in use read as plain digits, left to right. A 5-digit test code set at the keypad (2026-12-06) didn't read back in any layout tried (aligned either way, any filler, 0 as 0 or A, nibbles swapped), so shorter codes may live elsewhere too. Delete User at the keypad only clears the code | verified, **secret** |
+| 0x4190 | 3 × 50 | Code: digits 1–4 a nibble each, high nibble first, then digit 5 in the third byte's **low** nibble and digit 6 in its **high** nibble. Places a shorter code doesn't use keep the filler of the unprogrammed `FF EE DD`, so a 4-digit code is `dd dd DD` and a 5-digit one `dd dd Dd`. Checked 2026-12-07 with test codes of 4, 5 and 6 digits (each with a 0) set at the keypad and read with `/v1/codes/probe`, which never returns a digit: nothing else in config memory changed (snapshots identical), 0 is stored as 0, and no other copy of a code turned up. Delete User at the keypad only clears the code | verified, **secret** |
 | 0x4226 | 4 × 50 | Keyfob (SmartKey) ID: set for users 2–4 | decoded, **secret** |
 | 0x42EE | 2 × 50 | Areas | verified (2026-12-05), read-only |
 | 0x4352 | 2 × 50 | Options 1 (A D O R a d Y F) and Options 2 (U E D V S R C O) | verified (2026-12-05), read-only |
 | 0x43B6 | 1 × 50 | User config (C Z T S U E A N) | verified (2026-12-05), read-only |
 | 0x43E8 | 1 × 50 | Locked by timer: control timers 1–4 (bits 0–3), then T and C (by the manual's order). User 4 has C | verified (2026-12-06), read-only |
 | 0x18B0 | 2 × 50 | Door control? (all zero) | located |
-| 0x5E4A | 3 × 8 | A second code table, all unprogrammed (`FF EE DD`): probably the banned-code list | located, **secret** |
+| 0x5E49 | 3 × 8 | A second code table, all unprogrammed (`FF EE DD`): probably the banned-code list. Read from 0x5E4A each entry shows as `EE DD FF`, so the entries start a byte earlier than first thought; the protected range now starts at 0x5E49 | located, **secret** |
 | 0x5AE4 | 1 × 50 | The user type last chosen at the keypad: `FF` for users 0 and 1, `02` Manager, `03` Standard, `00` never chosen (user 4, set up as Standard). Saving a type writes it along with that type's options and config | verified, read-only (2026-12-05; `type_chosen`) |
 
 **Setup Users, checked at the keypad, 2026-12-05** (alarm roadmap 11), on user 5 (no code, no

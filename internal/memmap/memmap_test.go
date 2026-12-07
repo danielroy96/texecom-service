@@ -510,7 +510,7 @@ func TestOnlyVerifiedFieldsAreWritable(t *testing.T) {
 func TestSecretRangesCoverEveryCode(t *testing.T) {
 	rs := memmap.Ranges(memmap.Elite64.SecretRanges())
 	// Codes, then keyfobs straight after: one range. Plus the map's own protected ranges.
-	want := [][2]int{{0x1668, 0x1680}, {0x4190, 0x4226 + 50*4}, {0x5CF4, 0x5D14}, {0x5E4A, 0x5E62}, {0x72C4, 0x72D4}}
+	want := [][2]int{{0x1668, 0x1680}, {0x4190, 0x4226 + 50*4}, {0x5CF4, 0x5D14}, {0x5E49, 0x5E62}, {0x72C4, 0x72D4}}
 	if !slices.Equal(rs, want) {
 		t.Errorf("got %x", rs)
 	}
