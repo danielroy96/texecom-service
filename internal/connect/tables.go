@@ -29,7 +29,9 @@ var ZoneTypes = map[int]string{
 }
 
 // LogEvents names the log's event codes: 1-122 as published with the Connect protocol (the same in
-// every decoder), then those seen since. Checked against the keypad's View Event Log on the Elite
+// every decoder), then the rest from the panel firmware's own event text table (Premier Elite
+// V6.06.03, Elite 64 LS1, from Texecom's flasher: entry n is code n+23, then 204-212 at its end),
+// in plain words. Checked against the keypad's View Event Log on the Elite
 // 64 (V6.06.02, 2026-12-07), which words them its own way: 113 "Com1 Rmt Command" (parameter: the
 // COM port; with each remote arm or disarm and app write), 114 "User 005 Added" (a code set on a
 // user without one; 84 "Code005 Changed" when one is changed), 115 "User 005 Deleted" (Delete
@@ -70,11 +72,28 @@ var LogEvents = map[int]string{
 	113: "Remote Command", 114: "User Added", 115: "User Deleted", 116: "Confirmed PA",
 	117: "User Acknowledged", 118: "Power Unit Failure", 119: "Battery Charger Fault",
 	120: "Confirmed Intruder", 121: "GSM Tamper", 122: "Radio Config. Failure",
-	// Past the published list: seen on panels (this one, and metaljay/ha-texecom's notes).
-	128: "No ATS Path",
+	// Past the published list, from the firmware's text (the original in a comment where reworded).
+	123: "Auxiliary Fault", 124: "Battery Replaced" /* Batt Rep */, 125: "Port Forward", /* Port Fwd */
+	126: "Mode", 127: "Recipe", 128: "No ATS Path", 129: "SmartCom",
+	130: "ACK Received", 131: "ATS Fault", 132: "ATP Fault",
+	133: "SmartCom Fault COM1" /* SCM Fault COM1 */, 134: "SmartCom Fault COM2",
+	135: "ARC ATP Fault", 136: "ARC ATS Fault",
 	137: "Remote Access Begin", // parameter: 100 Texecom Cloud Services, 101 and up an app user
+	138: "Remote Access Denied",
 	204: "Quick Part Arm 1", 205: "Quick Part Arm 2", 206: "Quick Part Arm 3",
 	207: "Remote Part Arm 1", 208: "Remote Part Arm 2", 209: "Remote Part Arm 3",
+	210: "Timed Part Arm 1", 211: "Timed Part Arm 2", 212: "Timed Part Arm 3",
+}
+
+// LogGroupWords are the words the panel puts after an event's text on the keypad ("REMOTE Armed",
+// "ATS FLT Alarm"), by the log entry's group: the firmware's own table, which past 14 differs from
+// the published group names (21 is Changed, not Omitted).
+var LogGroupWords = map[int]string{
+	1: "Alarm", 2: "Restore", 3: "Alarm", 4: "Restore", 5: "Disarmed", 6: "Armed", 7: "Omitted",
+	8: "Reinstated" /* Un-Omit */, 9: "Alarm", 10: "Restore", 11: "Tamper", 12: "Restore",
+	13: "Test Start", 14: "Test End", 15: "Tested", 16: "Started", 17: "Stopped", 18: "Start",
+	19: "Deleted", 20: "Active", 21: "Changed", 22: "Open", 23: "Closed", 24: "Radio",
+	25: "Restore", 26: "Added", 27: "On", 28: "Off", 29: "Pass", 30: "Fail",
 }
 
 // IsZoneLog reports whether a log entry's parameter is a zone number.

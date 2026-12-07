@@ -884,7 +884,7 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) error {
 		for _, rec := range slices.Backward(records) { // newest first
 			e := rec.LogEvent
 			entries = append(entries, map[string]any{"slot": rec.Slot, "code": e.Code, "name": e.Name,
-				"group": e.Group, "parameter": e.Parameter, "areas": e.Areas, "panel_time": e.Timestamp})
+				"group": e.Group, "group_word": connect.LogGroupWords[e.Group], "parameter": e.Parameter, "areas": e.Areas, "panel_time": e.Timestamp})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"log": lg.Key, "label": lg.Label, "ordered": lg.Pointer != 0,
 			"capacity": lg.Entries, "archive": false, "entries": entries})

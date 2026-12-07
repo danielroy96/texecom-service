@@ -187,15 +187,18 @@ func TestDateTime(t *testing.T) {
 	}
 }
 
-// Every published code (1-122) has a name, and so do those seen on this panel since.
+// Every code in the firmware's table (1-138, 204-212) has a name.
 func TestLogEventNames(t *testing.T) {
-	for code := 1; code <= 122; code++ {
+	for code := 1; code <= 138; code++ {
 		if strings.HasPrefix(LogEventName(code), "Event ") {
 			t.Errorf("%d has no name", code)
 		}
 	}
+	if LogGroupWords[6] != "Armed" || LogGroupWords[21] != "Changed" || LogGroupWords[0] != "" {
+		t.Errorf("group words: %v", LogGroupWords)
+	}
 	for code, want := range map[int]string{113: "Remote Command", 114: "User Added", 115: "User Deleted",
-		128: "No ATS Path", 137: "Remote Access Begin", 207: "Remote Part Arm 1", 250: "Event 250"} {
+		128: "No ATS Path", 137: "Remote Access Begin", 207: "Remote Part Arm 1", 212: "Timed Part Arm 3", 250: "Event 250"} {
 		if got := LogEventName(code); got != want {
 			t.Errorf("%d: %q, want %q", code, got, want)
 		}

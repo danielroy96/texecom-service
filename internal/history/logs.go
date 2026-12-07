@@ -257,6 +257,9 @@ type Query struct {
 type Item struct {
 	Entry
 	Name string `json:"name"`
+	// GroupWord is what the keypad puts after the event's text for its group ("Armed", "Alarm",
+	// "Restore"), or "".
+	GroupWord string `json:"group_word"`
 	// OnPanel: whether the panel still holds it, as of the last read (null before one).
 	OnPanel *bool `json:"on_panel"`
 }
@@ -318,7 +321,7 @@ func (l *Logs) Find(q Query) Page {
 	page := Page{Entries: []Item{}, Total: len(match)}
 	st := l.read[q.Log]
 	for _, e := range match[start:end] {
-		it := Item{Entry: e, Name: connect.LogEventName(e.Code)}
+		it := Item{Entry: e, Name: connect.LogEventName(e.Code), GroupWord: connect.LogGroupWords[e.Group]}
 		if st != nil {
 			on := st.held[e.ID] || e.ID > st.lastID
 			it.OnPanel = &on

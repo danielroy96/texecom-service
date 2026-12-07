@@ -339,3 +339,27 @@ steps of 8 ms (shown "x8mSec").
 | Code-entry slots, 0x0C9F–0x0CA6 | UDL `R`: digits being typed may show there, so raw reads zero them (`LiveProtected`) | located 2026-12-04 |
 | Network device status (keypads and expanders: online, tamper, supply), activation counts, wireless signal | Somewhere in UDL `R`; Wintex's Elite 24 diagnostics read 0x1626, 0x167E–0x16C6, 0x1796, 0x18CB–0x18D0 (devices) and 0x1426–0x14E4, 0x1D78 (RF). `cmd/memwatch` is for finding them (alarm roadmap 05-07) | not found yet |
 | PC control and timer control bits, keypad LEDs | UDL `R`/`W` at the Elite 24 addresses (0x3207) | not checked on the Elite 64 (the Elite 24's keypad screen at 0x1196 is empty here) |
+
+## Firmware
+
+Texecom ships the panel firmware inside its Premier Elite Flasher (`sof-0009-3.0.19.0.exe`,
+"Premier Elite Flasher 3.0.19.0 (V6.06 Elite firmware)", in `Premier-Elite-6_06_03-Firmware.exe.zip`
+on texe.com, 2026-02). It's an Inno Setup installer (`innoextract` unpacks it) holding one file per
+model and language set, e.g. `p64_V6_06_03_LS1_BL_V0_1.mot`: Motorola S-records (S2, 24-bit
+addresses), **not encrypted**, covering 0x010000–0x0FFFFF with the bootloader. The fixed vector
+table at 0xFFFDC and a reset vector of 0x010000 make it a Renesas **M16C/60-series** CPU. Looked
+at read-only on 2026-12-07 (V6.06.03 LS1, one patch on from this panel's V6.06.02 LS1); no firmware
+is kept in this repo.
+
+What it gave so far:
+
+- **Log event text**, 18-byte entries from CPU address 0x0876ED (0x776ED into the image, which starts at 0x010000): the
+  zone types, then from entry 24 one per event code (entry *n* is code *n* − 23) to code 138, then
+  QUICKPART1–3, REMOTPART1–3 and TIME PART1–3 for codes 204–212. `#` marks where the keypad fills in
+  a number, `~` an area. Matches the keypad's View Event Log for every code checked (100, 113, 114,
+  115, 128, 207). `connect.LogEvents` takes codes 123–138 and 210–212 from it.
+- **Group words**, 17-byte entries from 0x088305: what the keypad puts after the event's text for
+  the entry's group (`connect.LogGroupWords`): 5 Disarmed, 6 Armed, 9 Alarm, 10 Restore, 21 Changed
+  and so on. Past 14 they differ from the group names published with the Connect protocol.
+- Next: the M16C code that reads config memory could settle what's still unmapped (suite areas,
+  timed-arm areas, outputs, where tags are stored).
