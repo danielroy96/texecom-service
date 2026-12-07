@@ -78,8 +78,10 @@ func TestDecodeFixture(t *testing.T) {
 		{"system_config", "nvm", 1, 0},         // unlocked
 		{"system_config", "grade", 1, 0},       // grade 2
 		{"system_options", "clock_adjust", 1, 0},
-		{"users", "keyfob", 2, true},
-		{"users", "keyfob", 1, false},
+		{"users", "tag", 2, true},
+		{"users", "tag", 1, false},
+		{"users", "keyfob", 3, true},
+		{"users", "keyfob", 2, false},
 		{"wireless", "device_id", 1, "200001"},
 		{"wireless", "device_id", 5, ""},
 		{"outputs", "function", 1, "Area: Bell SAB"},
@@ -509,8 +511,8 @@ func TestOnlyVerifiedFieldsAreWritable(t *testing.T) {
 
 func TestSecretRangesCoverEveryCode(t *testing.T) {
 	rs := memmap.Ranges(memmap.Elite64.SecretRanges())
-	// Codes, then keyfobs straight after: one range. Plus the map's own protected ranges.
-	want := [][2]int{{0x1668, 0x1680}, {0x4190, 0x4226 + 50*4}, {0x5CF4, 0x5D14}, {0x5E49, 0x5E62}, {0x72C4, 0x72D4}}
+	// Codes, then tags straight after: one range. Keyfobs. Plus the map's own protected ranges.
+	want := [][2]int{{0x1668, 0x1680}, {0x4190, 0x4226 + 50*4}, {0x5320, 0x5320 + 50*4}, {0x5CF4, 0x5D14}, {0x5E49, 0x5E62}, {0x72C4, 0x72D4}}
 	if !slices.Equal(rs, want) {
 		t.Errorf("got %x", rs)
 	}

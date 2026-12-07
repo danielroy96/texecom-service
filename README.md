@@ -52,7 +52,7 @@ The panel's settings are raw bytes in config memory. The memory map says where e
 - **verified:** checked against the real panel, by matching what Connect reports or changing it at the keypad and diffing memory. Only verified fields can be written.
 - **inferred:** decoded from the panel's memory against the installation manual (INS176) and the Elite 24 layout in pialarm's Wintex captures. Read-only until checked.
 
-Secrets never leave the service: codes and keyfob IDs decode to "is one set", and the UDL password, the Unique ID, a second code table and module PINs are protected ranges in the map itself.
+Secrets never leave the service: codes, tag IDs and keyfob IDs decode to "is one set", and the UDL password, the Unique ID, a second code table and module PINs are protected ranges in the map itself.
 
 **How fields get verified:** snapshot config memory (`POST /v1/raw/read`, all 32 KB), change settings at the keypad (installation manual INS176 for the keys), snapshot again, and diff. Every changed byte should be one you predicted. Then change them back and check memory returns to the first snapshot. On 2026-12-03 this confirmed, on the lab's Elite 64:
 - zone chime, areas, wiring, both attribute screens, and the 32-character zone text;

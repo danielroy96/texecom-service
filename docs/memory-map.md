@@ -93,12 +93,13 @@ arm suites resource until they're found. The keypad lists the area timers Exit, 
 | --- | --- | --- | --- |
 | 0x4000 | 8 × 50 | Name | verified |
 | 0x4190 | 3 × 50 | Code. Test codes of 4, 5 and 6 digits (each with a 0) set at the keypad on 2026-12-07 and read with `/v1/codes/probe` (which never returns a digit): the **last four digits** are the first two bytes, a digit a nibble (0 as 0), and any digits before them are the third byte, **right-aligned behind the `D` filler**: `1234` is `12 34 DD`, `51234` is `12 34 D5`, `561234` is `12 34 56` (the probe's digit places: `1 2 3 4 D D`, `2 3 4 5 D 1`, `3 4 5 6 1 2`). Nothing else in config memory changed (snapshots identical), and no other copy of a code turned up. Delete User at the keypad only clears the code | verified, **secret** |
-| 0x4226 | 4 × 50 | Keyfob (SmartKey) ID: set for users 2–4 | decoded, **secret** |
+| 0x4226 | 4 × 50 | Proximity tag ID, `FF FF FF FF` when there's none: set for users 2–4, who carry tags. Until 2026-12-07 this was read as the keyfob ID. The firmware keeps it in the user record with the code (see Firmware), and its delete routine clears the code and the tag together. Whether the keypad's Delete User also clears the tag isn't known: snapshots skip secrets | verified (firmware, and the tags in use), **secret** (`tag`) |
+| 0x5320 | 4 × 50 | Ricochet keyfob ID, `FF FF FF FF` when there's none: blank for every user (no keyfob learned). Only the radio code writes it, next to the radio device IDs at 0x51EA, and the radio receive code matches bytes 2–3 of each entry | firmware, **secret** (`keyfob`) |
 | 0x42EE | 2 × 50 | Areas | verified (2026-12-05), read-only |
 | 0x4352 | 2 × 50 | Options 1 (A D O R a d Y F) and Options 2 (U E D V S R C O) | verified (2026-12-05), read-only |
 | 0x43B6 | 1 × 50 | User config (C Z T S U E A N) | verified (2026-12-05), read-only |
 | 0x43E8 | 1 × 50 | Locked by timer: control timers 1–4 (bits 0–3), then T and C (by the manual's order). User 4 has C | verified (2026-12-06), read-only |
-| 0x18B0 | 2 × 50 | Door control? (all zero) | located |
+| 0x18B0 | 2 × 50 | Door control? (all zero). The firmware treats it as part of the user record (restored and copied with it) | located |
 | 0x5E49 | 3 × 8 | A second code table, all unprogrammed (`FF EE DD`): probably the banned-code list. Read from 0x5E4A each entry shows as `EE DD FF`, so the entries start a byte earlier than first thought; the protected range now starts at 0x5E49 | located, **secret** |
 | 0x5AE4 | 1 × 50 | The user type last chosen at the keypad: `FF` for users 0 and 1, `02` Manager, `03` Standard, `00` never chosen (user 4, set up as Standard). Saving a type writes it along with that type's options and config | verified, read-only (2026-12-05; `type_chosen`) |
 
@@ -361,5 +362,34 @@ What it gave so far:
 - **Group words**, 17-byte entries from 0x088305: what the keypad puts after the event's text for
   the entry's group (`connect.LogGroupWords`): 5 Disarmed, 6 Armed, 9 Alarm, 10 Restore, 21 Changed
   and so on. Past 14 they differ from the group names published with the Connect protocol.
-- Next: the M16C code that reads config memory could settle what's still unmapped (suite areas,
-  timed-arm areas, outputs, where tags are stored).
+- **Text**: each language is a block 0x7216 bytes long from 0x8218E (it starts `__HDR_STRT_ENG__`;
+  French follows). The code takes the block's base from small per-module getters (`0x8218E +
+  language × 0x7216`, the language byte at RAM 0x3801) and adds a fixed offset. Keypad prompts sit in
+  17-byte entries from 0x82E88 ("Add TAG to User?" is entry 75).
+
+**Disassembly (2026-12-07).** Ghidra 12.2 has an M16C/60 processor module and decompiles the image;
+GNU binutils' `m32c-elf-objdump -m m16c` decodes too little of it to be useful. Load the image as a
+raw binary at 0x10000 with language `M16C/60:LE:16:default`. Ghidra then finds only the reset path,
+so seed it: the fixed vectors, every `LDINTB` table (the bootloader's at 0x12000, the application's
+at 0xFFD00) and every NC30 `ENTER` prologue (`7C F2`). That gives about 2,300 functions. Set SB to 0x400
+(both start-ups load it). The decompiler doesn't model NC30's register arguments (R1, R2), so read
+calls in the listing. What it showed:
+
+- **Layout**: bootloader 0x10000–0x11233, the application 0x80000–0xFE2AF (start-up at 0xFFC52,
+  `main` at 0xBCECA). The 0x80000 block is data (language text, tables).
+- **Config memory is an external serial EEPROM** on port 6 (0x3EC/0x3EE). The routines that read and
+  write it take the UDL address in R1: 0xB7B26 writes (it splits at 32-byte pages), 0xB789C fills
+  (address, length, value), and 0xB7A42, 0xB78EE and 0xB7942 read. About 2,400 calls pass a constant
+  address, which gives a map of every table the firmware uses, most of them still unmapped here
+  (0x441A 6 × 200, 0x48CA 5 × 175, 0x4C35 5 × 250, 0x5117, 0x5170, 0x54D0 and 0x5710 0x240 each,
+  0x5E61 13 × 25, 0x7000 3 × n).
+- **Factory defaults**: eleven near-identical routines (0xA41BA and on) fill every table with its
+  blank value. Their (address, length, value) calls give each table's size.
+- **The user record** (0xBBC50 sets pointers to it, 0xBBA54 writes a whole one): name 0x4000 + 8n,
+  code 0x4190 + 3n, areas 0x42EE + 2n, config 0x43B6 + n, time lock 0x43E8 + n, 0x18B0 + 2n, tag
+  0x4226 + 4n, options 0x4352 + 2n. It matches the map above. 0xCAF4C deletes users flagged in a RAM
+  bitmap: it writes the blank code (`FF EE DD`) and an all-FF tag, then logs event 84 ("Access Code
+  Changed/Deleted") with group 19 (Deleted). Radio keyfobs (0x5320 + 4n) aren't in the record: only
+  the radio code touches them.
+- Next: the same address map can settle what's still unmapped (suite areas, timed-arm areas,
+  outputs).

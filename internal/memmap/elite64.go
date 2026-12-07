@@ -258,9 +258,16 @@ func users() Resource {
 			Section: "User", Help: "Shown when the code is used and in the log. User 0 is the engineer and user 1 the master user."},
 		{Key: "code", Label: "User code", Kind: Secret, Base: 0x4190, Stride: 3, Size: 3, Status: Verified,
 			Section: "User", IsSet: CodeSet, Help: "Never shown: only whether one is set."},
-		{Key: "keyfob", Label: "Keyfob", Kind: Secret, Base: 0x4226, Stride: 4, Size: 4, Status: Inferred,
-			Section: "User", IsSet: func(b []byte) bool { return !bytes.Equal(b, []byte{0xFF, 0xFF, 0xFF, 0xFF}) },
-			Help: "Whether a Ricochet keyfob (SmartKey) is learned to this user. The fob's ID is never shown."},
+		// The firmware (V6.06.03, read in Ghidra 2026-12-07) keeps 0x4226 in the user record with the
+		// code: restoring a user writes name, code, areas, config, time lock, 0x18B0, 0x4226 and options,
+		// and deleting one clears the code and 0x4226 together. Users 2-4 carry prox tags (Dan, 2026-12-07)
+		// and have 0x4226 set. Radio keyfobs live apart, at 0x5320, written by the radio learning code.
+		{Key: "tag", Label: "Proximity tag", Kind: Secret, Base: 0x4226, Stride: 4, Size: 4, Status: Verified,
+			Section: "User", IsSet: idSet,
+			Help: "Whether a proximity tag is added to this user (at a keypad: Setup Users, then Add TAG to User). The tag's ID is never shown."},
+		{Key: "keyfob", Label: "Keyfob", Kind: Secret, Base: 0x5320, Stride: 4, Size: 4, Status: Inferred,
+			Section: "User", IsSet: idSet,
+			Help: "Whether a Ricochet keyfob is learned to this user. The fob's ID is never shown. Found in the firmware; no keyfob is learned on this panel yet."},
 		{Key: "type", Label: "User type", Kind: Text, Status: Inferred, Section: "User", Derive: userType,
 			Help: "What the user can do. The panel keeps the options below rather than the type, so this is worked out from them. " +
 				"Master: arm, disarm, reset and set up users. Manager: the same, without setting up users. Standard: arm, disarm, omit and change their own code."},
@@ -461,6 +468,9 @@ func EncodeCode(code string) []byte {
 	}
 	return []byte{d(n-4)<<4 | d(n-3), d(n-2)<<4 | d(n-1), lead[0]<<4 | lead[1]}
 }
+
+// idSet reports whether a tag or keyfob ID is stored: an empty slot is all FF.
+func idSet(b []byte) bool { return !bytes.Equal(b, bytes.Repeat([]byte{0xFF}, len(b))) }
 
 // An unprogrammed code is FF EE DD (pialarm's Wintex captures), or blank memory.
 // CodeSet reports whether stored code bytes hold a code (not one of the unprogrammed patterns).

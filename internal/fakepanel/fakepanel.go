@@ -734,13 +734,16 @@ func Fixture(password string) []byte {
 		put(m, t[0], "", t[1])
 	}
 	put(m, 0x1A30, "07700900123", 16) // an SMS number (Ofcom's drama range)
-	// Keyfobs for users 2-4, none for the rest; four learned Ricochet devices.
+	// Tags for users 2-4 (as on the real panel), a keyfob for user 3 (none on the real panel);
+	// four learned Ricochet devices.
 	for u := range 50 {
 		copy(m[0x4226+4*u:], []byte{0xFF, 0xFF, 0xFF, 0xFF})
+		copy(m[0x5320+4*u:], []byte{0xFF, 0xFF, 0xFF, 0xFF})
 	}
 	for u, id := range map[int][]byte{2: {0xA1, 0xB2, 0xC3, 0xD4}, 3: {0xA1, 0xB2, 0xC3, 0xD5}, 4: {0xA1, 0xB2, 0xC3, 0xD6}} {
 		copy(m[0x4226+4*u:], id)
 	}
+	copy(m[0x5320+4*3:], []byte{0xF0, 0xB1, 0xF0, 0xB2})
 	for i := range 32 {
 		copy(m[0x51EA+3*i:], []byte{0xFF, 0xFF, 0xFF})
 	}

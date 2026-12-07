@@ -1,7 +1,7 @@
 package fakepanel
 
 // Settings tables copied from the lab's Elite 64 (2026-12-03), so the simulator's settings
-// look like a real panel's. None of them hold secrets (codes, keyfob IDs, the UDL password and
+// look like a real panel's. None of them hold secrets (codes, tag and keyfob IDs, the UDL password and
 // the Unique ID are elsewhere).
 var realRegions = []struct {
 	addr int

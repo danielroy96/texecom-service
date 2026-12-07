@@ -269,14 +269,14 @@ func TestSecretsNeverLeave(t *testing.T) {
 	if string(data[0x6190:0x619A]) != "Front Door" {
 		t.Error("the rest should be intact")
 	}
-	for _, secret := range [][]byte{[]byte("UNIQUE-ID"), []byte("999999"), {0xA1, 0xB2, 0xC3}, {0x12, 0x34, 0xDD}} {
+	for _, secret := range [][]byte{[]byte("UNIQUE-ID"), []byte("999999"), {0xA1, 0xB2, 0xC3}, {0xF0, 0xB1, 0xF0}, {0x12, 0x34, 0xDD}} {
 		if bytes.Contains(data, secret) {
 			t.Errorf("%q in the raw read", secret)
 		}
 	}
-	// The UDL password, codes and keyfobs, the Unique ID, the second code table, module PINs.
+	// The UDL password, codes and tags, keyfobs, the Unique ID, the second code table, module PINs.
 	red := raw["redacted"].([]any)
-	if len(red) != 5 {
+	if len(red) != 6 {
 		t.Errorf("redacted %v", red)
 	}
 	if code, _ := r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "flash", "address": 0, "length": 1}, token); code != 400 {
@@ -314,7 +314,7 @@ func TestOtherLogs(t *testing.T) {
 func TestDerivedAndBankedFields(t *testing.T) {
 	r := start(t, false)
 	_, users := r.get(t, "/v1/config/users")
-	if v := users["items"].([]any)[2].(map[string]any)["values"].(map[string]any); v["type"] != "Manager" || v["keyfob"] != true {
+	if v := users["items"].([]any)[2].(map[string]any)["values"].(map[string]any); v["type"] != "Manager" || v["tag"] != true || v["keyfob"] != false {
 		t.Errorf("user 2 %v", v)
 	}
 	_, outs := r.get(t, "/v1/config/outputs")
