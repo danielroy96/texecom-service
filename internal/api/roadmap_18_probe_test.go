@@ -12,7 +12,7 @@ import (
 // Task 18: finding how the keypad stores a code, without a digit leaving the service.
 func TestProbeCodes(t *testing.T) {
 	off := start(t, true)
-	if code, _ := off.call(t, "POST", "/v1/codes/probe", map[string]any{"codes": map[string]any{"5": "3086"}}, token); code != 403 {
+	if code, _ := off.call(t, "POST", "/v1/codes/probe", map[string]any{"codes": map[string]any{"5": "2719"}}, token); code != 403 {
 		t.Errorf("codes off: %d", code)
 	}
 
@@ -21,7 +21,7 @@ func TestProbeCodes(t *testing.T) {
 		return r.call(t, "POST", "/v1/codes/probe", map[string]any{"codes": codes}, token)
 	}
 	for _, u := range []string{"0", "1", "2"} { // the engineer, the master, a named user
-		if code, out := probe(map[string]any{u: "3086"}); code != 403 || out["code"] != "not_a_test_user" {
+		if code, out := probe(map[string]any{u: "2719"}); code != 403 || out["code"] != "not_a_test_user" {
 			t.Errorf("user %s: %d %v", u, code, out)
 		}
 	}
@@ -33,16 +33,16 @@ func TestProbeCodes(t *testing.T) {
 	}
 
 	r.panel.Lock(func(p *fakepanel.Panel) {
-		copy(p.Mem[0x4190+3*6:], []byte{0xF5, 0x90, 0x14}) // 5 digits, reversed, right-aligned behind F
-		copy(p.Mem[0x7F00:], []byte{0x30, 0x86, 0xDD})     // 4 digits somewhere else; user 5 unprogrammed
+		copy(p.Mem[0x4190+3*6:], []byte{0xF8, 0x50, 0x36}) // 5 digits, reversed, right-aligned behind F
+		copy(p.Mem[0x7F00:], []byte{0x27, 0x19, 0xDD})     // 4 digits somewhere else; user 5 unprogrammed
 		copy(p.Mem[0x4190+3*2:], []byte{0x97, 0x53, 0xDD}) // a named user's code changes
 	})
-	code, out := probe(map[string]any{"6": "41095", "5": "3086"})
+	code, out := probe(map[string]any{"6": "63058", "5": "2719"})
 	if code != 200 {
 		t.Fatalf("probe: %d %v", code, out)
 	}
 	b, _ := json.Marshal(out)
-	for _, digits := range []string{"41095", "3086", "59014"} {
+	for _, digits := range []string{"63058", "2719", "85036"} {
 		if strings.Contains(string(b), digits) {
 			t.Errorf("digits came back: %s", b)
 		}
