@@ -28,6 +28,12 @@ var ZoneTypes = map[int]string{
 	21: "Confirmed PA Silent",
 }
 
+// LogEvents names the log's event codes: 1-122 as published with the Connect protocol (the same in
+// every decoder), then those seen since. Checked against the keypad's View Event Log on the Elite
+// 64 (V6.06.02, 2026-12-07), which words them its own way: 113 "Com1 Rmt Command" (parameter: the
+// COM port; with each remote arm or disarm and app write), 114 "User 005 Added" (a code set on a
+// user without one; 84 "Code005 Changed" when one is changed), 115 "User 005 Deleted" (Delete
+// User), 128 "No ATS Path" (group 9, then 10 when restored), 207-209 "REMOTPART1 Armed".
 var LogEvents = map[int]string{
 	1: "Entry/Exit 1", 2: "Entry/Exit 2", 3: "Interior", 4: "Perimeter", 5: "24hr Audible",
 	6: "24hr Silent", 7: "Audible PA", 8: "Silent PA", 9: "Fire Alarm", 10: "Medical",
@@ -58,8 +64,17 @@ var LogEvents = map[int]string{
 	93: "Microphone Activated", 94: "AV Cleared Down", 95: "Monitored Alarm",
 	96: "Expander Low Voltage", 97: "Supervision Fault", 98: "PA from Remote FOB",
 	99: "RF Device Low Battery", 100: "Site Data Changed", 101: "Radio Jamming",
-	104: "Zone Fault", 105: "Zone Masked", 107: "PSU AC Fail", 109: "PSU Low Output Fail",
-	110: "PSU Tamper", 121: "GSM Tamper",
+	102: "Test Call Passed", 103: "Test Call Failed", 104: "Zone Fault", 105: "Zone Masked",
+	106: "Faults Overridden", 107: "PSU AC Fail", 108: "PSU Battery Fail",
+	109: "PSU Low Output Fail", 110: "PSU Tamper", 111: "Door Access", 112: "CIE Reset",
+	113: "Remote Command", 114: "User Added", 115: "User Deleted", 116: "Confirmed PA",
+	117: "User Acknowledged", 118: "Power Unit Failure", 119: "Battery Charger Fault",
+	120: "Confirmed Intruder", 121: "GSM Tamper", 122: "Radio Config. Failure",
+	// Past the published list: seen on panels (this one, and metaljay/ha-texecom's notes).
+	128: "No ATS Path",
+	137: "Remote Access Begin", // parameter: 100 Texecom Cloud Services, 101 and up an app user
+	204: "Quick Part Arm 1", 205: "Quick Part Arm 2", 206: "Quick Part Arm 3",
+	207: "Remote Part Arm 1", 208: "Remote Part Arm 2", 209: "Remote Part Arm 3",
 }
 
 // IsZoneLog reports whether a log entry's parameter is a zone number.
