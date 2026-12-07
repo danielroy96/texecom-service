@@ -49,6 +49,9 @@ func TestProbeCodes(t *testing.T) {
 	}
 	users := out["users"].([]any)
 	u5, u6 := users[0].(map[string]any), users[1].(map[string]any)
+	if places, _ := u6["digit_places"].([]any); len(places) != 1 || places[0] != "F 5 4 3 2 1" {
+		t.Errorf("user 6's digit places: %v", u6["digit_places"])
+	}
 	if u6["stored_as"] != "Fddddd" || u6["reads_as_typed"] != false || !slices.Contains(u6["slot_matches"].([]any), any("right-aligned, pad F, zero 0, reversed")) {
 		t.Errorf("user 6: %v", u6)
 	}

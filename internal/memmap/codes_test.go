@@ -7,8 +7,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/memmap"
 )
 
-// The layout seen at the keypad on 2026-12-07: digits 1-4 in order, then digit 5 in the third
-// byte's low nibble and digit 6 in its high nibble, filler D where a shorter code stops.
+// The 4-digit layout seen at the keypad on 2026-12-07; 5 and 6 digits as read for now.
 func TestCodeLayout(t *testing.T) {
 	for _, c := range []struct {
 		code string

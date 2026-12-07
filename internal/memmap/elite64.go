@@ -414,11 +414,11 @@ func tones() []Option {
 		{5, "Entry tones"}, {6, "Exit tones"}, {7, "Chime tones"}}
 }
 
-// A user code is 3 bytes. Digits 1 to 4 are a nibble each, high nibble first; digit 5 is the third
-// byte's LOW nibble and digit 6 its high nibble. Places a shorter code doesn't use keep the filler
-// of the unprogrammed pattern FF EE DD, so a 4-digit code ends DD and a 5-digit one's third byte
-// is D then the fifth digit. Checked on the Elite 64 (V6.06.02) on 2026-12-07 with 4-, 5- and
-// 6-digit codes set at the keypad (alarm roadmap 18).
+// A user code is 3 bytes. A 4-digit code is a digit a nibble, high nibble first, then DD (checked
+// at the keypad on the Elite 64, V6.06.02, 2026-12-07). Set at the keypad, a 5-digit code is laid
+// out dd dd Dd and a 6-digit one dd dd dd, but not with the digits in typed order, nor with the
+// third byte's nibbles swapped as read here for now (alarm roadmap 18): which digit goes where is
+// still being found, so the app only writes 4-digit codes.
 func codeNibbles(b []byte) []byte {
 	return []byte{b[0] >> 4, b[0] & 0xF, b[1] >> 4, b[1] & 0xF, b[2] & 0xF, b[2] >> 4}
 }

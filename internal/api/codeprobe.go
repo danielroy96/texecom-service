@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -135,6 +136,63 @@ func codeCandidates(code string) (all []codeCandidate, plain int) {
 	return append(all, shifted...), plain
 }
 
+// digitPlaces says where each digit of code is in the stored bytes, when every one of them is
+// there: for each nibble in byte order, the number of the digit it holds (1 for the first typed),
+// or the filler's hex. Only a complete match is reported (every digit placed, every other nibble
+// filler over 9), as a whole or with each digit shifted or XORed by a constant; a code with
+// repeated digits can place several ways, all given (up to 8). No digit's value is in the answer.
+func digitPlaces(stored []byte, code string) []string {
+	if len(stored) != 3 {
+		return nil
+	}
+	nibs := []byte{stored[0] >> 4, stored[0] & 0xF, stored[1] >> 4, stored[1] & 0xF, stored[2] >> 4, stored[2] & 0xF}
+	type transform struct {
+		name string
+		f    func(byte) byte
+	}
+	transforms := []transform{{"", func(d byte) byte { return d }}}
+	for k := byte(1); k <= 0xF; k++ {
+		transforms = append(transforms,
+			transform{fmt.Sprintf(" (each digit +%X)", k), func(d byte) byte { return (d + k) & 0xF }},
+			transform{fmt.Sprintf(" (each digit XOR %X)", k), func(d byte) byte { return d ^ k }})
+	}
+	var out []string
+	for _, tr := range transforms {
+		at := make([]int, 6) // the digit (1-based) at each nibble, 0 for none
+		var place func(j int)
+		place = func(j int) {
+			if len(out) >= 8 {
+				return
+			}
+			if j == len(code) {
+				parts := make([]string, 6)
+				for p, d := range at {
+					if d == 0 {
+						if nibs[p] <= 9 {
+							return
+						}
+						parts[p] = fmt.Sprintf("%X", nibs[p])
+					} else {
+						parts[p] = strconv.Itoa(d)
+					}
+				}
+				out = append(out, strings.Join(parts, " ")+tr.name)
+				return
+			}
+			want := tr.f(byte(code[j] - '0'))
+			for p := range nibs {
+				if at[p] == 0 && nibs[p] == want {
+					at[p] = j + 1
+					place(j + 1)
+					at[p] = 0
+				}
+			}
+		}
+		place(0)
+	}
+	return out
+}
+
 // matchCandidates names the candidates whose bytes start stored (all of them, as several can give
 // the same bytes). A candidate longer than stored can't match.
 func matchCandidates(stored []byte, cands []codeCandidate) []string {
@@ -257,11 +315,13 @@ func (s *Server) probeCodes(w http.ResponseWriter, r *http.Request) error {
 		slices.SortFunc(found, func(a, b hit) int { return cmpString(a.Address, b.Address) })
 		matches := matchCandidates(slot, cands)
 		reads := subtle.ConstantTimeCompare([]byte(memmap.CodeDigits(slot)), []byte(p.code)) == 1
-		if !reads && len(matches) == 0 && len(found) == 0 {
+		places := digitPlaces(slot, p.code)
+		if !reads && len(matches) == 0 && len(found) == 0 && len(places) == 0 {
 			missed = true
 		}
 		out = append(out, map[string]any{"user": p.n, "digits": len(p.code), "set": memmap.CodeSet(slot),
-			"stored_as": codeLayout(slot), "reads_as_typed": reads, "slot_matches": matches, "found": found})
+			"stored_as": codeLayout(slot), "reads_as_typed": reads, "slot_matches": matches, "found": found,
+			"digit_places": places})
 	}
 	if missed {
 		s.guard.wrongCode()

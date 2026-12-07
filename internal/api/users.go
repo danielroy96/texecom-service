@@ -94,6 +94,10 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusBadRequest, `"authority" is the code of a user with Setup Users: 4 to 6 digits`, nil}
 	}
 	code, by := *body.Code, who(body.By)
+	if code != "" && len(code) != 4 {
+		return httpError{http.StatusBadRequest, "only 4-digit codes from the app for now: where the panel puts a 5th and 6th digit isn't settled",
+			map[string]any{"code": "four_digits"}}
+	}
 	if wait := s.guard.wait(); wait > 0 {
 		return httpError{http.StatusTooManyRequests, "too many wrong codes: wait before trying again",
 			map[string]any{"code": "locked_out", "retry_after": int(wait.Seconds() + 0.999)}}

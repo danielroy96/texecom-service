@@ -29,18 +29,18 @@ func TestSetUserCode(t *testing.T) {
 		return r.call(t, "POST", fmt.Sprintf("/v1/users/%d/code", user), map[string]any{"code": code, "authority": authority, "by": "Dan"}, token)
 	}
 	for _, u := range []int{0, 1} {
-		if code, out := set(u, "135790", "5678"); code != 403 || out["code"] != "protected_user" {
+		if code, out := set(u, "1357", "5678"); code != 403 || out["code"] != "protected_user" {
 			t.Errorf("user %d: %d %v", u, code, out)
 		}
 	}
-	for _, c := range []any{"123", "1234567", "12a4", nil} {
+	for _, c := range []any{"123", "1234567", "12a4", nil, "13579", "135790"} { // 5 and 6 digits: not yet
 		if code, _ := set(5, c, "5678"); code != 400 {
 			t.Errorf("code %v: %d", c, code)
 		}
 	}
 	// Dan's code has no Setup Users, and the engineer's isn't taken (two: three would lock it out).
 	for _, a := range []string{"2468", "1234"} {
-		if code, out := set(5, "135790", a); code != 403 || out["code"] != "wrong_code" {
+		if code, out := set(5, "1357", a); code != 403 || out["code"] != "wrong_code" {
 			t.Errorf("authority %s: %d %v", a, code, out)
 		}
 	}
@@ -48,37 +48,37 @@ func TestSetUserCode(t *testing.T) {
 		t.Fatalf("user 5's code changed by a refused request: %s", got)
 	}
 
-	// The master's code sets user 5's: a digit a nibble, the last byte's two the other way round.
-	code, out := set(5, "135790", "5678")
+	// The master's code sets user 5's: a digit a nibble, then the filler.
+	code, out := set(5, "1357", "5678")
 	if code != 200 || out["changed"] != true || out["set"] != true {
 		t.Fatalf("set: %d %v", code, out)
 	}
-	if got := userCode(r, 5); got != "135709" {
+	if got := userCode(r, 5); got != "1357dd" {
 		t.Errorf("stored %s", got)
 	}
 	b, _ := json.Marshal(out)
-	if strings.Contains(string(b), "135790") || strings.Contains(string(b), "5678") {
+	if strings.Contains(string(b), "1357") || strings.Contains(string(b), "5678") {
 		t.Errorf("a code came back: %s", b)
 	}
-	if code, out := set(5, "135790", "5678"); code != 200 || out["changed"] != false {
+	if code, out := set(5, "1357", "5678"); code != 200 || out["changed"] != false {
 		t.Errorf("the same again: %d %v", code, out)
 	}
 	// Clashes: another user's code, or the start of one, either way round.
-	for _, c := range []string{"246813", "135790"} {
+	for _, c := range []string{"2468", "1357"} {
 		if code, out := set(6, c, "5678"); code != 409 || out["code"] != "in_use" {
 			t.Errorf("clash %s: %d %v", c, code, out)
 		}
 	}
 	// "" clears.
-	for _, c := range []struct{ code, want string }{{"864209", "864290"}, {"2580", "2580dd"}, {"97531", "9753d1"}, {"", "ffeedd"}} {
+	for _, c := range []struct{ code, want string }{{"8642", "8642dd"}, {"2580", "2580dd"}, {"", "ffeedd"}} {
 		if code, out := set(6, c.code, "5678"); code != 200 || userCode(r, 6) != c.want {
 			t.Errorf("code %q: %d %v, stored %s", c.code, code, out, userCode(r, 6))
 		}
 	}
 
 	// A code the panel already holds (as if set at the keypad) is left alone.
-	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Mem[0x4190+3*7:], []byte{0x86, 0x53, 0xD1}) })
-	if code, out := set(7, "86531", "5678"); code != 200 || out["changed"] != false || out["same_layout"] != true {
+	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Mem[0x4190+3*7:], []byte{0x86, 0x53, 0xDD}) })
+	if code, out := set(7, "8653", "5678"); code != 200 || out["changed"] != false || out["same_layout"] != true {
 		t.Errorf("held already: %d %v, stored %s", code, out, userCode(r, 7))
 	}
 
@@ -101,7 +101,7 @@ func TestSetUserCode(t *testing.T) {
 
 	// The new code works where codes are checked: user 5 (Standard, area A) can omit.
 	r.panel.Lock(func(p *fakepanel.Panel) { p.Mem[0x4352+2*5] |= 0x04 }) // Omitting
-	if code, out := r.call(t, "POST", "/v1/zones/10/omit", map[string]any{"code": "135790"}, token); code != 200 {
+	if code, out := r.call(t, "POST", "/v1/zones/10/omit", map[string]any{"code": "1357"}, token); code != 200 {
 		t.Errorf("omit with the new code: %d %v", code, out)
 	}
 
