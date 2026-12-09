@@ -2,7 +2,7 @@
 
 How the Premier Elite's firmware handles Connect frames. It was read from the panel firmware V6.06.03 LS1 in Ghidra (alarm roadmap task 20). The lab panel runs V6.06.02, and the protocol code is the same as far as we know. The command handler is the routine at 0x0F8D60.
 
-**How sure:** the frame format and the commands the service already uses are proven on the panel. Everything else comes from reading the firmware and **hasn't been tried on the panel**. RAM addresses are given so the findings can be checked again in Ghidra. Config addresses are UDL addresses (see `memory-map.md`).
+**How sure:** the frame format and the commands the service already uses are proven on the panel. So are 15, 16 and 20, which the service uses since 2026-12-08 (bypass, 4 and 5, isn't tried yet). Everything else comes from reading the firmware and **hasn't been tried on the panel**. RAM addresses are given so the findings can be checked again in Ghidra. Config addresses are UDL addresses (see `memory-map.md`).
 
 ## Frames
 
@@ -102,7 +102,7 @@ Any other number is NAKed.
 - **16 (log entries):** returns the same 8-byte records the service already decodes from UDL, so the event log could be read over Connect without a UDL login.
 - **20 and 21 (output groups):**
   - Groups 0–9 are RAM bytes 0x394F, 0x3950, 0x168C, 0x168D, 0x3951–0x3955 and 0x3958, and 10–16 are another table.
-  - Ten groups, in the same order as the output locations of the panel's OUTPUT messages (panel outputs, digi outputs, digi channels 1–8 and 9–16, Redcare, custom outputs 1–4, X-10). So the group number is taken to be the message's location number. That still needs checking against a live OUTPUT message.
+  - Ten groups, in the same order as the output locations of the panel's OUTPUT messages (panel outputs, digi outputs, digi channels 1–8 and 9–16, Redcare, custom outputs 1–4, X-10). The group number is the message's location number: checked on the panel on 2026-12-09, when a fresh read of all ten matched the last OUTPUT messages (digi outputs `00100100`, custom output 2 `11001100`, the rest as reported).
   - Groups 0 and 1 are copied to the processor's output port pins, which drive the panel's own outputs (the bell output is panel output 1).
   - 21 sets the bits in the mask to the value, so **one frame can sound the bell**. Read with 20 only.
 - **36 (zone changes):** clears the flags it returns, so only one reader should use it.

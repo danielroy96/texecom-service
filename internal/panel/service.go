@@ -1227,7 +1227,8 @@ const OutputLocations = 10
 
 // refreshOutputs reads each of the panel's own output locations with Get Outputs, so they're
 // known before the first OUTPUT message. In the firmware, Get Outputs' location numbers are the
-// ten output bytes in the same order as OutputLocationName's names. A location the panel won't
+// ten output bytes in the same order as OutputLocationName's names (checked on the panel
+// 2026-12-09: a fresh read matched the last OUTPUT messages). A location the panel won't
 // read stays unknown; nothing here stops the session.
 func (s *Service) refreshOutputs(ctx context.Context, l *link.Link) {
 	for loc := range OutputLocations {
