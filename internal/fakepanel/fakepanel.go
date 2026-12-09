@@ -140,6 +140,7 @@ func New(password string) *Panel {
 	p := &Panel{password: []byte(password), Mem: Fixture(password), Live: make([]byte, udl.LiveSize),
 		Open: map[int]bool{}, Omitted: map[int]bool{}, Outputs: map[int]byte{}, MessageTime: 10 * time.Second, Power: []byte{0xb0, 0xae, 0xad, 0x1c, 0x01}, // 13.56 V, 252 mA: mains on
 		Now: time.Now, Zone: time.UTC, log: slog.With("component", "fake-panel")}
+	p.ricochetLive()
 	return p
 }
 
@@ -877,4 +878,31 @@ func Fixture(password string) []byte {
 	copy(m[0x3F40:], append([]byte{68, 11, 10, 0}, stamp(26, 2, 2, 17, 58, 26)...))
 	m[alarmLogPointer] = 1
 	return m
+}
+
+// ricochetLive fills the live Ricochet records (memmap.RicochetLive: at UDL live 0x2224 and
+// 0x261C) for the four devices as the real panel had them on 2026-12-09, with zone 12 relayed
+// through zone 10, its battery low and its last message over an hour ago.
+func (p *Panel) ricochetLive() {
+	for d := range 64 {
+		copy(p.Live[0x2224+7*d:], []byte{0xFF, 0, 0, 0, 0, 0xFF, 0xFF})
+	}
+	recs := [][]byte{
+		{0x21, 0x22, 0x02, 0x00, 0x00, 0x2e, 0x4a},
+		{0x12, 0x33, 0x03, 0x00, 0x00, 0x1d, 0x4e},
+		{0x12, 0x33, 0x03, 0x00, 0x00, 0x23, 0x4c},
+		{0x12, 0x33, 0x03, 0x00, 0x10, 0xF4, 0x4d},
+	}
+	msgs := map[int][]byte{
+		0x4a: {0x00, 0x06, 0, 0, 0, 0, 0x0e, 0x0e, 0, 0, 0},
+		0x4e: {0x01, 0x06, 0, 0, 0, 0, 0xf9, 0x0d, 0, 0, 0},
+		0x4c: {0x02, 0x06, 0, 0, 0, 0, 0x44, 0x0b, 0, 0, 0},
+		0x4d: {0x03, 0x06, 2, 0, 0x08, 0, 0x4a, 0x07, 0, 0, 0},
+	}
+	for d, r := range recs {
+		copy(p.Live[0x2224+7*d:], r)
+	}
+	for k, m := range msgs {
+		copy(p.Live[0x261C+11*k:], m)
+	}
 }

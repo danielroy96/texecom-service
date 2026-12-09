@@ -67,7 +67,20 @@ func TestDiagnosticsWireless(t *testing.T) {
 	if len(zones) != 4 || zones[9]["supervision_fault"] != false || zones[9]["device_mode"] != 0.0 {
 		t.Errorf("wireless zones %v", zones)
 	}
+	// Live radio state, from the simulator's copy of the real panel's records.
+	radio := func(z float64) map[string]any { r, _ := zones[z]["radio"].(map[string]any); return r }
+	if c := radio(9); c == nil || c["type_name"] != "Contact" || c["last_message_seconds"] != 690.0 ||
+		c["low_battery"] != false || zones[9]["signal"] != 84.0 {
+		t.Errorf("zone 9 %v", zones[9])
+	}
+	if p := radio(12); p == nil || p["low_battery"] != true || p["over_an_hour"] != true || p["repeaters"] != 1.0 ||
+		zones[12]["signal"] != 77.0 {
+		t.Errorf("zone 12 %v", zones[12])
+	}
 	_, d := r.get(t, "/v1/diagnostics/wireless")
+	if d["signal_mapped"] != true || d["live_error"] != nil {
+		t.Errorf("wireless %v", d)
+	}
 	devs := d["devices"].([]any)
 	if len(devs) != 4 || devs[0].(map[string]any)["device_id"] != "200001" || len(devs[0].(map[string]any)["raw"].(string)) != 18 {
 		t.Errorf("devices %v", devs)

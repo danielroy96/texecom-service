@@ -186,6 +186,8 @@ type Map struct {
 	// about each device, a record per device: a length byte, then that many bytes the panel stores
 	// without reading (it only serves them to UDL). Not decoded: served raw.
 	WirelessDiagnostics Table
+	// Ricochet is where live memory holds each wireless device's state (ricochet.go).
+	Ricochet RicochetLive
 }
 
 // OutputBit is where an output's state arrives: a Connect output location, and its bit there.

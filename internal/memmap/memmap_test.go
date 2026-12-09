@@ -618,3 +618,26 @@ func TestRemainingSettingsMatchTheKeypad(t *testing.T) {
 		t.Errorf("time lock writable %v, code writable %v", lock.Writable(), code.Writable())
 	}
 }
+
+func TestDecodeRicochet(t *testing.T) {
+	// The lab's contact and a PIR as read on 2026-12-09.
+	st, ok := memmap.DecodeRicochet(0, []byte{0x21, 0x22, 0x02, 0x00, 0x00, 0x2e, 0x4a},
+		[]byte{0x00, 0x06, 0, 0, 0, 0, 0x0e, 0x0e, 0, 0, 0})
+	if !ok || st.TypeName != "Contact" || st.LowBattery || *st.LastMessageSeconds != 690 ||
+		len(st.Signal) != 1 || st.Signal[0] != 84 || *st.Repeaters != 0 {
+		t.Errorf("contact %+v", st)
+	}
+	st, _ = memmap.DecodeRicochet(1, []byte{0x12, 0x33, 0x03, 0x00, 0x10, 0xF5, 0x4e},
+		[]byte{0x01, 0x06, 3, 0, 0x44, 0, 0xf9, 0x0d, 0, 0, 0})
+	if st.TypeName != "PIR" || !st.LowBattery || !st.OverAnHour || st.LastMessageSeconds != nil ||
+		*st.Repeaters != 1 || len(st.Signal) != 2 || st.Signal[0] != 100 || st.Signal[1] != 61 {
+		t.Errorf("PIR %+v", st)
+	}
+	// A message record for another device doesn't count.
+	if st, _ := memmap.DecodeRicochet(2, []byte{0x12, 0x33, 0x03, 0, 0, 0xFF, 0x4e}, []byte{0x01, 0x06, 0, 0, 0, 0, 0x44, 0, 0, 0, 0}); st.Signal != nil || st.LastMessageSeconds != nil {
+		t.Errorf("other device's message %+v", st)
+	}
+	if _, ok := memmap.DecodeRicochet(4, []byte{0xFF, 0, 0, 0, 0, 0xFF, 0xFF}, nil); ok {
+		t.Error("empty slot decoded")
+	}
+}

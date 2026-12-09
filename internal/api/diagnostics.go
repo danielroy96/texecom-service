@@ -12,6 +12,8 @@ import (
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/memmap"
+	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
 // Diagnostics (alarm roadmap 05-07): what the keypad's engineer utilities and Wintex's
@@ -226,13 +228,15 @@ func (s *Server) faultActive(entries map[int]history.Item, zone int, label strin
 
 func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
+	m0, _ := s.memmap()
 	snap := s.panel.Snapshot()
 	var conditions []string
 	if c, ok := snap["conditions"].(map[string]any); ok {
 		conditions, _ = c["faults"].([]string)
 	}
-	out := map[string]any{"devices": []map[string]any{}, "zones": []map[string]any{}, "signal_mapped": false,
-		"archive": s.History != nil, "config_error": nil, "jamming": nil,
+	out := map[string]any{"devices": []map[string]any{}, "zones": []map[string]any{}, "signal_mapped": m0 != nil && m0.Ricochet.Devices.Stride > 0,
+		"live_error": nil,
+		"archive":    s.History != nil, "config_error": nil, "jamming": nil,
 		"jamming_events": s.recentLog([]int{codeJamming}, 5)}
 	if j := s.recentLog([]int{codeJamming}, 1); len(j) > 0 {
 		out["jamming"] = connect.GroupsStarting[j[0].Group]
@@ -276,6 +280,14 @@ func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 		_, counts = a.Get()
 	}
 	supervision, battery := s.lastByZone([]int{codeSupervision}), s.lastByZone([]int{codeLowBattery})
+	var wirelessZones []int
+	for z := 1; z <= len(zones); z++ {
+		if wl, _ := zones[z]["wireless"].(bool); wl {
+			wirelessZones = append(wirelessZones, z)
+		}
+	}
+	radio, lerr := s.ricochet(ctx, m, wirelessZones)
+	out["live_error"] = errText(lerr)
 	for z := 1; z <= len(zones); z++ {
 		v := zones[z]
 		if wl, _ := v["wireless"].(bool); !wl {
@@ -291,6 +303,13 @@ func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 			"last_supervision":  nil, "last_low_battery": nil}
 		if st, ok := states[z]; ok {
 			zone["condition"] = st.Condition()
+		}
+		zone["radio"] = nil
+		if st, ok := radio[z]; ok {
+			zone["radio"] = st
+			if len(st.Signal) > 0 {
+				zone["signal"] = slices.Min(st.Signal) // the weakest hop
+			}
 		}
 		if counts != nil {
 			c := counts[z]
@@ -314,4 +333,48 @@ func (s *Server) zoneLabel(z int) string {
 		return s.ZoneNames[z]
 	}
 	return ""
+}
+
+// ricochet reads the live state of the wireless devices on zones (memmap.RicochetLive): their
+// records, then the span of message slots they name.
+func (s *Server) ricochet(ctx context.Context, m *memmap.Map, zones []int) (map[int]memmap.RicochetStatus, error) {
+	rl := m.Ricochet
+	if rl.Devices.Stride == 0 || len(zones) == 0 {
+		return nil, nil
+	}
+	last := slices.Max(zones) - 9
+	recs, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, rl.Devices.Base, rl.Devices.Stride*(last+1))
+	if err != nil {
+		return nil, err
+	}
+	rec := func(z int) []byte { d := z - 9; return recs[rl.Devices.Stride*d : rl.Devices.Stride*(d+1)] }
+	lo, hi := rl.Slots, -1
+	for _, z := range zones {
+		if z < 9 {
+			continue
+		}
+		if k := memmap.RicochetSlot(rec(z)); k >= 0 && k < rl.Slots {
+			lo, hi = min(lo, k), max(hi, k)
+		}
+	}
+	var msgs []byte
+	if hi >= 0 {
+		if msgs, err = s.mem.ReadRaw(ctx, link.Normal, udl.Live, rl.Messages.Base+rl.Messages.Stride*lo, rl.Messages.Stride*(hi-lo+1)); err != nil {
+			return nil, err
+		}
+	}
+	out := map[int]memmap.RicochetStatus{}
+	for _, z := range zones {
+		if z < 9 {
+			continue
+		}
+		var msg []byte
+		if k := memmap.RicochetSlot(rec(z)); k >= lo && k <= hi {
+			msg = msgs[rl.Messages.Stride*(k-lo) : rl.Messages.Stride*(k-lo+1)]
+		}
+		if st, ok := memmap.DecodeRicochet(z-9, rec(z), msg); ok {
+			out[z] = st
+		}
+	}
+	return out, nil
 }
