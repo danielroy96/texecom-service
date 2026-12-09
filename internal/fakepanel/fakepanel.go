@@ -360,8 +360,8 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		if !omit {
 			group = 8
 		}
+		// No ZONE message: the real panel sends none for a bypass over Connect (2026-12-09).
 		p.addLog(p.Mem[zoneTypes+z-1], group, byte(z), p.Mem[zoneAreas+z-1])
-		p.push([]byte{connect.MsgZone, byte(z), p.zoneByte(z)})
 	case connect.CmdGetLogPointer:
 		reply(p.Mem[systemLogPointer], p.Mem[systemLogPointer+1])
 	case connect.CmdGetLogEvents:

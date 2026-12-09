@@ -155,10 +155,10 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 				}
 			}
 			s.log.Warn(verb+" from the app: the panel didn't confirm it", "zone", z, "areas", states, "by", by)
-			return httpError{http.StatusConflict, fmt.Sprintf("the panel took the command, but didn't report the zone %sed", verb),
+			return httpError{http.StatusConflict, fmt.Sprintf("the panel took the command, but didn't report the zone %s", map[bool]string{true: "omitted", false: "reinstated"}[omit]),
 				map[string]any{"code": "not_confirmed", "areas": states}}
 		}
-		s.log.Info("zone "+verb+"ed from the app", "zone", z, "user", user.number, "user_name", user.name, "by", by)
+		s.log.Info(map[bool]string{true: "zone omitted from the app", false: "zone reinstated from the app"}[omit], "zone", z, "user", user.number, "user_name", user.name, "by", by)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "zone": z, "omitted": omit, "user": user.name})
 		return nil
 	}

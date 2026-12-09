@@ -464,6 +464,49 @@ func TestEventStream(t *testing.T) {
 	}
 }
 
+// A zone omitted over Connect gets no ZONE message from the panel, so the service's own read of
+// the zone has to reach the event stream, or the app shows the change only after a reload.
+func TestOmitReachesTheEventStream(t *testing.T) {
+	r := start(t, false, "  control: true")
+	req, _ := http.NewRequest("GET", r.url+"/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	lines := bufio.NewScanner(resp.Body)
+	lines.Scan() // ": connected"
+	got := make(chan map[string]any, 4)
+	go func() {
+		for lines.Scan() {
+			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
+				var ev map[string]any
+				json.Unmarshal([]byte(data), &ev)
+				if ev["type"] == "zone" {
+					got <- ev
+				}
+			}
+		}
+	}()
+	for _, step := range []struct {
+		path string
+		want bool
+	}{{"/v1/zones/10/omit", true}, {"/v1/zones/10/reinstate", false}} {
+		if code, out := r.call(t, "POST", step.path, map[string]any{"code": "2468"}, token); code != 200 {
+			t.Fatalf("%s: %d %v", step.path, code, out)
+		}
+		select {
+		case ev := <-got:
+			if ev["zone"].(float64) != 10 || ev["bypassed"] != step.want {
+				t.Errorf("%s: event %v", step.path, ev)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: no zone event", step.path)
+		}
+	}
+}
+
 func TestWrongUDLPasswordPausesLogins(t *testing.T) {
 	r := start(t, false)
 	r.panel.SetPassword("other") // Connect stays logged in; UDL logins now fail

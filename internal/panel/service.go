@@ -616,15 +616,16 @@ func (s *Service) setArea(n int, state, why string) {
 	s.pub(fmt.Sprintf("%s/area/%d/state", s.base, n), state, true)
 }
 
-func (s *Service) setZone(z int, st connect.ZoneState) {
+// setZone records a zone's state and publishes it to MQTT, reporting whether it changed.
+func (s *Service) setZone(z int, st connect.ZoneState) bool {
 	if _, used := s.zoneDetails[z]; !used {
 		if _, configured := s.cfg.Zones[z]; !configured {
-			return // unused, or an event during setup before the zone list is read
+			return false // unused, or an event during setup before the zone list is read
 		}
 	}
 	old, known := s.zoneState[z]
 	if known && old == st {
-		return
+		return false
 	}
 	s.zoneState[z] = st
 	if known {
@@ -635,6 +636,25 @@ func (s *Service) setZone(z int, st connect.ZoneState) {
 	s.pub(topic, onOff(st.Active()), true)
 	s.pub(topic+"/tamper", onOff(st.Condition() == "tamper" || st.Condition() == "short"), true)
 	s.pub(topic+"/fault", onOff(st.Fault() || st.Masked() || st.FailedTest()), true)
+	return true
+}
+
+// polledZone records a zone state the service read itself (not from a ZONE message) and, if it
+// changed, tells the event stream, as a message would. The panel sends no ZONE message when a
+// zone is omitted over Connect, so without this the app wouldn't see it until a reload.
+func (s *Service) polledZone(z int, st connect.ZoneState) {
+	_, known := s.zoneState[z]
+	if s.setZone(z, st) && known {
+		s.emit(zoneEvent(z, st))
+	}
+}
+
+func zoneEvent(z int, st connect.ZoneState) Event {
+	ev := Event{"type": "zone", "zone": z, "active": st.Active()}
+	for k, v := range st.Attributes() {
+		ev[k] = v
+	}
+	return ev
 }
 
 func (s *Service) onFrame(f link.Frame) { s.onMessage(connect.DecodeMessage(f.Payload)) }
@@ -719,11 +739,7 @@ func (s *Service) onLog(m connect.LogEvent) {
 func (s *Service) eventFor(m connect.Message) Event {
 	switch m := m.(type) {
 	case connect.ZoneEvent:
-		ev := Event{"type": "zone", "zone": m.Zone, "active": m.State.Active()}
-		for k, v := range m.State.Attributes() {
-			ev[k] = v
-		}
-		return ev
+		return zoneEvent(m.Zone, m.State)
 	case connect.AreaEvent:
 		return Event{"type": "area", "area": m.Area, "state": m.State}
 	case connect.UserEvent:
@@ -1062,7 +1078,7 @@ func (s *Service) ZoneStateNow(ctx context.Context, zone int) (connect.ZoneState
 	}
 	st := connect.ZoneState(data[0])
 	s.mu.Lock()
-	s.setZone(zone, st)
+	s.polledZone(zone, st)
 	s.mu.Unlock()
 	return st, nil
 }
@@ -1272,7 +1288,7 @@ func (s *Service) refreshZones(ctx context.Context, l *link.Link) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, raw := range states[:min(n, len(states))] {
-		s.setZone(i+1, connect.ZoneState(raw))
+		s.polledZone(i+1, connect.ZoneState(raw))
 	}
 	return nil
 }
