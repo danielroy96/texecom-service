@@ -11,16 +11,19 @@
 //   - per used zone: a binary sensor, plus tamper and fault binary sensors;
 //   - panel conditions: mains power, battery low, panel tamper and panel fault binary sensors
 //     (kept across restarts in a retained topic), power readings, and an event entity for the
-//     panel's log.
+//     panel's log;
+//   - a Set panel clock button, when the gateway sets the clock (SetClock).
 package panel
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/codeguard"
@@ -139,6 +142,11 @@ type Service struct {
 	// Guard counts wrong ALARM_CODEs from Home Assistant's disarm. New gives one kept in memory;
 	// main replaces it with one kept in data_dir that reports lockouts (CodeLockout).
 	Guard *codeguard.Guard
+
+	// SetClock sets the panel's clock to the server's time. main sets it when the gateway can
+	// (gateway.clock), before MQTT starts, and Home Assistant then gets a Set panel clock button.
+	SetClock  func(context.Context) error
+	clockBusy atomic.Bool // a press is being handled
 }
 
 // OutputState is one output location's state: a bit per output, when it was read or reported,

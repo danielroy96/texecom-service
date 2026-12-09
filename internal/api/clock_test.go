@@ -6,6 +6,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
+	"github.com/danielroy96/texecom-service/internal/testutil"
 )
 
 // The panel's clock, and setting it.
@@ -41,5 +42,43 @@ func TestClockSettingOffByDefault(t *testing.T) {
 	}
 	if code, _ := r.call(t, "POST", "/v1/clock", map[string]any{}, token); code != 403 {
 		t.Errorf("set: %d", code)
+	}
+	// No Home Assistant button: discovery clears any announced before.
+	r.svc.MQTTConnected()
+	if v, ok := r.broker.Get(clockButton); !ok || v != "" {
+		t.Errorf("button config %q %v", v, ok)
+	}
+	r.svc.HandleMQTT("texecom/clock/set", []byte("PRESS"))
+	time.Sleep(200 * time.Millisecond)
+	if n := r.panel.Count(connect.CmdSetDateTime); n != 0 {
+		t.Errorf("set %d times", n)
+	}
+}
+
+const clockButton = "homeassistant/button/texecom/set_clock/config"
+
+// Home Assistant's Set panel clock button (for its nightly automation).
+func TestClockButton(t *testing.T) {
+	r := start(t, false, "  clock: true")
+	r.svc.MQTTConnected()
+	if c := r.broker.JSON(clockButton); c["command_topic"] != "texecom/clock/set" || c["default_entity_id"] != "button.alarm_set_clock" {
+		t.Fatalf("button config %v", c)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.ClockOffset = 90 * time.Second; p.Armed = true })
+	r.svc.HandleMQTT("texecom/clock/set", []byte("PRESS"))
+	time.Sleep(300 * time.Millisecond)
+	if n := r.panel.Count(connect.CmdSetDateTime); n != 0 {
+		t.Fatalf("set while armed: %d", n)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = false })
+	r.svc.HandleMQTT("texecom/clock/set", []byte("PRESS"))
+	r.svc.HandleMQTT("texecom/clock/set", []byte("PRESS")) // a repeat while it's busy is dropped
+	testutil.Eventually(t, 5*time.Second, "clock set", func() bool { return r.panel.Count(connect.CmdSetDateTime) == 1 })
+	if _, c := r.get(t, "/v1/clock"); c["drift_seconds"].(float64) < -1 || c["drift_seconds"].(float64) > 1 {
+		t.Errorf("after the button: %v", c)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if n := r.panel.Count(connect.CmdSetDateTime); n != 1 {
+		t.Errorf("set %d times", n)
 	}
 }

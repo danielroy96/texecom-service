@@ -57,7 +57,7 @@ gateway:
   # engineer or anti-code reset.
   reset: false
   # Lets texecom-dashboard set the panel's clock to this server's time (Connect command 24),
-  # only while every area is unset.
+  # only while every area is unset. Also gives Home Assistant a Set panel clock button.
   clock: false
   # Lets texecom-dashboard set and unset areas (full and part arms), and omit and reinstate zones
   # (at the virtual keypad). Unsetting and omitting need one of the panel's own user codes, which

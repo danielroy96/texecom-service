@@ -34,6 +34,7 @@ type rig struct {
 	mem    *panelmem.Memory
 	keeper *history.Keeper
 	url    string
+	broker *testutil.Broker
 }
 
 // memTiming is the rig's UDL timing; a test may change it before start and put it back after.
@@ -68,9 +69,13 @@ gateway:
 	timing := panel.DefaultTiming()
 	timing.Idle, timing.Power, timing.Settle = 100*time.Millisecond, 100*time.Millisecond, 0
 	timing.Link = link.Options{CmdTimeout: 500 * time.Millisecond, UDLTimeout: 500 * time.Millisecond}
-	svc := panel.New(cfg, config.Secrets{UDLPassword: "udl123"}, testutil.NewBroker(), timing)
+	broker := testutil.NewBroker()
+	svc := panel.New(cfg, config.Secrets{UDLPassword: "udl123"}, broker, timing)
 	mem := panelmem.New(svc, "udl123", memTiming)
 	srv := api.New(svc, mem, token, cfg.Gateway)
+	if cfg.Gateway.Clock { // as main does
+		svc.SetClock = func(ctx context.Context) error { _, err := srv.SetClock(ctx); return err }
+	}
 	srv.KeepAlive = 100 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	var keeper *history.Keeper
@@ -101,7 +106,7 @@ gateway:
 		}
 	})
 	testutil.Eventually(t, 5*time.Second, "session", svc.Alive)
-	return &rig{p, svc, mem, keeper, ts.URL}
+	return &rig{p, svc, mem, keeper, ts.URL, broker}
 }
 
 func (r *rig) call(t *testing.T, method, path string, body any, tok string) (int, map[string]any) {

@@ -72,7 +72,6 @@ func main() {
 	}
 	svc := panel.New(cfg, sec, mq, panel.DefaultTiming())
 	svc.Guard = codeguard.New(guardOptions("home_assistant", cfg.DataDir, svc))
-	mq.Start(svc)
 
 	if sec.GatewayToken == "" {
 		slog.Warn("GATEWAY_TOKEN not set: the gateway API is off")
@@ -88,6 +87,9 @@ func main() {
 		srv := api.New(svc, mem, sec.GatewayToken, cfg.Gateway)
 		srv.Guard = codeguard.New(guardOptions("app", cfg.DataDir, svc))
 		srv.Location, _ = time.LoadLocation(cfg.PanelTimeZone) // checked by config.Parse
+		if cfg.Gateway.Clock {
+			svc.SetClock = func(ctx context.Context) error { _, err := srv.SetClock(ctx); return err }
+		}
 		srv.ZoneNames = map[int]string{}
 		for z, zc := range cfg.Zones {
 			srv.ZoneNames[z] = zc.Name
@@ -130,6 +132,8 @@ func main() {
 		}()
 	}
 
+	// After the gateway is set up: the first discovery includes the Set panel clock button.
+	mq.Start(svc)
 	svc.Run(ctx)
 	mq.Stop(cfg.MQTT.Topic + "/status")
 }

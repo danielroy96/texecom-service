@@ -1296,48 +1296,56 @@ func (s *Server) getClock(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// setClock sets the panel's clock to the server's time (never a time the browser sends: that
-// avoids time zone mistakes), on a whole second, and reads it back.
 func (s *Server) setClock(w http.ResponseWriter, r *http.Request) error {
+	out, err := s.SetClock(r.Context())
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// SetClock sets the panel's clock to the server's time (never a time a client sends: that
+// avoids time zone mistakes), on a whole second, and reads it back. POST /v1/clock and Home
+// Assistant's Set panel clock button both use it. Errors are httpErrors where they're refusals.
+func (s *Server) SetClock(ctx context.Context) (map[string]any, error) {
 	if !s.gw.Clock {
-		return httpError{http.StatusForbidden, "setting the clock is turned off (gateway.clock)", nil}
+		return nil, httpError{http.StatusForbidden, "setting the clock is turned off (gateway.clock)", nil}
 	}
 	l := s.link()
 	if l == nil {
-		return panel.ErrNoSession
+		return nil, panel.ErrNoSession
 	}
 	s.actionMu.Lock()
 	defer s.actionMu.Unlock()
-	ctx := r.Context()
 	idle, err := s.panel.PanelIdle(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !idle {
-		return httpError{http.StatusLocked, "an area is armed, arming, in entry or in alarm", nil}
+		return nil, httpError{http.StatusLocked, "an area is armed, arming, in entry or in alarm", nil}
 	}
 	_, before, err := s.readClock(ctx, link.High)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	next := time.Now().Truncate(time.Second).Add(time.Second)
 	time.Sleep(time.Until(next))
 	ok, err := l.Acked(ctx, link.High, connect.CmdSetDateTime, connect.DateTimeBody(next.In(s.Location)))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return httpError{http.StatusConflict, "the panel refused to set its clock (Connect command 24)", map[string]any{"code": CodeRefused}}
+		return nil, httpError{http.StatusConflict, "the panel refused to set its clock (Connect command 24)", map[string]any{"code": CodeRefused}}
 	}
 	t, after, err := s.readClock(ctx, link.High)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s.log.Info("panel clock set", "drift_before_s", int(before/time.Second), "drift_after_s", int(after/time.Second))
 	out := s.clockJSON(t, after)
 	out["drift_before_seconds"] = int(before / time.Second)
-	writeJSON(w, http.StatusOK, out)
-	return nil
+	return out, nil
 }
 
 // ----------------------------------------------------------------------------------- raw

@@ -1,14 +1,16 @@
-// Home Assistant over MQTT: discovery, commands from its alarm panels, and alerts.
+// Home Assistant over MQTT: discovery, commands from its alarm panels and clock button, and alerts.
 
 package panel
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielroy96/texecom-service/internal/codeguard"
 )
@@ -200,6 +202,16 @@ func (s *Service) announcePanel() {
 		"default_entity_id": "event.alarm_panel_event", "state_topic": s.base + "/event",
 		"event_types": EventTypes,
 	})
+	if s.SetClock == nil {
+		// Removes the button if an earlier run announced it.
+		s.pub(fmt.Sprintf("%s/button/texecom/set_clock/config", s.disco), "", true)
+	} else {
+		s.entity("button", "set_clock", map[string]any{
+			"name": "Set panel clock", "unique_id": "texecom_set_clock",
+			"default_entity_id": "button.alarm_set_clock", "command_topic": s.base + "/clock/set",
+			"icon": "mdi:clock-check-outline", "entity_category": "config",
+		})
+	}
 }
 
 // CodeLockout reports that too many wrong codes have locked codes out: to Home Assistant (the
@@ -223,6 +235,9 @@ func (s *Service) MQTTConnected() {
 	defer s.mu.Unlock()
 	s.log.Info("MQTT connected")
 	s.broker.Subscribe(s.base + "/area/+/set")
+	if s.SetClock != nil {
+		s.broker.Subscribe(s.base + "/clock/set")
+	}
 	if !s.conditionsRestored {
 		s.broker.Subscribe(s.base + "/conditions") // our own retained copy
 	}
@@ -247,6 +262,10 @@ func (s *Service) HandleMQTT(topic string, payload []byte) {
 		if json.Unmarshal(payload, &saved) == nil {
 			s.RestoreConditions(saved.Mains, saved.Tampers, saved.Faults)
 		}
+		return
+	}
+	if topic == s.base+"/clock/set" {
+		s.pressSetClock()
 		return
 	}
 	parts := strings.Split(topic, "/")
@@ -286,6 +305,28 @@ func (s *Service) HandleMQTT(topic string, payload []byte) {
 		}
 	}
 	s.Enqueue(Command{area, action})
+}
+
+// pressSetClock handles a press of Home Assistant's Set panel clock button: in the background,
+// since setting the clock waits for a whole second and the MQTT client shouldn't, and one press
+// at a time. SetClock itself refuses while any area is armed, arming, in entry or in alarm.
+func (s *Service) pressSetClock() {
+	if s.SetClock == nil {
+		return
+	}
+	if !s.clockBusy.CompareAndSwap(false, true) {
+		s.log.Info("already setting the panel's clock: ignoring the repeat press")
+		return
+	}
+	go func() {
+		defer s.clockBusy.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		s.log.Info("Home Assistant asked to set the panel's clock")
+		if err := s.SetClock(ctx); err != nil {
+			s.log.Warn("couldn't set the panel's clock for Home Assistant", "err", err)
+		}
+	}()
 }
 
 // Enqueue queues an arm or disarm, dropping a repeat of one already waiting.
