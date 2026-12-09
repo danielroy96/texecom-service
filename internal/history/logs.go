@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/memmap"
+	"github.com/danielroy96/texecom-service/internal/panel"
 )
 
 // Reader reads config memory (panelmem.Memory).
@@ -54,7 +56,7 @@ func ReadLog(ctx context.Context, src LogSource, mem Reader, lg memmap.Log, p li
 		if err == nil {
 			return records, nil
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, panel.ErrNoSession) { // UDL needs the session too
 			return nil, err
 		}
 		slog.Warn("couldn't read the log over Connect: reading it over UDL", "log", lg.Key, "err", err)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/memmap"
+	"github.com/danielroy96/texecom-service/internal/panel"
 )
 
 type memBytes []byte
@@ -40,13 +41,17 @@ func TestReadPanelLogOneBytePointer(t *testing.T) {
 
 // connectLog serves a log the way Get Log Pointer and Get Log Events do, from memory.
 type connectLog struct {
-	mem   memBytes
-	lg    memmap.Log
-	calls int
-	fail  bool
+	mem       memBytes
+	lg        memmap.Log
+	calls     int
+	fail      bool
+	noSession bool
 }
 
 func (c *connectLog) LogPointer(context.Context, link.Priority) (int, error) {
+	if c.noSession {
+		return 0, panel.ErrNoSession
+	}
 	if c.fail {
 		return 0, errors.New("no reply from the panel")
 	}
@@ -87,6 +92,11 @@ func TestReadLogOverConnect(t *testing.T) {
 	src.fail = true
 	if got, err := ReadLog(context.Background(), src, mem, lg, link.Low, 0); err != nil || len(got) != 25 {
 		t.Errorf("fallback to UDL: %d entries, %v", len(got), err)
+	}
+	// With no panel session, the error comes back as it is: UDL needs the session too.
+	src.noSession = true
+	if _, err := ReadLog(context.Background(), src, mem, lg, link.Low, 0); !errors.Is(err, panel.ErrNoSession) {
+		t.Errorf("no session: %v", err)
 	}
 	lg.Connect = false // other logs: UDL only
 	src = &connectLog{mem: mem, lg: lg}
