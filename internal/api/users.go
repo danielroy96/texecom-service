@@ -2,11 +2,9 @@ package api
 
 import (
 	"crypto/subtle"
-	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
@@ -30,23 +28,6 @@ import (
 
 var codeOrEmpty = regexp.MustCompile(`^([0-9]{4,6})?$`)
 
-// codeLayout describes stored code bytes without their digits, nibble by nibble in byte order: d
-// for a digit 0-9, and the hex of anything else (the filler D, E, F). "ddddDD" is a 4-digit code,
-// "ddddDd" a 5-digit one (memmap.CodeDigits).
-func codeLayout(b []byte) string {
-	var sb strings.Builder
-	for _, c := range b {
-		for _, nib := range []byte{c >> 4, c & 0x0F} {
-			if nib <= 9 {
-				sb.WriteByte('d')
-			} else {
-				sb.WriteString(strings.ToUpper(strconv.FormatInt(int64(nib), 16)))
-			}
-		}
-	}
-	return sb.String()
-}
-
 // codesClash reports whether two codes can't both be used: the same, or one the start of the other.
 func codesClash(a, b string) bool {
 	if len(a) < 4 || len(b) < 4 {
@@ -59,7 +40,7 @@ func codesClash(a, b string) bool {
 }
 
 func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
-	if !s.codes || !s.writes {
+	if !s.gw.Codes || !s.gw.Writes {
 		return httpError{http.StatusForbidden, "setting codes from the app is turned off (gateway.codes and gateway.writes)", nil}
 	}
 	m, err := s.memmap()
@@ -77,7 +58,7 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	}
 	if n <= 1 {
 		return httpError{http.StatusForbidden, "the engineer and master codes are only changed at the keypad",
-			map[string]any{"code": "protected_user"}}
+			map[string]any{"code": CodeProtectedUser}}
 	}
 	var body struct {
 		Code      *string `json:"code"`
@@ -94,13 +75,12 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusBadRequest, `"authority" is the code of a user with Setup Users: 4 to 6 digits`, nil}
 	}
 	code, by := *body.Code, who(body.By)
-	if wait := s.guard.wait(); wait > 0 {
-		return httpError{http.StatusTooManyRequests, "too many wrong codes: wait before trying again",
-			map[string]any{"code": "locked_out", "retry_after": int(wait.Seconds() + 0.999)}}
+	if wait := s.Guard.Wait(); wait > 0 {
+		return lockedOut(wait)
 	}
 
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
 	ctx := r.Context()
 	if idle, err := s.panel.PanelIdle(ctx); err != nil {
 		return err
@@ -114,20 +94,14 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	areas, _ := areasField.Decode(raw).([]int)
-	authority, err := s.checkCodeFor(ctx, body.Authority, areas, "config", configSetupUsers, "set a code")
-	if errors.Is(err, errWrongCode) {
-		left := s.guard.wrongCode()
+	authority, err := s.guardedCode("that code can't set up this user (it needs Setup Users and the user's areas)", func() (codeUser, error) {
+		return s.checkCodeFor(ctx, body.Authority, areas, "config", configSetupUsers, "set a code")
+	}, func() {
 		s.log.Warn("setting a code from the app refused: authority code not accepted", "user", n, "by", by)
-		extra := map[string]any{"code": "wrong_code"}
-		if left == 0 {
-			extra = map[string]any{"code": "locked_out", "retry_after": int(Lockout.Seconds())}
-		}
-		return httpError{http.StatusForbidden, "that code can't set up this user (it needs Setup Users and the user's areas)", extra}
-	}
+	})
 	if err != nil {
 		return err
 	}
-	s.guard.reset()
 
 	codeField, _ := res.Field("code")
 	// Only the code field's own bytes are written; never anything the map protects (the UDL
@@ -150,7 +124,7 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 			if codesClash(code, memmap.CodeDigits(table[at:at+codeField.Size])) {
 				s.log.Warn("setting a code from the app refused: it clashes with another user's", "user", n, "by", by)
 				return httpError{http.StatusConflict, "that code can't be used: it's another user's, or the start of one (or theirs is the start of it)",
-					map[string]any{"code": "in_use"}}
+					map[string]any{"code": CodeInUse}}
 			}
 		}
 	}
@@ -164,6 +138,7 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 			"same_layout": subtle.ConstantTimeCompare(old, data) == 1})
 		return nil
 	}
+	var journalID int64
 	if s.History != nil && s.History.Writes != nil {
 		e, err := s.History.Writes.Add(history.Write{Resource: res.Key, Number: n, Fields: []string{"code"},
 			Address: addr, Secret: true, By: by})
@@ -171,16 +146,10 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 			return httpError{http.StatusInternalServerError, "couldn't record the change, so it wasn't sent: " + err.Error(), nil}
 		}
 		s.log.Info("write journalled", "id", e.ID)
+		journalID = e.ID
 	}
-	if err := s.mem.Write(ctx, addr, data); err != nil {
+	if err := s.sendWrite(ctx, addr, data, journalID, "the panel didn't keep the new code: check the user at a keypad"); err != nil {
 		return err
-	}
-	after, err := s.mem.Read(ctx, link.High, addr, len(data), 0)
-	if err != nil {
-		return err
-	}
-	if subtle.ConstantTimeCompare(after, data) != 1 {
-		return httpError{http.StatusInternalServerError, "the panel didn't keep the new code: check the user at a keypad", nil}
 	}
 	s.mem.Invalidate() // the code check reads codes from the cache
 	what := "set"

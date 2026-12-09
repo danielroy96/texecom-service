@@ -54,7 +54,7 @@ func messageLines(text string) ([2]string, error) {
 }
 
 func (s *Server) keypadMessage(w http.ResponseWriter, r *http.Request) error {
-	if !s.keypad {
+	if !s.gw.Keypad {
 		return httpError{http.StatusForbidden, "keypad messages are turned off (gateway.keypad)", nil}
 	}
 	var body struct {
@@ -69,12 +69,16 @@ func (s *Server) keypadMessage(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusBadRequest, err.Error(), nil}
 	}
 	payload := []byte(fmt.Sprintf("%-16s%-16s", lines[0], lines[1]))
+	if !s.actionMu.TryLock() {
+		return errBusy
+	}
+	defer s.actionMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	if idle, err := s.panel.PanelIdle(ctx); err != nil {
 		return err
 	} else if !idle {
-		return httpError{http.StatusLocked, "messages only go to the keypad while every area is unset", map[string]any{"code": "not_unset"}}
+		return httpError{http.StatusLocked, "messages only go to the keypad while every area is unset", map[string]any{"code": CodeNotUnset}}
 	}
 	l := s.link()
 	if l == nil {
@@ -86,7 +90,7 @@ func (s *Server) keypadMessage(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !acked {
 		return httpError{http.StatusConflict, "the panel refused the message (Set LCD Display's format is a guess until it's checked)",
-			map[string]any{"code": "refused"}}
+			map[string]any{"code": CodeRefused}}
 	}
 	s.log.Info("keypad message shown", "text", string(payload), "by", who(body.By))
 	out := map[string]any{"ok": true, "sent": lines, "screen": nil}

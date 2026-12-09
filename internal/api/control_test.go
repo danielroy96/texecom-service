@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,8 +12,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/testutil"
 )
 
-// Task 08: arming, part arming and disarming from the app.
-
+// Arming, part arming and disarming from the app.
 func areaState(t *testing.T, r *rig) any {
 	t.Helper()
 	_, st := r.get(t, "/v1/state")
@@ -141,82 +142,27 @@ func TestWrongCodesLockDisarmingOut(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------- tasks 05-07
-
-func TestDiagnosticsDevices(t *testing.T) {
-	r := start(t, false, "  keypad_names: [Hall]")
-	code, d := r.get(t, "/v1/diagnostics/devices")
-	if code != 200 {
-		t.Fatalf("%d %v", code, d)
-	}
-	p := d["power"].(map[string]any)
-	if p["raw"] != "b0aead1c01" || p["panel_voltage"] != 13.56 || p["mains"] != true {
-		t.Errorf("power %v", p)
-	}
-	kp := d["keypads"].([]any)
-	if len(kp) != 4 || kp[0].(map[string]any)["name"] != "Hall" || kp[0].(map[string]any)["screen"] != true || kp[1].(map[string]any)["known"] != false {
-		t.Errorf("keypads %v", kp)
-	}
-	if ex := d["expanders"].([]any); len(ex) != 3 {
-		t.Errorf("expanders %v", ex)
-	}
-	if d["status_mapped"] != false || d["config_error"] != nil {
-		t.Errorf("status_mapped %v, config_error %v", d["status_mapped"], d["config_error"])
-	}
-}
-
-func TestDiagnosticsZonesCountActivations(t *testing.T) {
-	r := start(t, false)
-	for _, st := range []byte{1, 0, 1, 0, 2, 0} { // active twice, then a tamper
-		r.panel.Push([]byte{connect.MsgZone, 11, st})
-	}
-	var bedroom map[string]any
-	testutil.Eventually(t, 5*time.Second, "two activations", func() bool {
-		_, d := r.get(t, "/v1/diagnostics/zones")
-		for _, z := range d["zones"].([]any) {
-			if z := z.(map[string]any); z["zone"] == 11.0 {
-				bedroom = z
+// Wrong codes sent together are still counted one at a time: three are compared, the rest wait
+// out the lockout.
+func TestConcurrentWrongCodesStillLockOut(t *testing.T) {
+	r := start(t, false, "  control: true")
+	r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full"}, token)
+	testutil.Eventually(t, 5*time.Second, "armed", func() bool { return areaState(t, r) == "armed_away" })
+	var compared, refused atomic.Int32
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			switch code, _ := r.call(t, "POST", "/v1/areas/1/disarm", map[string]any{"code": "0000"}, token); code {
+			case 403:
+				compared.Add(1)
+			case 429:
+				refused.Add(1)
 			}
-		}
-		return bedroom != nil && bedroom["activations"] == 2.0 && bedroom["last_tamper"] != nil
-	})
-	if bedroom["wireless"] != true || bedroom["last_active"] == nil {
-		t.Errorf("bedroom %v", bedroom)
+		})
 	}
-}
-
-func TestDiagnosticsWireless(t *testing.T) {
-	r := startWith(t, fastHistory, false)
-	r.panel.Log(97, 20, 11, 1) // Supervision Fault, zone 11
-	var zones map[float64]map[string]any
-	testutil.Eventually(t, 5*time.Second, "zone 11's supervision fault", func() bool {
-		_, d := r.get(t, "/v1/diagnostics/wireless")
-		zones = map[float64]map[string]any{}
-		for _, z := range d["zones"].([]any) {
-			z := z.(map[string]any)
-			zones[z["zone"].(float64)] = z
-		}
-		return zones[11] != nil && zones[11]["supervision_fault"] == true
-	})
-	if len(zones) != 4 || zones[9]["supervision_fault"] != false || zones[9]["device_mode"] != 0.0 {
-		t.Errorf("wireless zones %v", zones)
-	}
-	_, d := r.get(t, "/v1/diagnostics/wireless")
-	devs := d["devices"].([]any)
-	if len(devs) != 4 || devs[0].(map[string]any)["device_id"] != "200001" || len(devs[0].(map[string]any)["raw"].(string)) != 18 {
-		t.Errorf("devices %v", devs)
-	}
-}
-
-func TestLiveReadsHideTypedCodes(t *testing.T) {
-	r := start(t, false)
-	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Live[0x0C9F:], "2468----") })
-	code, out := r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "live", "address": 0x0C90, "length": 0x20}, token)
-	if code != 200 || len(out["redacted"].([]any)) != 1 {
-		t.Fatalf("%d %v", code, out)
-	}
-	if data := out["data"].(string); data[2*0xF:2*0x17] != "0000000000000000" {
-		t.Errorf("typed code read out: %s", data)
+	wg.Wait()
+	if compared.Load() != 3 || refused.Load() != 17 {
+		t.Errorf("%d codes compared and %d refused, want 3 and 17", compared.Load(), refused.Load())
 	}
 }
 

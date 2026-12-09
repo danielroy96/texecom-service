@@ -101,6 +101,8 @@ type Panel struct {
 	RefuseMessage bool
 	// NoOmitMenu makes the Omit key do nothing, as if the panel's omit sequence were different.
 	NoOmitMenu bool
+	// RefuseWrites NAKs UDL writes to config memory.
+	RefuseWrites bool
 	// IgnoreBypass ACKs Bypass Zone and Unbypass Zone without doing anything, as the real panel
 	// does when it won't (the firmware ACKs either way).
 	IgnoreBypass bool
@@ -750,7 +752,7 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 	case cmd == 'I' && len(rest) >= 4:
 		addr, n := int(rest[0])<<16|int(rest[1])<<8|int(rest[2]), int(rest[3])
 		data := rest[4:]
-		if len(data) != n || addr+n > len(p.Mem) {
+		if len(data) != n || addr+n > len(p.Mem) || p.RefuseWrites {
 			reply(connect.NAK)
 			return
 		}

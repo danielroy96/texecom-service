@@ -6,16 +6,19 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/api"
+	"github.com/danielroy96/texecom-service/internal/codeguard"
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/mqttclient"
@@ -59,15 +62,31 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	mq := mqttclient.New(cfg, sec.MQTTPassword)
+	if !cfg.MQTT.TLS {
+		slog.Warn("MQTT without TLS (mqtt.tls): Home Assistant's disarm sends ALARM_CODE in plain text")
+	}
+	mq, err := mqttclient.New(cfg, sec.MQTTPassword)
+	if err != nil {
+		slog.Error("mqtt", "err", err)
+		os.Exit(1)
+	}
 	svc := panel.New(cfg, sec, mq, panel.DefaultTiming())
+	svc.Guard = codeguard.New(guardOptions("home_assistant", cfg.DataDir, svc))
 	mq.Start(svc)
 
 	if sec.GatewayToken == "" {
 		slog.Warn("GATEWAY_TOKEN not set: the gateway API is off")
 	} else {
+		if len(sec.GatewayToken) < MinTokenLength {
+			slog.Warn(fmt.Sprintf("GATEWAY_TOKEN is short: use at least %d random characters (openssl rand -hex 32)", MinTokenLength))
+		}
+		if ip := net.ParseIP(cfg.Gateway.Host); ip == nil || !ip.IsLoopback() {
+			slog.Warn("the gateway listens beyond this host, over plain HTTP: keep its port off the network (publish it only to 127.0.0.1, or a Docker network)",
+				"host", cfg.Gateway.Host)
+		}
 		mem := panelmem.New(svc, sec.UDLPassword, panelmem.DefaultTiming())
 		srv := api.New(svc, mem, sec.GatewayToken, cfg.Gateway)
+		srv.Guard = codeguard.New(guardOptions("app", cfg.DataDir, svc))
 		srv.Location, _ = time.LoadLocation(cfg.PanelTimeZone) // checked by config.Parse
 		srv.ZoneNames = map[int]string{}
 		for z, zc := range cfg.Zones {
@@ -113,4 +132,19 @@ func main() {
 
 	svc.Run(ctx)
 	mq.Stop(cfg.MQTT.Topic + "/status")
+}
+
+// MinTokenLength is the shortest GATEWAY_TOKEN that doesn't draw a warning.
+const MinTokenLength = 32
+
+// guardOptions is a code guard for one source of codes, kept in data_dir (when set) so a restart
+// doesn't wipe the count, and reporting lockouts to Home Assistant and the app.
+func guardOptions(name, dataDir string, svc *panel.Service) codeguard.Options {
+	path := ""
+	if dataDir != "" {
+		path = filepath.Join(dataDir, "codeguard-"+name+".json")
+	}
+	o := codeguard.Defaults(name, path)
+	o.OnLockout = svc.CodeLockout
+	return o
 }

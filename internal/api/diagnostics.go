@@ -121,8 +121,8 @@ func (s *Server) diagDevices(w http.ResponseWriter, r *http.Request) error {
 	for n := 1; n <= len(keypads); n++ {
 		v := keypads[n]
 		name := ""
-		if n <= len(s.keypadNames) {
-			name = s.keypadNames[n-1]
+		if n <= len(s.gw.KeypadNames) {
+			name = s.gw.KeypadNames[n-1]
 		}
 		out["keypads"] = append(out["keypads"].([]map[string]any), map[string]any{"number": n, "name": name,
 			"areas": v["areas"], "volume": v["volume"], "options": v["options"],

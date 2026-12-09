@@ -7,23 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
-	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/testutil"
 )
 
-var fastHistory = &history.Timing{Every: time.Hour, Retry: 100 * time.Millisecond, AfterChange: 100 * time.Millisecond}
-
-func entriesOf(body map[string]any) []map[string]any {
-	var out []map[string]any
-	for _, e := range body["entries"].([]any) {
-		out = append(out, e.(map[string]any))
-	}
-	return out
-}
-
-// Task 01: the archive keeps events after the panel overwrites them.
+// The archive keeps events after the panel overwrites them.
 func TestLogArchive(t *testing.T) {
 	r := startWith(t, fastHistory, false)
 	testutil.Eventually(t, 5*time.Second, "the first read of the panel's log", func() bool {
@@ -80,11 +68,7 @@ func TestLogArchive(t *testing.T) {
 	}
 }
 
-func urlEscape(s string) string {
-	return string(bytes.ReplaceAll(bytes.ReplaceAll([]byte(s), []byte(" "), []byte("%20")), []byte("|"), []byte("%7C")))
-}
-
-// Task 02: a change at the keypad shows up as a readable diff.
+// A change at the keypad shows up as a readable diff.
 func TestSnapshotsAfterSiteDataChanged(t *testing.T) {
 	r := startWith(t, fastHistory, false)
 	testutil.Eventually(t, 5*time.Second, "the first snapshot", func() bool {
@@ -153,100 +137,7 @@ func TestSnapshotsNeedADataDir(t *testing.T) {
 	}
 }
 
-// Task 03: system alerts, and a reset as the keypad would do it.
-func TestAlertsAndReset(t *testing.T) {
-	r := start(t, false, "  reset: true")
-	_, a := r.get(t, "/v1/alerts")
-	if area := a["areas"].([]any)[0].(map[string]any); area["reset_required"] != false || len(a["alarms"].([]any)) != 0 {
-		t.Fatalf("quiet panel %v", a)
-	}
-	if a["system_flags"] != "0000000000000000" {
-		t.Errorf("system flags %v", a["system_flags"])
-	}
-	// An earlier alarm, reset; then a new one on zone 9.
-	r.panel.Log(45, 5, 0, 1)
-	r.panel.Lock(func(p *fakepanel.Panel) { p.ResetRequired = true })
-	r.panel.AlarmLog(1, 1, 3, 9, 1, time.Now().Add(time.Minute))
-	_, a = r.get(t, "/v1/alerts")
-	area := a["areas"].([]any)[0].(map[string]any)
-	alarms := a["alarms"].([]any)
-	if area["reset_required"] != true || area["resettable"] != true || len(alarms) != 1 ||
-		alarms[0].(map[string]any)["parameter"] != 9.0 || a["last_reset"] == nil {
-		t.Fatalf("after an alarm: %v", a)
-	}
-
-	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = true })
-	if code, body := r.call(t, "POST", "/v1/areas/1/reset", map[string]any{}, token); code != 409 || body["code"] != "not_resettable" {
-		t.Errorf("reset while set: %d %v", code, body)
-	}
-	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed, p.EngineerReset = false, true })
-	if code, body := r.call(t, "POST", "/v1/areas/1/reset", map[string]any{}, token); code != 409 || body["code"] != "refused" {
-		t.Errorf("engineer reset: %d %v", code, body)
-	}
-	r.panel.Lock(func(p *fakepanel.Panel) { p.EngineerReset = false })
-	if code, body := r.call(t, "POST", "/v1/areas/1/reset", map[string]any{}, token); code != 200 {
-		t.Fatalf("reset: %d %v", code, body)
-	}
-	_, a = r.get(t, "/v1/alerts")
-	if area := a["areas"].([]any)[0].(map[string]any); area["reset_required"] != false || len(a["alarms"].([]any)) != 0 {
-		t.Errorf("after the reset: %v", a)
-	}
-	if code, body := r.call(t, "POST", "/v1/areas/1/reset", map[string]any{}, token); code != 409 || body["code"] != "not_resettable" {
-		t.Errorf("reset with nothing to reset: %d %v", code, body)
-	}
-	if code, _ := r.call(t, "POST", "/v1/areas/9/reset", map[string]any{}, token); code != 404 {
-		t.Errorf("area 9: %d", code)
-	}
-}
-
-func TestResetOffByDefault(t *testing.T) {
-	r := start(t, false)
-	r.panel.Lock(func(p *fakepanel.Panel) { p.ResetRequired = true })
-	if code, _ := r.call(t, "POST", "/v1/areas/1/reset", map[string]any{}, token); code != 403 {
-		t.Errorf("%d", code)
-	}
-	if r.panel.Count(connect.CmdResetAreas) != 0 {
-		t.Error("the panel got a reset")
-	}
-}
-
-// Task 04: the panel's clock, and setting it.
-func TestClock(t *testing.T) {
-	r := start(t, false, "  clock: true")
-	r.panel.Lock(func(p *fakepanel.Panel) { p.ClockOffset = 90 * time.Second })
-	code, c := r.get(t, "/v1/clock")
-	if d := c["drift_seconds"].(float64); code != 200 || d < 89 || d > 91 || c["settable"] != true {
-		t.Fatalf("clock %d %v", code, c)
-	}
-	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = true })
-	if code, _ := r.call(t, "POST", "/v1/clock", map[string]any{}, token); code != 423 {
-		t.Errorf("set while armed: %d", code)
-	}
-	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = false })
-	code, c = r.call(t, "POST", "/v1/clock", map[string]any{}, token)
-	if d := c["drift_seconds"].(float64); code != 200 || d < -1 || d > 1 || c["drift_before_seconds"].(float64) < 89 {
-		t.Fatalf("after setting: %d %v", code, c)
-	}
-	if n := r.panel.Count(connect.CmdSetDateTime); n != 1 {
-		t.Errorf("set %d times", n)
-	}
-	r.panel.Lock(func(p *fakepanel.Panel) { p.RefuseClock = true })
-	if code, body := r.call(t, "POST", "/v1/clock", map[string]any{}, token); code != 409 {
-		t.Errorf("refused: %d %v", code, body)
-	}
-}
-
-func TestClockSettingOffByDefault(t *testing.T) {
-	r := start(t, false)
-	if code, c := r.get(t, "/v1/clock"); code != 200 || c["settable"] != false {
-		t.Errorf("read: %d %v", code, c)
-	}
-	if code, _ := r.call(t, "POST", "/v1/clock", map[string]any{}, token); code != 403 {
-		t.Errorf("set: %d", code)
-	}
-}
-
-// Task 12: every write is journalled, with the bytes before and after, before it's sent.
+// Every write is journalled, with the bytes before and after, before it's sent.
 func TestWritesAreJournalled(t *testing.T) {
 	r := startWith(t, fastHistory, true)
 	code, _ := r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{
@@ -265,6 +156,9 @@ func TestWritesAreJournalled(t *testing.T) {
 		!strings.HasPrefix(w["new"].(string), "48616c6c20646f6f72") { // "Hall door"
 		t.Errorf("journal entry: %v", w)
 	}
+	if w["result"] != "sent" {
+		t.Errorf("result %v, want sent", w["result"])
+	}
 	// Writing the same value again changes nothing, so it isn't journalled.
 	r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall door"}}, token)
 	if _, out := r.get(t, "/v1/writes"); len(out["writes"].([]any)) != 1 {
@@ -272,7 +166,24 @@ func TestWritesAreJournalled(t *testing.T) {
 	}
 }
 
-// Task 12: a journalled write can be undone, only while the panel still holds what it sent.
+// A write the panel refuses is journalled as failed, and there's nothing to undo.
+func TestFailedWritesAreJournalledAsFailed(t *testing.T) {
+	r := startWith(t, fastHistory, true)
+	r.panel.Lock(func(p *fakepanel.Panel) { p.RefuseWrites = true })
+	if code, _ := r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall door"}}, token); code == 200 {
+		t.Fatal("a refused write succeeded")
+	}
+	_, out := r.get(t, "/v1/writes")
+	w := out["writes"].([]any)[0].(map[string]any)
+	if w["result"] != "failed" || w["error"] == "" {
+		t.Fatalf("journal entry: %v", w)
+	}
+	if code, out := r.call(t, "POST", fmt.Sprintf("/v1/writes/%v/undo", w["id"]), map[string]any{}, token); code != 409 || out["code"] != "not_sent" {
+		t.Errorf("undoing a failed write: %d %v", code, out)
+	}
+}
+
+// A journalled write can be undone, only while the panel still holds what it sent.
 func TestUndoAWrite(t *testing.T) {
 	r := startWith(t, fastHistory, true)
 	if code, _ := r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall door"}}, token); code != 200 {

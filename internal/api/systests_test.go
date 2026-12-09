@@ -37,7 +37,7 @@ func runOf(t *testing.T, out map[string]any) map[string]any {
 	return run
 }
 
-// Task 16: the panel's own tests, from the user menu at the virtual keypad.
+// The panel's own tests, from the user menu at the virtual keypad.
 func TestSystemTests(t *testing.T) {
 	fastTests(t)
 	off := start(t, false)

@@ -60,6 +60,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/danielroy96/texecom-service/internal/codeguard"
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/display"
@@ -95,34 +96,28 @@ type Panel interface {
 }
 
 type Server struct {
-	panel       Panel
-	mem         *panelmem.Memory
-	token       string
-	writes      bool
-	protected   [][2]int
-	writeMu     sync.Mutex
-	keypad      bool
-	keyMu       sync.Mutex
-	lastKey     time.Time
-	udlRetryAt  time.Time    // keypresses: no UDL login attempt before then (guarded by keyMu)
-	display     *display.Hub // the virtual keypad; nil when the panel can't be read (tests with a stub panel)
-	keypadNames []string
-	wiredMu     sync.Mutex
-	wired       map[int]*display.Hub // the wired keypads' screens, by live memory address
-	reset       bool
-	resetMu     sync.Mutex
-	clock       bool
-	control     bool
-	controlMu   sync.Mutex
-	chime       bool
-	tests       bool
-	codes       bool
-	testMu      sync.Mutex
-	testRun     *testRun  // the test running now, if any (guarded by testMu)
-	testRuns    []TestRun // recent runs, newest last, when there's no data_dir (guarded by testMu)
-	guard       codeGuard
-	codeWatch   codeWatch
-	log         *slog.Logger
+	panel Panel
+	mem   *panelmem.Memory
+	token string
+	// gw is config.yml's gateway section: which features are on (writes, keypad, reset, clock,
+	// control, chime, tests, codes), the keypads' names and the protected ranges.
+	gw config.Gateway
+	// actionMu is held by anything that changes the panel or drives its virtual keypad (writes,
+	// codes, arming, omits, chime, resets, the clock, tests, keypresses), so those never interleave.
+	actionMu   sync.Mutex
+	keyMu      sync.Mutex
+	lastKey    time.Time
+	udlRetryAt time.Time    // keypresses: no UDL login attempt before then (guarded by keyMu)
+	display    *display.Hub // the virtual keypad; nil when the panel can't be read (tests with a stub panel)
+	wiredMu    sync.Mutex
+	wired      map[int]*display.Hub // the wired keypads' screens, by live memory address
+	testMu     sync.Mutex
+	testRun    *testRun  // the test running now, if any (guarded by testMu)
+	testRuns   []TestRun // recent runs, newest last, when there's no data_dir (guarded by testMu)
+	log        *slog.Logger
+	// Guard counts wrong panel codes given to the app (disarm, omit, tests, setting codes).
+	// New gives one kept in memory; main replaces it with one kept in data_dir that raises alerts.
+	Guard *codeguard.Guard
 	// KeepAlive is the SSE comment interval.
 	KeepAlive time.Duration
 	// History is the log archive and config snapshots; nil when data_dir isn't set.
@@ -136,9 +131,9 @@ type Server struct {
 }
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
-	s := &Server{panel: p, mem: mem, token: token, writes: gw.Writes, keypad: gw.Keypad, protected: gw.Protected,
-		keypadNames: gw.KeypadNames, wired: map[int]*display.Hub{}, reset: gw.Reset, clock: gw.Clock, control: gw.Control, chime: gw.Chime, tests: gw.Tests, codes: gw.Codes,
-		log: slog.With("component", "api"), KeepAlive: 15 * time.Second, Location: time.UTC}
+	s := &Server{panel: p, mem: mem, token: token, gw: gw, wired: map[int]*display.Hub{},
+		log: slog.With("component", "api"), KeepAlive: 15 * time.Second, Location: time.UTC,
+		Guard: codeguard.New(codeguard.Defaults("app", ""))}
 	if l, ok := p.(display.Linker); ok {
 		addr := func() int {
 			if info, ok := p.Info(); ok {
@@ -168,7 +163,7 @@ func (s *Server) WatchChanges(ctx context.Context) {
 					s.mem.Invalidate()
 				}
 			}
-			if ev["type"] == "area" && s.control && (ev["state"] == "arming" || ev["state"] == "armed_away" || ev["state"] == "armed_home") {
+			if ev["type"] == "area" && s.gw.Control && (ev["state"] == "arming" || ev["state"] == "armed_away" || ev["state"] == "armed_home") {
 				go s.primeCodes() // a disarm from the app will want them
 			}
 		}
@@ -232,9 +227,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/tests/{test}/start", auth(s.startTest))
 	mux.HandleFunc("POST /v1/tests/stop", auth(s.stopTest))
 	mux.HandleFunc("POST /v1/users/{n}/code", auth(s.setUserCode))
-	mux.HandleFunc("POST /v1/codes/probe", auth(s.probeCodes))
-	mux.HandleFunc("POST /v1/codes/watch", auth(s.startCodeWatch))
-	mux.HandleFunc("GET /v1/codes/watch", auth(s.getCodeWatch))
 	mux.HandleFunc("POST /v1/raw/read", auth(s.rawRead))
 	mux.HandleFunc("/", auth(func(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusNotFound, "no such endpoint", nil}
@@ -252,6 +244,10 @@ type httpError struct {
 
 func (e httpError) Error() string { return e.msg }
 
+// errBusy answers a request that would interleave with an action already under way.
+var errBusy = httpError{http.StatusConflict, "the panel is busy with another action from the app: try again in a moment",
+	map[string]any{"code": CodeBusy}}
+
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	var he httpError
 	switch {
@@ -263,19 +259,21 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		if until := s.mem.BusyUntil(); !until.IsZero() {
 			retry = max(1, int(time.Until(until).Seconds()+0.999))
 		}
-		he = httpError{http.StatusServiceUnavailable, err.Error(), map[string]any{"code": "udl_busy", "retry_after": retry}}
+		he = httpError{http.StatusServiceUnavailable, err.Error(), map[string]any{"code": CodeUDLBusy, "retry_after": retry}}
 	case errors.Is(err, panelmem.ErrLoginRefused), errors.Is(err, panelmem.ErrLoginPaused):
-		extra := map[string]any{"code": "udl_refused"}
+		extra := map[string]any{"code": CodeUDLRefused}
 		if until := s.mem.PausedUntil(); !until.IsZero() {
 			extra["retry_after"] = max(1, int(time.Until(until).Seconds()+0.999))
 		}
 		he = httpError{http.StatusServiceUnavailable, err.Error(), extra}
-	case errors.Is(err, panel.ErrNoSession), errors.Is(err, panelmem.ErrNoSession),
-		errors.Is(err, link.ErrTimeout), errors.Is(err, link.ErrHangup), errors.Is(err, link.ErrClosed):
+	case errors.Is(err, panel.ErrNoSession), errors.Is(err, panelmem.ErrNoSession), errors.Is(err, display.ErrNoSession),
+		errors.Is(err, panelmem.ErrNotAcked), errors.Is(err, link.ErrTimeout), errors.Is(err, link.ErrHangup), errors.Is(err, link.ErrClosed):
+		he = httpError{http.StatusServiceUnavailable, err.Error(), nil}
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		he = httpError{http.StatusServiceUnavailable, err.Error(), nil}
 	default:
-		s.log.Warn("request failed", "err", err)
-		he = httpError{http.StatusServiceUnavailable, err.Error(), nil}
+		s.log.Error("request failed", "err", err)
+		he = httpError{http.StatusInternalServerError, err.Error(), nil}
 	}
 	body := map[string]any{"error": he.msg}
 	for k, v := range he.extra {
@@ -318,8 +316,8 @@ func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
 	out := map[string]any{
 		"link": s.panel.Alive(), "panel": nil, "memory_map": nil,
 		"udl":         map[string]any{"logged_in": loggedIn, "banner": banner, "busy_until": nil},
-		"writes":      s.writes,
-		"controls":    map[string]bool{"keypad": s.keypad, "reset": s.reset, "clock": s.clock, "control": s.control, "chime": s.chime, "tests": s.tests, "codes": s.codes},
+		"writes":      s.gw.Writes,
+		"controls":    map[string]bool{"keypad": s.gw.Keypad, "reset": s.gw.Reset, "clock": s.gw.Clock, "control": s.gw.Control, "chime": s.gw.Chime, "tests": s.gw.Tests, "codes": s.gw.Codes},
 		"history":     s.History != nil,
 		"config_size": udl.ConfigSize, "live_size": udl.LiveSize,
 	}
@@ -382,7 +380,7 @@ func (s *Server) schema(w http.ResponseWriter, r *http.Request) error {
 	for _, res := range m.Resources {
 		rr := resource{Resource: res}
 		for _, f := range res.Fields {
-			rr.Fields = append(rr.Fields, field{f, s.writes && f.Writable()})
+			rr.Fields = append(rr.Fields, field{f, s.gw.Writes && f.Writable()})
 		}
 		out = append(out, rr)
 	}
@@ -391,7 +389,7 @@ func (s *Server) schema(w http.ResponseWriter, r *http.Request) error {
 		logs = append(logs, map[string]any{"key": l.Key, "label": l.Label, "capacity": l.Entries})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"panel": m.Panel, "firmware": m.Firmware,
-		"writes": s.writes, "resources": out, "logs": logs})
+		"writes": s.gw.Writes, "resources": out, "logs": logs})
 	return nil
 }
 
@@ -492,7 +490,7 @@ func (s *Server) getItem(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) overlapsProtected(addr, size int) bool {
-	for _, p := range s.protected {
+	for _, p := range s.gw.Protected {
 		if addr < p[1] && p[0] < addr+size {
 			return true
 		}
@@ -517,7 +515,7 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
-	if !s.writes {
+	if !s.gw.Writes {
 		return httpError{http.StatusForbidden, "writes are turned off (gateway.writes in config.yml)", nil}
 	}
 	if len(body.Values) == 0 {
@@ -540,8 +538,8 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
 	ctx := r.Context()
 	idle, err := s.panel.PanelIdle(ctx)
 	if err != nil {
@@ -593,6 +591,7 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		changed++
+		var journalID int64
 		// Journal it first (with data_dir): a write that couldn't be undone isn't sent.
 		if s.History != nil && s.History.Writes != nil {
 			var keys []string
@@ -607,17 +606,11 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 				return httpError{http.StatusInternalServerError, "couldn't record the write, so it wasn't sent: " + err.Error(), nil}
 			}
 			s.log.Info("write journalled", "id", e.ID)
+			journalID = e.ID
 		}
 		s.log.Info("writing", "resource", res.Key, "number", res.First+i, "address", fmt.Sprintf("%#06x", addr), "bytes", len(p.data))
-		if err := s.mem.Write(ctx, addr, p.data); err != nil {
+		if err := s.sendWrite(ctx, addr, p.data, journalID, fmt.Sprintf("the panel didn't keep the write at %#06x", addr)); err != nil {
 			return err
-		}
-		after, err := s.mem.Read(ctx, link.High, addr, len(p.data), 0)
-		if err != nil {
-			return err
-		}
-		if string(after) != string(p.data) {
-			return httpError{http.StatusInternalServerError, fmt.Sprintf("the panel didn't keep the write at %#06x", addr), nil}
 		}
 	}
 	item, err := s.readItem(ctx, res, i, time.Minute, link.High)
@@ -627,6 +620,25 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 	item["changed"] = changed > 0
 	writeJSON(w, http.StatusOK, item)
 	return nil
+}
+
+// sendWrite writes data at addr in config memory and reads it back, and records the result
+// against journal entry journalID (0: none). notKept is the error when the panel holds something
+// else afterwards.
+func (s *Server) sendWrite(ctx context.Context, addr int, data []byte, journalID int64, notKept string) error {
+	err := s.mem.Write(ctx, addr, data)
+	if err == nil {
+		var after []byte
+		if after, err = s.mem.Read(ctx, link.High, addr, len(data), 0); err == nil && subtle.ConstantTimeCompare(after, data) != 1 {
+			err = httpError{http.StatusInternalServerError, notKept, nil}
+		}
+	}
+	if journalID != 0 && s.History != nil && s.History.Writes != nil {
+		if jerr := s.History.Writes.Finish(journalID, err); jerr != nil {
+			s.log.Warn("couldn't record the write's result", "id", journalID, "err", jerr)
+		}
+	}
+	return err
 }
 
 func sortedKeys(m map[string]any) []string {
@@ -653,15 +665,15 @@ func (s *Server) screens() []screenInfo {
 	if s.display == nil {
 		return nil
 	}
-	out := []screenInfo{{ID: "app", Label: "This app", Keys: s.keypad}}
+	out := []screenInfo{{ID: "app", Label: "This app", Keys: s.gw.Keypad}}
 	m, err := s.memmap()
 	if err != nil {
 		return out
 	}
 	for i, addr := range m.WiredKeypads {
 		label := fmt.Sprintf("Keypad %d", i+1)
-		if i < len(s.keypadNames) && s.keypadNames[i] != "" {
-			label = s.keypadNames[i]
+		if i < len(s.gw.KeypadNames) && s.gw.KeypadNames[i] != "" {
+			label = s.gw.KeypadNames[i]
 		}
 		out = append(out, screenInfo{ID: fmt.Sprintf("keypad%d", i+1), Label: label, addr: addr})
 	}
@@ -758,7 +770,7 @@ var Keys = map[string]byte{
 const KeyGap = 150 * time.Millisecond
 
 func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
-	if !s.keypad {
+	if !s.gw.Keypad {
 		return httpError{http.StatusForbidden, "keypresses are turned off (gateway.keypad)", nil}
 	}
 	var body struct {
@@ -786,6 +798,12 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 	if body.Via != "connect" && body.Via != "udl" {
 		return httpError{http.StatusBadRequest, "via must be connect or udl", nil}
 	}
+	// A press waits for nothing: while another action (a test's or a code's key sequence, a write)
+	// is under way, it's refused rather than landing in the middle of it.
+	if !s.actionMu.TryLock() {
+		return errBusy
+	}
+	defer s.actionMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	var err error
@@ -952,7 +970,7 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if !s.writes {
+	if !s.gw.Writes {
 		return httpError{http.StatusForbidden, "writes are turned off (gateway.writes in config.yml)", nil}
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -969,8 +987,11 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
+	if e.Result == history.Failed {
+		return httpError{http.StatusConflict, "that write didn't reach the panel, so there's nothing to undo", map[string]any{"code": CodeNotSent}}
+	}
 	if e.Secret {
-		return httpError{http.StatusConflict, "a code change can't be undone: set the code again", map[string]any{"code": "secret"}}
+		return httpError{http.StatusConflict, "a code change can't be undone: set the code again", map[string]any{"code": CodeSecret}}
 	}
 	old, err1 := hex.DecodeString(e.Old)
 	sent, err2 := hex.DecodeString(e.New)
@@ -999,8 +1020,8 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusForbidden, "that address is protected", nil}
 	}
 
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
 	ctx := r.Context()
 	idle, err := s.panel.PanelIdle(ctx)
 	if err != nil {
@@ -1015,7 +1036,7 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 	}
 	if string(current) != string(sent) {
 		return httpError{http.StatusConflict, "the panel has changed since that write, so it wasn't undone",
-			map[string]any{"code": "changed_since", "current": fmt.Sprintf("%x", current)}}
+			map[string]any{"code": CodeChangedSince, "current": fmt.Sprintf("%x", current)}}
 	}
 	u, err := h.Writes.Add(history.Write{Resource: e.Resource, Number: e.Number, Fields: e.Fields,
 		Address: e.Address, Old: e.New, New: e.Old, By: who(body.By), UndoOf: e.ID})
@@ -1023,15 +1044,8 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusInternalServerError, "couldn't record the undo, so it wasn't sent: " + err.Error(), nil}
 	}
 	s.log.Info("undoing a write", "id", e.ID, "as", u.ID, "resource", e.Resource, "number", e.Number, "by", u.By)
-	if err := s.mem.Write(ctx, e.Address, old); err != nil {
+	if err := s.sendWrite(ctx, e.Address, old, u.ID, fmt.Sprintf("the panel didn't keep the undo at %#06x", e.Address)); err != nil {
 		return err
-	}
-	after, err := s.mem.Read(ctx, link.High, e.Address, len(old), 0)
-	if err != nil {
-		return err
-	}
-	if string(after) != string(old) {
-		return httpError{http.StatusInternalServerError, fmt.Sprintf("the panel didn't keep the undo at %#06x", e.Address), nil}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "undo": u})
 	return nil
@@ -1114,7 +1128,7 @@ func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
 		needed = needed || alarm || rr
 	}
 	out := map[string]any{"areas": areas, "conditions": snap["conditions"], "alarms": []map[string]any{},
-		"alarms_error": nil, "last_reset": nil, "arm_failed": nil, "system_flags": nil, "reset": s.reset,
+		"alarms_error": nil, "last_reset": nil, "arm_failed": nil, "system_flags": nil, "reset": s.gw.Reset,
 		"area_flags": hex.EncodeToString(flags.Data)} // all 72 flags, raw: for mapping ones we don't decode (chime?)
 
 	// Raw for now: no source decodes them. Comparing them with the keypad's "View Act. Faults"
@@ -1140,7 +1154,7 @@ func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			out["alarms_error"] = err.Error()
 			if errors.Is(err, panelmem.ErrBusy) {
-				out["alarms_error_code"] = "udl_busy"
+				out["alarms_error_code"] = CodeUDLBusy
 			}
 		} else {
 			out["alarms"] = alarms
@@ -1210,15 +1224,15 @@ func (s *Server) link() *link.Link {
 // unset and the panel wants a reset; the panel itself refuses when the area needs an engineer
 // or anti-code reset.
 func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
-	if !s.reset {
+	if !s.gw.Reset {
 		return httpError{http.StatusForbidden, "resets are turned off (gateway.reset)", nil}
 	}
 	n, err := strconv.Atoi(r.PathValue("n"))
 	if err != nil || n < 1 || n > s.panel.AreaCount() {
 		return httpError{http.StatusNotFound, "no such area", nil}
 	}
-	s.resetMu.Lock()
-	defer s.resetMu.Unlock()
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
 	ctx := r.Context()
 	flags, err := s.panel.AreaFlagsNow(ctx, link.High)
 	if err != nil {
@@ -1229,7 +1243,7 @@ func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
 		if flags.State(n) != "disarmed" {
 			msg = "the area is set, arming or in alarm: unset it first"
 		}
-		return httpError{http.StatusConflict, msg, map[string]any{"code": "not_resettable", "state": flags.State(n)}}
+		return httpError{http.StatusConflict, msg, map[string]any{"code": CodeNotReset, "state": flags.State(n)}}
 	}
 	ok, err := s.panel.ResetArea(ctx, n)
 	if err != nil {
@@ -1237,7 +1251,7 @@ func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !ok {
 		return httpError{http.StatusConflict, "the panel refused the reset: this area may need an engineer or anti-code reset",
-			map[string]any{"code": "refused"}}
+			map[string]any{"code": CodeRefused}}
 	}
 	s.log.Info("area reset", "area", n)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "area": n})
@@ -1270,7 +1284,7 @@ func (s *Server) readClock(ctx context.Context, p link.Priority) (time.Time, tim
 func (s *Server) clockJSON(t time.Time, drift time.Duration) map[string]any {
 	return map[string]any{"panel_time": t.Format("2006-01-02 15:04:05"),
 		"server_time":   time.Now().In(s.Location).Format("2006-01-02 15:04:05"),
-		"drift_seconds": int(drift / time.Second), "time_zone": s.Location.String(), "settable": s.clock}
+		"drift_seconds": int(drift / time.Second), "time_zone": s.Location.String(), "settable": s.gw.Clock}
 }
 
 func (s *Server) getClock(w http.ResponseWriter, r *http.Request) error {
@@ -1285,15 +1299,15 @@ func (s *Server) getClock(w http.ResponseWriter, r *http.Request) error {
 // setClock sets the panel's clock to the server's time (never a time the browser sends: that
 // avoids time zone mistakes), on a whole second, and reads it back.
 func (s *Server) setClock(w http.ResponseWriter, r *http.Request) error {
-	if !s.clock {
+	if !s.gw.Clock {
 		return httpError{http.StatusForbidden, "setting the clock is turned off (gateway.clock)", nil}
 	}
 	l := s.link()
 	if l == nil {
 		return panel.ErrNoSession
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
 	ctx := r.Context()
 	idle, err := s.panel.PanelIdle(ctx)
 	if err != nil {
@@ -1313,7 +1327,7 @@ func (s *Server) setClock(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if !ok {
-		return httpError{http.StatusConflict, "the panel refused to set its clock (Connect command 24)", map[string]any{"code": "refused"}}
+		return httpError{http.StatusConflict, "the panel refused to set its clock (Connect command 24)", map[string]any{"code": CodeRefused}}
 	}
 	t, after, err := s.readClock(ctx, link.High)
 	if err != nil {
@@ -1329,7 +1343,7 @@ func (s *Server) setClock(w http.ResponseWriter, r *http.Request) error {
 // ----------------------------------------------------------------------------------- raw
 
 func (s *Server) secretRanges() [][2]int {
-	rs := append([][2]int{}, s.protected...)
+	rs := append([][2]int{}, s.gw.Protected...)
 	if info, ok := s.panel.Info(); ok {
 		if m := memmap.For(info.Model); m != nil {
 			rs = append(rs, m.SecretRanges()...)

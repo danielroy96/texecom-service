@@ -17,7 +17,7 @@ func userCode(r *rig, u int) string {
 	return out
 }
 
-// Task 18: users from the app, and codes, write only.
+// Users from the app, and codes, write only.
 func TestSetUserCode(t *testing.T) {
 	off := start(t, true)
 	if code, _ := off.call(t, "POST", "/v1/users/5/code", map[string]any{"code": "1357", "authority": "5678"}, token); code != 403 {

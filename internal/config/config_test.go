@@ -54,3 +54,16 @@ func TestBridgeTransports(t *testing.T) {
 		}
 	}
 }
+
+func TestMQTTTLS(t *testing.T) {
+	c, err := Parse([]byte("bridge: {host: h, port: 1}\nmqtt: {host: m, tls: true, ca_file: /config/ca.pem}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.MQTT.TLS || c.MQTT.Port != 8883 || c.MQTT.CAFile != "/config/ca.pem" {
+		t.Errorf("TLS defaults: %+v", c.MQTT)
+	}
+	if _, err := Parse([]byte("bridge: {host: h, port: 1}\nmqtt: {host: m, ca_file: ca.pem}\n")); err == nil {
+		t.Error("accepted ca_file without tls")
+	}
+}

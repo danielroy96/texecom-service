@@ -2,8 +2,12 @@
 package mqttclient
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	paho "github.com/eclipse/paho.mqtt.golang"
@@ -23,10 +27,28 @@ type Client struct {
 }
 
 // New makes a client; Start connects it. The status topic's will marks the service offline.
-func New(cfg *config.Config, password string) *Client {
+func New(cfg *config.Config, password string) (*Client, error) {
 	cl := &Client{}
+	scheme := "tcp"
+	var tlsCfg *tls.Config
+	if cfg.MQTT.TLS {
+		scheme = "ssl"
+		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: cfg.MQTT.Host}
+		if cfg.MQTT.CAFile != "" {
+			pem, err := os.ReadFile(cfg.MQTT.CAFile)
+			if err != nil {
+				return nil, fmt.Errorf("mqtt.ca_file: %w", err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pem) {
+				return nil, errors.New("mqtt.ca_file: no certificates in it")
+			}
+			tlsCfg.RootCAs = pool
+		}
+	}
 	opts := paho.NewClientOptions().
-		AddBroker(fmt.Sprintf("tcp://%s:%d", cfg.MQTT.Host, cfg.MQTT.Port)).
+		AddBroker(fmt.Sprintf("%s://%s:%d", scheme, cfg.MQTT.Host, cfg.MQTT.Port)).
+		SetTLSConfig(tlsCfg).
 		SetClientID(cfg.MQTT.ClientID).
 		SetUsername(cfg.MQTT.Username).
 		SetPassword(password).
@@ -48,7 +70,7 @@ func New(cfg *config.Config, password string) *Client {
 			}
 		})
 	cl.c = paho.NewClient(opts)
-	return cl
+	return cl, nil
 }
 
 func (cl *Client) Start(h Handler) {

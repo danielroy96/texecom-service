@@ -154,7 +154,7 @@ func (s *Server) getTests(w http.ResponseWriter, r *http.Request) error {
 		runs = list
 	}
 	soak, err := s.soakStatus(ctx)
-	out := map[string]any{"enabled": s.tests, "tests": SystemTests, "running": running, "runs": runs,
+	out := map[string]any{"enabled": s.gw.Tests, "tests": SystemTests, "running": running, "runs": runs,
 		"quiet_hours": map[string]int{"from": QuietFrom, "to": QuietTo}, "quiet_now": quiet(time.Now().In(s.Location))}
 	if err != nil {
 		out["soak"] = map[string]any{"error": errText(err)}
@@ -219,7 +219,7 @@ func numbers[V any](m map[int]V) []int {
 var errTestStep = errors.New("the keypad didn't show what was expected")
 
 func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
-	if !s.tests {
+	if !s.gw.Tests {
 		return httpError{http.StatusForbidden, "tests from the app are turned off (gateway.tests)", nil}
 	}
 	def, ok := findTest(r.PathValue("test"))
@@ -249,41 +249,39 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	}
 	if def.Loud && quiet(time.Now().In(s.Location)) {
 		return httpError{http.StatusConflict, fmt.Sprintf("%s isn't run between %02d:00 and %02d:00", strings.ToLower(def.Label), QuietFrom, QuietTo),
-			map[string]any{"code": "quiet_hours"}}
+			map[string]any{"code": CodeQuietHours}}
 	}
 	by := who(body.By)
-	if wait := s.guard.wait(); wait > 0 {
-		return httpError{http.StatusTooManyRequests, "too many wrong codes: wait before trying again",
-			map[string]any{"code": "locked_out", "retry_after": int(wait.Seconds() + 0.999)}}
+	if wait := s.Guard.Wait(); wait > 0 {
+		return lockedOut(wait)
 	}
 	s.testMu.Lock()
 	busy := s.testRun != nil
 	s.testMu.Unlock()
 	if busy {
-		return httpError{http.StatusConflict, "a test is already running: stop it first", map[string]any{"code": "running"}}
+		return httpError{http.StatusConflict, "a test is already running: stop it first", map[string]any{"code": CodeRunning}}
 	}
-	s.controlMu.Lock()
-	defer s.controlMu.Unlock()
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
+	// Again under the action lock: another start may have got in since.
+	s.testMu.Lock()
+	busy = s.testRun != nil
+	s.testMu.Unlock()
+	if busy {
+		return httpError{http.StatusConflict, "a test is already running: stop it first", map[string]any{"code": CodeRunning}}
+	}
 	ctx := r.Context()
 	if idle, err := s.panel.PanelIdle(ctx); err != nil {
 		return err
 	} else if !idle {
-		return httpError{http.StatusLocked, "tests only run while every area is unset", map[string]any{"code": "not_unset"}}
+		return httpError{http.StatusLocked, "tests only run while every area is unset", map[string]any{"code": CodeNotUnset}}
 	}
-	user, err := s.checkCodeFor(ctx, body.Code, nil, "config", configSystemTests, "test")
-	if errors.Is(err, errWrongCode) {
-		left := s.guard.wrongCode()
-		s.log.Warn("test from the app refused: code not accepted", "test", def.Key, "by", by)
-		extra := map[string]any{"code": "wrong_code"}
-		if left == 0 {
-			extra = map[string]any{"code": "locked_out", "retry_after": int(Lockout.Seconds())}
-		}
-		return httpError{http.StatusForbidden, "that code can't run system tests", extra}
-	}
+	user, err := s.guardedCode("that code can't run system tests", func() (codeUser, error) {
+		return s.checkCodeFor(ctx, body.Code, nil, "config", configSystemTests, "test")
+	}, func() { s.log.Warn("test from the app refused: code not accepted", "test", def.Key, "by", by) })
 	if err != nil {
 		return err
 	}
-	s.guard.reset()
 
 	now := time.Now()
 	tr := &testRun{def: def, stop: make(chan string, 1), done: make(chan struct{}),
@@ -311,7 +309,7 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 			code = http.StatusServiceUnavailable
 		}
 		return httpError{code, "the test didn't start: " + err.Error(),
-			map[string]any{"code": "not_started", "run": tr.run}}
+			map[string]any{"code": CodeNotStarted, "run": tr.run}}
 	}
 	tr.run.Ends = now.Add(time.Duration(seconds) * time.Second).UTC().Format(time.RFC3339)
 	s.testMu.Lock()
@@ -515,7 +513,7 @@ func (s *Server) watchTest(tr *testRun, ends time.Time) {
 			}
 		}
 	}
-	s.controlMu.Lock()
+	s.actionMu.Lock()
 	ok := s.leaveTestMenu(tr)
 	if ok && tr.def.Flag >= 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -532,7 +530,7 @@ func (s *Server) watchTest(tr *testRun, ends time.Time) {
 		}
 		cancel()
 	}
-	s.controlMu.Unlock()
+	s.actionMu.Unlock()
 	s.testMu.Lock()
 	tr.run.Running = false
 	tr.run.Result = result
@@ -565,7 +563,7 @@ func (s *Server) keepRun(run TestRun) {
 }
 
 func (s *Server) stopTest(w http.ResponseWriter, r *http.Request) error {
-	if !s.tests {
+	if !s.gw.Tests {
 		return httpError{http.StatusForbidden, "tests from the app are turned off (gateway.tests)", nil}
 	}
 	var body struct {
@@ -578,7 +576,7 @@ func (s *Server) stopTest(w http.ResponseWriter, r *http.Request) error {
 	tr := s.testRun
 	s.testMu.Unlock()
 	if tr == nil {
-		return httpError{http.StatusConflict, "no test is running", map[string]any{"code": "not_running"}}
+		return httpError{http.StatusConflict, "no test is running", map[string]any{"code": CodeNotRunning}}
 	}
 	select {
 	case tr.stop <- who(body.By):

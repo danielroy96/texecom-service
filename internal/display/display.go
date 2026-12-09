@@ -170,6 +170,9 @@ func decode(b []byte, source string) Screen {
 type Update struct {
 	Screen *Screen `json:"screen,omitempty"`
 	Error  string  `json:"error,omitempty"`
+	// Code says what the error is, as the gateway's error codes do: "udl_busy" while the panel
+	// isn't taking UDL (wired keypads' screens are read over it).
+	Code string `json:"code,omitempty"`
 }
 
 // Hub reads the screen every Interval, but only while someone is watching, and passes on
@@ -269,6 +272,9 @@ func (h *Hub) poll(ctx context.Context) {
 				break
 			}
 			u.Error = err.Error()
+			if errors.Is(err, panelmem.ErrBusy) {
+				u.Code = "udl_busy"
+			}
 		}
 		if u.Screen != nil || u.Error != "" {
 			h.publish(u)

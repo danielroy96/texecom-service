@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -41,7 +40,7 @@ func codeKeys(digits string) []byte {
 func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) error {
 	verb := map[bool]string{true: "omit", false: "reinstate"}[omit]
 	return func(w http.ResponseWriter, r *http.Request) error {
-		if !s.control {
+		if !s.gw.Control {
 			return httpError{http.StatusForbidden, "omitting from the app is turned off (gateway.control)", nil}
 		}
 		z, err := strconv.Atoi(r.PathValue("n"))
@@ -64,12 +63,11 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 			return httpError{http.StatusBadRequest, "a code is 4 to 6 digits", nil}
 		}
 		by := who(body.By)
-		if wait := s.guard.wait(); wait > 0 {
-			return httpError{http.StatusTooManyRequests, "too many wrong codes: wait before trying again",
-				map[string]any{"code": "locked_out", "retry_after": int(wait.Seconds() + 0.999)}}
+		if wait := s.Guard.Wait(); wait > 0 {
+			return lockedOut(wait)
 		}
-		s.controlMu.Lock()
-		defer s.controlMu.Unlock()
+		s.actionMu.Lock()
+		defer s.actionMu.Unlock()
 		ctx := r.Context()
 
 		var areas []int
@@ -79,7 +77,7 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 			}
 		}
 		if len(areas) == 0 {
-			return httpError{http.StatusConflict, "the zone isn't in any area", map[string]any{"code": "no_area"}}
+			return httpError{http.StatusConflict, "the zone isn't in any area", map[string]any{"code": CodeNoArea}}
 		}
 		flags, err := s.panel.AreaFlagsNow(ctx, link.High)
 		if err != nil {
@@ -88,7 +86,7 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 		for _, a := range areas {
 			if st := flags.State(a); st != "disarmed" {
 				return httpError{http.StatusConflict, "the zone's area isn't unset",
-					map[string]any{"code": "not_unset", "area": a, "state": st}}
+					map[string]any{"code": CodeNotUnset, "area": a, "state": st}}
 			}
 		}
 		attrs, err := s.zoneAttributes(ctx)
@@ -97,32 +95,24 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 		}
 		if !slices.Contains(attrs[z], 1) { // Omittable
 			return httpError{http.StatusConflict, "the zone can't be omitted (it hasn't the Omittable attribute)",
-				map[string]any{"code": "not_omittable"}}
+				map[string]any{"code": CodeNotOmittable}}
 		}
 		st, err := s.panel.ZoneStateNow(ctx, z)
 		if err != nil {
 			return err
 		}
 		if omit && st.Bypassed() {
-			return httpError{http.StatusConflict, "the zone is already omitted", map[string]any{"code": "already_omitted"}}
+			return httpError{http.StatusConflict, "the zone is already omitted", map[string]any{"code": CodeAlreadyOmitted}}
 		}
 		if !omit && !st.Bypassed() {
-			return httpError{http.StatusConflict, "the zone isn't omitted", map[string]any{"code": "not_omitted"}}
+			return httpError{http.StatusConflict, "the zone isn't omitted", map[string]any{"code": CodeNotOmitted}}
 		}
-		user, err := s.checkCode(ctx, body.Code, areas, optionOmitting, verb)
-		if errors.Is(err, errWrongCode) {
-			left := s.guard.wrongCode()
-			s.log.Warn(verb+" from the app refused: code not accepted", "zone", z, "by", by)
-			extra := map[string]any{"code": "wrong_code"}
-			if left == 0 {
-				extra = map[string]any{"code": "locked_out", "retry_after": int(Lockout.Seconds())}
-			}
-			return httpError{http.StatusForbidden, "that code can't omit this zone", extra}
-		}
+		user, err := s.guardedCode("that code can't "+verb+" this zone", func() (codeUser, error) {
+			return s.checkCode(ctx, body.Code, areas, optionOmitting, verb)
+		}, func() { s.log.Warn(verb+" from the app refused: code not accepted", "zone", z, "by", by) })
 		if err != nil {
 			return err
 		}
-		s.guard.reset()
 
 		cmd := byte(connect.CmdBypassZone)
 		if !omit {
@@ -134,7 +124,7 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 		}
 		if !acked {
 			s.log.Warn(verb+" from the app: the panel refused it", "zone", z, "by", by)
-			return httpError{http.StatusConflict, "the panel refused to " + verb + " the zone", map[string]any{"code": "refused"}}
+			return httpError{http.StatusConflict, "the panel refused to " + verb + " the zone", map[string]any{"code": CodeRefused}}
 		}
 		done := false
 		for deadline := time.Now().Add(OmitWait); ; {
@@ -156,7 +146,7 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 			}
 			s.log.Warn(verb+" from the app: the panel didn't confirm it", "zone", z, "areas", states, "by", by)
 			return httpError{http.StatusConflict, fmt.Sprintf("the panel took the command, but didn't report the zone %s", map[bool]string{true: "omitted", false: "reinstated"}[omit]),
-				map[string]any{"code": "not_confirmed", "areas": states}}
+				map[string]any{"code": CodeNotConfirmed, "areas": states}}
 		}
 		s.log.Info(map[bool]string{true: "zone omitted from the app", false: "zone reinstated from the app"}[omit], "zone", z, "user", user.number, "user_name", user.name, "by", by)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "zone": z, "omitted": omit, "user": user.name})

@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/connect"
@@ -28,25 +27,13 @@ import (
 // over UDL and kept only in the memory cache; they never leave the service and are never logged.
 // A code is accepted when it belongs to a user other than the engineer (user 0) who may disarm
 // ("Disarming" in user options 1), has the area, and isn't a duress code. Three wrong codes lock
-// disarming out for a while, as a keypad would.
+// codes out for a while, longer each time (see guardedCode).
 
 // CodeAge is how long the users' codes and options are served from the cache. The panel logging
 // a code change, a programming session or a site data change clears it.
 const CodeAge = 6 * time.Hour
 
-// Wrong codes: after WrongCodes in a row, disarming is refused for Lockout.
-const (
-	WrongCodes = 3
-	Lockout    = 90 * time.Second
-)
-
 var codeFormat = regexp.MustCompile(`^[0-9]{4,6}$`)
-
-type codeGuard struct {
-	mu          sync.Mutex
-	wrong       int
-	lockedUntil time.Time
-}
 
 // areaNumber is {n} in the path, checked against the panel's areas.
 func (s *Server) areaNumber(r *http.Request) (int, error) {
@@ -58,7 +45,7 @@ func (s *Server) areaNumber(r *http.Request) (int, error) {
 }
 
 func (s *Server) armArea(w http.ResponseWriter, r *http.Request) error {
-	if !s.control {
+	if !s.gw.Control {
 		return httpError{http.StatusForbidden, "arming from the app is turned off (gateway.control)", nil}
 	}
 	n, err := s.areaNumber(r)
@@ -79,19 +66,19 @@ func (s *Server) armArea(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusBadRequest, "mode must be full, part1, part2 or part3", nil}
 	}
 	by := who(body.By)
-	s.controlMu.Lock()
-	defer s.controlMu.Unlock()
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
 	ctx := r.Context()
 	flags, err := s.panel.AreaFlagsNow(ctx, link.High)
 	if err != nil {
 		return err
 	}
 	if st := flags.State(n); st != "disarmed" {
-		return httpError{http.StatusConflict, "the area isn't unset", map[string]any{"code": "not_unset", "state": st}}
+		return httpError{http.StatusConflict, "the area isn't unset", map[string]any{"code": CodeNotUnset, "state": st}}
 	}
 	if flags.Has(connect.FlagResetRequired, n) {
 		return httpError{http.StatusConflict, "the area needs a reset after an alarm before it can be set",
-			map[string]any{"code": "reset_required"}}
+			map[string]any{"code": CodeResetNeeded}}
 	}
 	blocking, exitRoute, err := s.openZones(ctx, n, body.Mode)
 	if err != nil {
@@ -99,14 +86,14 @@ func (s *Server) armArea(w http.ResponseWriter, r *http.Request) error {
 	}
 	if len(blocking) > 0 {
 		return httpError{http.StatusConflict, "zones are open that this arm would include",
-			map[string]any{"code": "zones_open", "zones": blocking}}
+			map[string]any{"code": CodeZonesOpen, "zones": blocking}}
 	}
 	ok, err := s.panel.ArmArea(ctx, n, body.Mode, by)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return httpError{http.StatusConflict, "the panel refused to set the area", map[string]any{"code": "refused"}}
+		return httpError{http.StatusConflict, "the panel refused to set the area", map[string]any{"code": CodeRefused}}
 	}
 	s.log.Info("area set from the app", "area", n, "mode", body.Mode, "by", by)
 	go s.primeCodes() // so a disarm later needn't wait on UDL
@@ -119,7 +106,7 @@ func (s *Server) armArea(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) disarmArea(w http.ResponseWriter, r *http.Request) error {
-	if !s.control {
+	if !s.gw.Control {
 		return httpError{http.StatusForbidden, "disarming from the app is turned off (gateway.control)", nil}
 	}
 	n, err := s.areaNumber(r)
@@ -137,40 +124,31 @@ func (s *Server) disarmArea(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusBadRequest, "a code is 4 to 6 digits", nil}
 	}
 	by := who(body.By)
-	if wait := s.guard.wait(); wait > 0 {
-		return httpError{http.StatusTooManyRequests, "too many wrong codes: wait before trying again",
-			map[string]any{"code": "locked_out", "retry_after": int(wait.Seconds() + 0.999)}}
+	if wait := s.Guard.Wait(); wait > 0 {
+		return lockedOut(wait)
 	}
-	s.controlMu.Lock()
-	defer s.controlMu.Unlock()
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
 	ctx := r.Context()
 	flags, err := s.panel.AreaFlagsNow(ctx, link.High)
 	if err != nil {
 		return err
 	}
 	if flags.State(n) == "disarmed" && !flags.Has(connect.FlagAlarm, n) {
-		return httpError{http.StatusConflict, "the area is already unset", map[string]any{"code": "not_set"}}
+		return httpError{http.StatusConflict, "the area is already unset", map[string]any{"code": CodeNotSet}}
 	}
-	user, err := s.checkCode(ctx, body.Code, []int{n}, optionDisarming, "disarm")
-	if errors.Is(err, errWrongCode) {
-		left := s.guard.wrongCode()
-		s.log.Warn("disarm from the app refused: code not accepted", "area", n, "by", by)
-		extra := map[string]any{"code": "wrong_code"}
-		if left == 0 {
-			extra = map[string]any{"code": "locked_out", "retry_after": int(Lockout.Seconds())}
-		}
-		return httpError{http.StatusForbidden, "that code isn't accepted for this area", extra}
-	}
+	user, err := s.guardedCode("that code isn't accepted for this area", func() (codeUser, error) {
+		return s.checkCode(ctx, body.Code, []int{n}, optionDisarming, "disarm")
+	}, func() { s.log.Warn("disarm from the app refused: code not accepted", "area", n, "by", by) })
 	if err != nil {
 		return err
 	}
-	s.guard.reset()
 	ok, err := s.panel.DisarmArea(ctx, n, user.name+" (app)")
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return httpError{http.StatusConflict, "the panel refused to unset the area", map[string]any{"code": "refused"}}
+		return httpError{http.StatusConflict, "the panel refused to unset the area", map[string]any{"code": CodeRefused}}
 	}
 	s.log.Info("area unset from the app", "area", n, "user", user.number, "user_name", user.name, "by", by)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "area": n, "user": user.name})
@@ -442,26 +420,45 @@ func (s *Server) primeCodes() {
 	}
 }
 
-func (g *codeGuard) wait() time.Duration {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return time.Until(g.lockedUntil)
-}
-
-// wrongCode counts a wrong code and returns how many tries are left before the lockout.
-func (g *codeGuard) wrongCode() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.wrong++
-	if g.wrong >= WrongCodes {
-		g.wrong, g.lockedUntil = 0, time.Now().Add(Lockout)
-		return 0
+// guardedCode checks a code through the Guard, which counts wrong ones and locks codes out after
+// too many, one check at a time. check returns errWrongCode for a code that isn't accepted, and
+// logWrong notes a refusal. The error is what to answer with.
+func (s *Server) guardedCode(refused string, check func() (codeUser, error), logWrong func()) (codeUser, error) {
+	var user codeUser
+	res, err := s.Guard.Check(func() (bool, error) {
+		u, err := check()
+		if errors.Is(err, errWrongCode) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		user = u
+		return true, nil
+	})
+	switch {
+	case err != nil:
+		return codeUser{}, err
+	case res.OK:
+		return user, nil
+	case res.Locked && !res.Started:
+		return codeUser{}, lockedOut(res.Wait)
 	}
-	return WrongCodes - g.wrong
+	logWrong()
+	extra := map[string]any{"code": CodeWrongCode, "tries_left": res.Left}
+	if res.Started {
+		extra = map[string]any{"code": CodeLockedOut, "retry_after": seconds(res.Wait)}
+	}
+	return codeUser{}, httpError{http.StatusForbidden, refused, extra}
 }
 
-func (g *codeGuard) reset() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.wrong = 0
+// lockedOut is the answer while codes are locked out.
+func lockedOut(wait time.Duration) error {
+	return httpError{http.StatusTooManyRequests, "too many wrong codes: wait before trying again",
+		map[string]any{"code": CodeLockedOut, "retry_after": seconds(wait)}}
+}
+
+// seconds rounds a wait up to whole seconds, at least 1.
+func seconds(d time.Duration) int {
+	return max(1, int((d+time.Second-1)/time.Second))
 }

@@ -28,6 +28,24 @@ type Write struct {
 	// Secret: a user code was set or cleared. Old and New are left empty (the bytes are the code),
 	// so it can't be undone.
 	Secret bool `json:"secret,omitempty"`
+	// Result is how the write went, recorded once it's done: "sent" (the panel kept it) or
+	// "failed" (with Error). Empty: not known (a write from before results were kept, or one cut
+	// short by a restart).
+	Result string `json:"result,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// Write results.
+const (
+	Sent   = "sent"
+	Failed = "failed"
+)
+
+// outcome is the journal line that records a write's result, appended after the write itself.
+type outcome struct {
+	OutcomeOf int64  `json:"outcome_of"`
+	Result    string `json:"result"`
+	Error     string `json:"error,omitempty"`
 }
 
 // Writes is the write journal, writes.jsonl in data_dir.
@@ -44,6 +62,15 @@ func OpenWrites(dir string) (*Writes, error) {
 	if f, err := os.Open(path); err == nil {
 		sc := bufio.NewScanner(f)
 		for sc.Scan() {
+			var o outcome
+			if json.Unmarshal(sc.Bytes(), &o) == nil && o.OutcomeOf != 0 {
+				for i := range w.all {
+					if w.all[i].ID == o.OutcomeOf {
+						w.all[i].Result, w.all[i].Error = o.Result, o.Error
+					}
+				}
+				continue
+			}
 			var e Write
 			if json.Unmarshal(sc.Bytes(), &e) == nil {
 				w.all = append(w.all, e)
@@ -82,6 +109,26 @@ func (w *Writes) Add(e Write) (Write, error) {
 	w.next++
 	w.all = append(w.all, e)
 	return e, nil
+}
+
+// Finish records how a write went: sent when err is nil, else failed with err.
+func (w *Writes) Finish(id int64, err error) error {
+	o := outcome{OutcomeOf: id, Result: Sent}
+	if err != nil {
+		o.Result, o.Error = Failed, err.Error()
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	b, _ := json.Marshal(o)
+	if _, err := w.f.Write(append(b, '\n')); err != nil {
+		return fmt.Errorf("write journal: %w", err)
+	}
+	for i := range w.all {
+		if w.all[i].ID == id {
+			w.all[i].Result, w.all[i].Error = o.Result, o.Error
+		}
+	}
+	return nil
 }
 
 // Get is one write by its ID.

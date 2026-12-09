@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danielroy96/texecom-service/internal/codeguard"
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
@@ -151,6 +152,41 @@ func TestArmDisarmAndGuards(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if n := r.panel.Count(connect.CmdArmAreas); n != 1 {
 		t.Errorf("%d arms", n)
+	}
+}
+
+// Wrong ALARM_CODEs from Home Assistant lock disarming out, and the lockout is reported both to
+// Home Assistant (the Code lockout event) and on the gateway's events.
+func TestWrongAlarmCodesLockOut(t *testing.T) {
+	r := start(t, testTiming())
+	r.online(t)
+	r.svc.Enqueue(Command{1, "arm_away"})
+	testutil.Eventually(t, wait, "armed", r.is("texecom/area/1/state", "armed_away"))
+	r.svc.Guard = codeguard.New(codeguard.Options{Name: "home_assistant", Tries: 3, First: time.Hour, Max: time.Hour,
+		OnLockout: r.svc.CodeLockout})
+	events, stop := r.svc.Subscribe()
+	defer stop()
+	for range 3 {
+		r.svc.HandleMQTT("texecom/area/1/set", []byte(`{"action": "DISARM", "code": "0000"}`))
+	}
+	r.svc.HandleMQTT("texecom/area/1/set", []byte(`{"action": "DISARM", "code": "4321"}`)) // right, but locked out
+	time.Sleep(300 * time.Millisecond)
+	if r.panel.Count(connect.CmdDisarmAreas) != 0 {
+		t.Error("disarmed while locked out")
+	}
+	testutil.Eventually(t, wait, "a lockout event", func() bool { return len(r.broker.History("texecom/security")) == 1 })
+	for {
+		select {
+		case ev := <-events:
+			if ev["type"] == "security" {
+				if ev["source"] != "home_assistant" {
+					t.Errorf("event %v", ev)
+				}
+				return
+			}
+		case <-time.After(wait):
+			t.Fatal("no security event on the gateway's stream")
+		}
 	}
 }
 

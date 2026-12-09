@@ -53,19 +53,19 @@ func (s *Server) getChime(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if addr == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"mapped": false, "areas": nil, "chime": s.chime})
+		writeJSON(w, http.StatusOK, map[string]any{"mapped": false, "areas": nil, "chime": s.gw.Chime})
 		return nil
 	}
 	areas, err := s.readChime(r.Context(), addr, link.Normal)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mapped": true, "areas": jsonKeys(areas), "chime": s.chime})
+	writeJSON(w, http.StatusOK, map[string]any{"mapped": true, "areas": jsonKeys(areas), "chime": s.gw.Chime})
 	return nil
 }
 
 func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
-	if !s.chime {
+	if !s.gw.Chime {
 		return httpError{http.StatusForbidden, "chime from the app is turned off (gateway.chime)", nil}
 	}
 	n, err := s.areaNumber(r)
@@ -88,15 +88,15 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 	}
 	if addr == 0 {
 		return httpError{http.StatusNotImplemented, "where the panel keeps chime on or off isn't mapped yet (alarm roadmap 10)",
-			map[string]any{"code": "not_mapped"}}
+			map[string]any{"code": CodeNotMapped}}
 	}
-	s.controlMu.Lock()
-	defer s.controlMu.Unlock()
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
 	ctx := r.Context()
 	if idle, err := s.panel.PanelIdle(ctx); err != nil {
 		return err
 	} else if !idle {
-		return httpError{http.StatusLocked, "chime is only changed from here while every area is unset", map[string]any{"code": "not_unset"}}
+		return httpError{http.StatusLocked, "chime is only changed from here while every area is unset", map[string]any{"code": CodeNotUnset}}
 	}
 	before, err := s.readChime(ctx, addr, link.High)
 	if err != nil {
@@ -124,7 +124,7 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 		time.Sleep(300 * time.Millisecond)
 	}
 	return httpError{http.StatusConflict, "Chime was pressed, but this area's chime didn't change: the virtual keypad may not be in its chime areas",
-		map[string]any{"code": "not_confirmed"}}
+		map[string]any{"code": CodeNotConfirmed}}
 }
 
 // jsonKeys turns a map by number into one by string, as JSON objects need.

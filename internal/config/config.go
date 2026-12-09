@@ -29,6 +29,10 @@ type Config struct {
 		Topic           string `yaml:"topic"`
 		DiscoveryPrefix string `yaml:"discovery_prefix"`
 		ClientID        string `yaml:"client_id"`
+		// TLS connects with TLS (port 8883 unless set), checking the broker's certificate against
+		// the system's roots, or against CAFile when it's set.
+		TLS    bool   `yaml:"tls"`
+		CAFile string `yaml:"ca_file"`
 	} `yaml:"mqtt"`
 	PanelName string `yaml:"panel_name"`
 	// DataDir keeps the event log archive and config snapshots (a volume in the container).
@@ -138,6 +142,12 @@ func Parse(data []byte) (*Config, error) {
 	}
 	if c.MQTT.Port == 0 {
 		c.MQTT.Port = 1883
+		if c.MQTT.TLS {
+			c.MQTT.Port = 8883
+		}
+	}
+	if c.MQTT.CAFile != "" && !c.MQTT.TLS {
+		return nil, fmt.Errorf("config: mqtt.ca_file needs mqtt.tls: true")
 	}
 	if c.MQTT.Topic == "" {
 		c.MQTT.Topic = "texecom"
