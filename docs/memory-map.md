@@ -152,11 +152,61 @@ and the snapshot after logging off matched the one before.
 
 ## Wireless (Ricochet)
 
+Decoded from the V6.06 firmware on 2026-12-09 and checked against this panel's four devices
+(a contact on zone 9, PIRs on 10–12). The Ricochet receiver is the wireless expander on the
+network: it talks to the panel over the network bus (the panel's handler is 0x0DEB52, which
+stores what it reports at 0x0DE18A), and the panel keeps a slot per wireless-capable zone.
+**Every Ricochet table is indexed by zone − 9**, so device slot *n* (from 1) is zone *n* + 8; the
+tables have room for 64 slots (zones 9–72), and the Elite 64 uses 56. Learning order doesn't
+matter: an earlier note here said the IDs were "in learning order", which only looked true
+because the devices sit on zones 9–12.
+
+### Config memory
+
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
-| 0x51EA | 3 × 32 | Device IDs, in learning order: one contact (`20…`) and three PIRs (`023C…`) | decoded |
-| 0x06E8 | 4 used | Per-device setting: `21` for the contact, `12` for the PIRs | unknown |
-| 0x5518 | 9 × 4 | Per-device diagnostics (signal, battery?); change on their own (seen 2026-12-05 between two snapshots ten minutes apart), so snapshots leave them out (`Volatile`). Taken as 9 bytes a device (`WirelessDiagnostics`), served raw by `/v1/diagnostics/wireless` until decoded | unknown |
+| 0x51EA | 3 × 64 | Device ID, by zone − 9 (`FF FF FF` empty). The panel sends it to the receiver with the type byte below | decoded (firmware) |
+| 0x06E8 | 1 × 64 | Device type, by zone − 9 (`FF` empty). High nibble = type, in the order of the keypad's Ricochet diagnostics names: 0 Mstrs, 1 PIR, 2 Cntct, 3 Shock, 4 Sfty, 5 Sndrs, 6 PA, 7 Input, 8 Bldg, 9 EPIR, 10 Beam, 11–12 `?????`, 13 I/O, 14–15 Devel. Low nibble not known (1 on the contact, 2 on the PIRs). The live record's first byte is a copy | decoded (firmware; `21` contact, `12` PIRs here) |
+| 0x54D0 | 9 × 64 | What the receiver last reported about each device, by **zone − 1** (so zone 9 is 0x5518; zones 1–8 unused). Byte 0 = how many bytes follow (4 here), then the bytes. Written only by the receiver's report (0x0DE2BD), which raises byte 0 if a longer report comes; nothing in the panel reads them back, so their meaning is the receiver's. They change on their own (`Volatile`). This panel: byte 1 is 0x14–0x18 and steady per device (room temperature in °C?), byte 2 is 0xA1–0xA4 (battery?), bytes 3–4 vary. Served raw by `/v1/diagnostics/wireless` | located; bytes not decoded |
+| 0x5710 | 9 × 64 | A second per-zone table of the same shape, cleared with the first; blank here and nothing else in the firmware uses it | unknown |
+| 0x54C8 | 1 × 8 | A byte per wireless expander, sent to it when it starts (`17` for this one). Probably the "Configure Radio" setting | located |
+| 0x0F0 | 1 × 64 | Zone wiring: bit 7 = Ricochet, low nibble = device mode. The firmware's mode names, in order: Always Awake, Hybrid, Auto, then output options for Ricochet output modules (Exp O/P 1-2, 3-4, 5-6, 7-8, 1-3, 4-6, Device Specific, Exp O/P 1…8) | mode names from the firmware; 0–2 checked |
+
+### Live memory (RAM)
+
+The panel's UDL `R` live reads of these two tables come back **2 bytes higher** than the firmware's
+RAM addresses (the firmware's 0x2222 is UDL live 0x2224), while 0x04CC (below) reads at its own
+address. Checked 2026-12-09 by matching both tables' contents to the four devices.
+
+| RAM address (UDL live) | Size | What | Status |
+| --- | --- | --- | --- |
+| 0x2222 (0x2224) | 7 × 64 | A live record per device, by zone − 9; byte 0 `FF` = no device | decoded (firmware, checked) |
+| 0x261A (0x261C) | 11 × 128 | A pool of last-message records; a device's record says which slot is its own | decoded (firmware, checked) |
+| 0x04CC, 0x04D0, 0x04D4 | 4 each | Far pointers to the diagnostics screen's default texts in flash: `->???->???->XP`, ` ??>> ??>> ??@XP` and the status letters `     AAAS  PD TT` | checked |
+
+Live record (0x2222 + 7 × (zone − 9)), as the keypad's Ricochet diagnostics (0x0E1C18) show it:
+
+| Byte | What |
+| --- | --- |
+| 0 | Device type (as 0x06E8). `FF` = no device |
+| 1–2 | Little-endian word. Low nibble: the mode the device last reported; next nibble: the mode the panel expects (the panel resends the device's settings when they differ); the higher bits are the panel's bookkeeping for that. `22 02` contact, `33 03` PIRs |
+| 3–4 | Status flags, shown as `Status: ` and 16 letters, bit 15 first: uppercase when set. Byte 3 bits 0–2 = `AAA` (alarm inputs); byte 4 bit 7 = `S`, bit 4 = `P` (probably low battery: the keyfob screen shows the same bit as "Low Bat"), bit 3 = `D`, bits 0–1 = `TT` (tampers, probably). `S` and `D` aren't known. All clear here |
+| 5 | Time since the device's last message, in 15-second steps: shown as "Msg ### mins ago" ((value + 3) / 4 minutes); 0xF0–0xFE ">1hr since msg"; `FF` "No msg recvd yet". It counted up 2 between reads 30 s apart |
+| 6 | Its slot in the message pool, `FF` none |
+
+Message record (0x261A + 11 × slot):
+
+| Byte | What |
+| --- | --- |
+| 0–1 | Little-endian word: bits 0–8 = device (zone − 9); bit 9 = route and signal below are valid; bit 10 = bytes 7–10 are valid |
+| 2–3 | The repeaters the message came through (Ricochet devices relay for each other): each nonzero byte is a device on the same expander, shown as its zone. `00 00` = straight to the receiver |
+| 4–6 | Signal of each hop (byte 6 = the last hop, into the receiver), signed. The keypad shows each as a percentage: (value + 62) × 100 / 90, kept within 0–100 (the constants are at 0x0A0754). This panel: contact 14 (84%), PIRs −7 (61%), 68 and 74 (100%) |
+| 7–10 | A 32-bit value from another report (0x0E, 0x0D, 0x0B, 0x07 here); the diagnostics screen doesn't show it | 
+
+The keypad screen (engineer menu, Ricochet Diag) steps through zones 9–72 and shows, per device:
+its type, then pages for the route (`->zone->zone->XP`), the signal of each hop, the status
+letters, and the time since its last message. A second mode does the same for keyfobs by user:
+last button (Logon, Disarm, Partarm, Fullarm, Panic, Aux1–3) and battery (bit 4).
 
 ## Outputs
 
@@ -340,7 +390,8 @@ steps of 8 ms (shown "x8mSec").
 | Wired keypad screen (the lab's one keypad) | UDL `R` 0x0EAF | checked on the Elite 64, 2026-12-04: showed "Alarm Engineer / Working On Site." while the virtual keypad was in the engineer menu |
 | Clock | Connect Get/Set Date Time (23, 24: day, month, year − 2000, hour, minute, second), used by `/v1/clock`. Wintex writes it over UDL at 0x3069 on the Elite 24 | both work on the lab's Elite 64 (2026-12-05): 23's layout matches, and 24 set the clock from 32 s slow to on time; the panel logs "Date Changed" and "Time Changed" |
 | Code-entry slots, 0x0C9F–0x0CA6 | UDL `R`: digits being typed may show there, so raw reads zero them (`LiveProtected`) | located 2026-12-04 |
-| Network device status (keypads and expanders: online, tamper, supply), activation counts, wireless signal | Somewhere in UDL `R`; Wintex's Elite 24 diagnostics read 0x1626, 0x167E–0x16C6, 0x1796, 0x18CB–0x18D0 (devices) and 0x1426–0x14E4, 0x1D78 (RF). `cmd/memwatch` is for finding them (alarm roadmap 05-07) | not found yet |
+| Wireless signal, battery and last message | RAM 0x2222 and 0x261A (above; UDL live 2 bytes higher) | decoded from the firmware 2026-12-09, not read by the service yet |
+| Network device status (keypads and expanders: online, tamper, supply), activation counts | Somewhere in UDL `R`; Wintex's Elite 24 diagnostics read 0x1626, 0x167E–0x16C6, 0x1796, 0x18CB–0x18D0 (devices) and 0x1426–0x14E4, 0x1D78 (RF). `cmd/memwatch` is for finding them (alarm roadmap 05-07) | not found yet |
 | PC control and timer control bits, keypad LEDs | UDL `R`/`W` at the Elite 24 addresses (0x3207) | not checked on the Elite 64 (the Elite 24's keypad screen at 0x1196 is empty here) |
 
 ## Firmware
@@ -417,7 +468,7 @@ a resource and isn't a secret, sorted by what the firmware does with it):
   probably factory values.
 - Outputs: the repeating 8-output blocks (0x11F0–0x12DA), digi channels 9–16 (0x1450), custom outputs
   (0x1980–0x19CF).
-- Devices: per-wireless-device byte (0x06E8), devices on the network (0x0998), expander settings
+- Devices: devices on the network (0x0998), expander settings
   (0x0F56–0x100F, 0x1A80).
 - Suites: 0x1850 (`0800` per suite).
 - Everything else that isn't blank is a default for an item this panel doesn't have (above), a log,

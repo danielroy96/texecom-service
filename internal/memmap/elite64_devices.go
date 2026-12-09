@@ -30,10 +30,12 @@ func expanders() Resource {
 	}}
 }
 
-// wireless: the Ricochet devices learned to the panel's built-in receiver, 3-byte IDs from
-// 0x51EA in the order they were learned (the Elite 24 keeps 16 at the same address).
+// wireless: the Ricochet devices, one slot per wireless-capable zone: device n is zone n+8 (the
+// Elite 64's zones 9-64). The firmware indexes every Ricochet table by zone - 9 (its tables have
+// room for 64, the Elite 88's range), so a slot is tied to its zone, not to the order devices
+// were learned (docs/memory-map.md, decoded from the V6.06 firmware on 2026-12-09).
 func wireless() Resource {
-	return Resource{Key: "wireless", Label: "Wireless devices", Count: 32, First: 1, Fields: []Field{
+	return Resource{Key: "wireless", Label: "Wireless devices", Count: 56, First: 1, Fields: []Field{
 		{Key: "device_id", Label: "Device ID", Kind: Text, Base: 0x51EA, Stride: 3, Size: 3, Status: Inferred,
 			DecodeFn: func(b []byte) any {
 				if bytes.Equal(b, []byte{0xFF, 0xFF, 0xFF}) || bytes.Equal(b, []byte{0, 0, 0}) {
@@ -41,8 +43,20 @@ func wireless() Resource {
 				}
 				return strings.ToUpper(fmt.Sprintf("%x", b))
 			},
-			Help: "The Ricochet device's ID. Devices are numbered in the order they were learned; learning or deleting one is done at the keypad."},
+			Help: "The Ricochet device's ID. Device n is zone n+8; learning or deleting one is done at the keypad."},
+		{Key: "device_type", Label: "Device type", Kind: Enum, Base: 0x06E8, Stride: 1, Size: 1, Mask: 0xF0, Status: Inferred,
+			ReadOnly: true, Options: ricochetTypes(),
+			Help: "What kind of Ricochet device it is, as the device reported it when learned (the keypad's Ricochet diagnostics show the same names)."},
 	}}
+}
+
+// ricochetTypes are the device types in the high nibble of 0x06E8 (and of the live record's
+// first byte), in the order of the keypad's Ricochet diagnostics names ("Mstrs", "PIR",
+// "Cntct"...). The lab's contact reads 0x21 and its PIRs 0x12. 11 and 12 are "?????" there.
+func ricochetTypes() []Option {
+	return []Option{{0, "Masters"}, {1, "PIR"}, {2, "Contact"}, {3, "Shock"}, {4, "Safety"}, {5, "Sounder"},
+		{6, "Panic button"}, {7, "Input"}, {8, "Building"}, {9, "External PIR"}, {10, "Beam"},
+		{13, "Input/output"}, {14, "Development"}, {15, "Development"}}
 }
 
 // Output banks: 4-byte records of output type, output group and areas (the fourth byte isn't

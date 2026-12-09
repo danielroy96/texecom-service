@@ -182,8 +182,9 @@ type Map struct {
 	// LiveProtected are live-memory ranges never read out: where a code being typed at a keypad
 	// can show.
 	LiveProtected [][2]int
-	// WirelessDiagnostics is where config memory holds per-device Ricochet diagnostics (signal,
-	// battery?), a record per learned device. Not decoded yet: served raw for mapping.
+	// WirelessDiagnostics is where config memory holds what the Ricochet receiver last reported
+	// about each device, a record per device: a length byte, then that many bytes the panel stores
+	// without reading (it only serves them to UDL). Not decoded: served raw.
 	WirelessDiagnostics Table
 }
 

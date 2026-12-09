@@ -84,6 +84,8 @@ func TestDecodeFixture(t *testing.T) {
 		{"users", "keyfob", 2, false},
 		{"wireless", "device_id", 1, "200001"},
 		{"wireless", "device_id", 5, ""},
+		{"wireless", "device_type", 1, 2}, // contact
+		{"wireless", "device_type", 2, 1}, // PIR
 		{"outputs", "function", 1, "Area: Bell SAB"},
 		{"outputs", "function", 4, "System: Mains Power Off"}, // digi output 2
 		{"outputs", "function", 15, "Area: Fire Alarm"},       // com channel 1

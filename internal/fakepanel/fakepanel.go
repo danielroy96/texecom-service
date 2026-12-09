@@ -796,10 +796,14 @@ func Fixture(password string) []byte {
 		copy(m[0x4226+4*u:], id)
 	}
 	copy(m[0x5320+4*3:], []byte{0xF0, 0xB1, 0xF0, 0xB2})
-	for i := range 32 {
+	// Ricochet slots are per zone (device n is zone n+8): a contact on zone 9 and PIRs on 10-12,
+	// with their types at 0x06E8 as on the real panel.
+	for i := range 64 {
 		copy(m[0x51EA+3*i:], []byte{0xFF, 0xFF, 0xFF})
+		m[0x06E8+i] = 0xFF
 	}
 	copy(m[0x51EA:], []byte{0x20, 0x00, 0x01, 0x02, 0x3C, 0x01, 0x02, 0x3C, 0x02, 0x02, 0x3C, 0x03})
+	copy(m[0x06E8:], []byte{0x21, 0x12, 0x12, 0x12})
 	// Secrets outside any resource: the Unique ID, the second code table and module PINs.
 	copy(m[0x5CF4:], []byte("UNIQUE-ID-AND-RADIO-KEY-32-BYTES"))
 	for i := range 8 {

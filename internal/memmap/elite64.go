@@ -62,15 +62,14 @@ var Elite64 = &Map{
 		{0x72C4, 0x72D4}, // comms module PINs
 	},
 	Volatile: [][2]int{
-		// Ricochet per-device diagnostics (signal, battery?), 9 x 4: they change by themselves
-		// (seen between two snapshots ten minutes apart, 2026-12-05).
-		{0x5518, 0x553C},
+		// The receiver's per-device reports, 9 bytes a zone from 0x54D0 (zones 9-64 here): they
+		// change by themselves (seen between two snapshots ten minutes apart, 2026-12-05).
+		{0x5518, 0x5710},
 	},
 	// The code-entry slots before the virtual keypad screen's second copy (0x0C9F-0x0CA6, "-" when
 	// empty): digits being typed may show there.
 	LiveProtected: [][2]int{{0x0C9F, 0x0CA7}},
-	// 9 bytes a device from 0x5518 is a guess from the 36 bytes that changed with 4 devices
-	// learned; task 07 maps it.
+	// 9 bytes a zone from 0x54D0, so device 1 (zone 9) is at 0x5518 (firmware 0x0DE2BD).
 	WirelessDiagnostics: Table{Base: 0x5518, Stride: 9},
 	Resources: []Resource{
 		zones(),
