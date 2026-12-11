@@ -2,7 +2,7 @@
 
 How the Premier Elite's firmware handles Connect frames. It was read from the panel firmware V6.06.03 LS1 in Ghidra (alarm roadmap task 20). The lab panel runs V6.06.02, and the protocol code is the same as far as we know. The command handler is the routine at 0x0F8D60.
 
-**How sure:** the frame format and the commands the service already uses are proven on the panel. So are 15, 16 and 20, which the service uses since 2026-12-08 (bypass, 4 and 5, isn't tried yet). Everything else comes from reading the firmware and **hasn't been tried on the panel**. RAM addresses are given so the findings can be checked again in Ghidra. Config addresses are UDL addresses (see `memory-map.md`).
+**How sure:** the frame format and the commands the service already uses are proven on the panel. So are 15, 16 and 20, which the service uses since 2026-12-08, and bypass and reinstate (4 and 5), tried from the app by 2026-12-11. Everything else comes from reading the firmware and **hasn't been tried on the panel**. RAM addresses are given so the findings can be checked again in Ghidra. Config addresses are UDL addresses (see `memory-map.md`).
 
 ## Frames
 
