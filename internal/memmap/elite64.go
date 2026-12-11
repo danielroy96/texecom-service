@@ -50,11 +50,7 @@ var Elite64 = &Map{
 	// keypad was in the engineer menu (2026-12-04, the lab's one wired keypad). Where a second
 	// wired keypad's screen goes isn't known.
 	WiredKeypads: []int{0x0EAF},
-	// Chime on/off: not found yet (alarm roadmap 10). To find it, with every area unset, watch
-	// live memory (cmd/memwatch) and the area flags (GET /v1/alerts "area_flags") while pressing
-	// Chime on the virtual keypad twice: it needs no code.
-	Chime:      0,
-	OutputBits: outputBits(),
+	OutputBits:   outputBits(),
 	Protected: [][2]int{
 		// The UDL password: 16 bytes (UDL Options' editor, firmware 0xC78A4, copies 16; Connect's login
 		// takes 4-16 characters). The UDL options and com port modules after it aren't secret.

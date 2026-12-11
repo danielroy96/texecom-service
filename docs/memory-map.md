@@ -596,7 +596,7 @@ calls in the listing. What it showed:
       It's set for exit when 0x1638 is set: 6 s or less of the exit timer left (RAM 0x1540 + 2 ×
       area, seconds, 0xBF2DE).
   - *Chime.* Chime on and off is flag 39 Chime Enabled (RAM 0x15BE), which the Chime key toggles
-    (0xC0A22): that's the mapping task 10 needs. Turning it on plays one chime burst; turning it off
+    (0xC0A22). The service reads chime from it (`GET /v1/chime`, alarm roadmap 10). Turning it on plays one chime burst; turning it off
     plays the accept tone. When a zone opens in an area with chime on (0xEF71C), flag 38 Chime Mimic
     takes the zone's areas. If no fire, alarm, fault, accept or error is asked for, a count (RAM
     0x3837) is set from the zone's chime setting: 2, 4 or 6 for Chime 1, 2 or 3. Every 900 ms on the

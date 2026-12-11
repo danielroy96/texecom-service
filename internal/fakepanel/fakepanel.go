@@ -78,6 +78,9 @@ type Panel struct {
 	Now        func() time.Time
 	// ResetRequired keeps "reset required" set after an alarm (Alarm sets it too) until a reset.
 	ResetRequired bool
+	// Chime is chime on or off, a bit per area: Connect area flag 39 (Chime Enabled), as on the
+	// real panel. The virtual keypad's Chime key toggles area 1's.
+	Chime byte
 	// EngineerReset makes Connect resets fail, as when an area needs an engineer or anti-code reset.
 	EngineerReset bool
 	// Zone is the time zone the panel's clock runs in; ClockOffset is how far it's drifted.
@@ -308,6 +311,7 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		if p.Testing == "walk" {
 			flags[connect.FlagWalkTest] = 1
 		}
+		flags[connect.FlagChimeEnabled] = p.Chime
 		reply(flags[body[0]:min(int(body[0])+int(body[1]), len(flags))]...)
 	case connect.CmdGetSystemPower:
 		reply(p.Power...)
@@ -462,10 +466,6 @@ func (p *Panel) SetOutput(location int, state byte) {
 	p.push([]byte{connect.MsgOutput, byte(location), state})
 }
 
-// ChimeAddr is where the simulator keeps chime on/off in live memory, a bit per area. The real
-// panel's place isn't known yet (alarm roadmap 10): this is the simulator's own.
-const ChimeAddr = 0x1650
-
 // userCode is user u's code as typed, or "" for none.
 func (p *Panel) userCode(u int) string {
 	return memmap.CodeDigits(p.Mem[userCodes+3*u : userCodes+3*u+3])
@@ -506,7 +506,7 @@ func (p *Panel) virtualKey(k byte) {
 	}
 	switch {
 	case k == 0x14: // Chime
-		p.Live[ChimeAddr] ^= 0x01
+		p.Chime ^= 0x01
 		p.typed = nil
 	case digit[k] != 0:
 		p.typed = append(p.typed, digit[k])

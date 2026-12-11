@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/link"
-	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
 // Chime from the app (alarm roadmap 10).
@@ -15,48 +15,31 @@ import (
 //	GET  /v1/chime            {"mapped": true, "areas": {"1": true}}
 //	POST /v1/areas/{n}/chime  {"on": true, "by": "<who>"}  (gateway.chime)
 //
-// The panel keeps chime on or off per area somewhere in live memory (the memory map's Chime,
-// a bit per area). Until that's found, GET says "mapped": false and POST answers 501. Turning
-// chime on or off presses the virtual keypad's Chime key, which needs no code and toggles chime
-// for the keypad's chime areas, then reads the bit back. Only while every area is unset: keys
-// are never pressed while the alarm is set.
+// Chime on or off is Connect area flag 39, Chime Enabled (RAM 0x15BE; found in the firmware,
+// docs/memory-map.md). It's read with Connect's area flags, not over UDL: the panel ignores UDL
+// for about a minute after a keypress, and turning chime on or off is one. Turning it on or off
+// presses the virtual keypad's Chime key, which needs no code and toggles chime for the keypad's
+// chime areas, then reads the flag back. Only while every area is unset: keys are never pressed
+// while the alarm is set. ("mapped" stays in the reply for older apps; it's always true now.)
 
 // ChimeWait is how long the panel has to show the change after the Chime key.
 var ChimeWait = 3 * time.Second
 
-// chimeAddr is where live memory holds chime on/off, or 0 if it isn't known for this panel.
-func (s *Server) chimeAddr() (int, error) {
-	m, err := s.memmap()
-	if err != nil {
-		return 0, err
-	}
-	return m.Chime, nil
-}
-
-// readChime reads chime on/off for every area from live memory (not cached: it's a few bytes).
-func (s *Server) readChime(ctx context.Context, addr int, p link.Priority) (map[int]bool, error) {
-	n := s.panel.AreaCount()
-	data, err := s.mem.ReadRaw(ctx, p, udl.Live, addr, (n+7)/8)
+// readChime reads chime on/off for every area from the panel's area flags.
+func (s *Server) readChime(ctx context.Context, p link.Priority) (map[int]bool, error) {
+	flags, err := s.panel.AreaFlagsNow(ctx, p)
 	if err != nil {
 		return nil, err
 	}
 	out := map[int]bool{}
-	for a := 1; a <= n; a++ {
-		out[a] = data[(a-1)/8]>>((a-1)%8)&1 == 1
+	for a := 1; a <= s.panel.AreaCount(); a++ {
+		out[a] = flags.Has(connect.FlagChimeEnabled, a)
 	}
 	return out, nil
 }
 
 func (s *Server) getChime(w http.ResponseWriter, r *http.Request) error {
-	addr, err := s.chimeAddr()
-	if err != nil {
-		return err
-	}
-	if addr == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"mapped": false, "areas": nil, "chime": s.gw.Chime})
-		return nil
-	}
-	areas, err := s.readChime(r.Context(), addr, link.Normal)
+	areas, err := s.readChime(r.Context(), link.Normal)
 	if err != nil {
 		return err
 	}
@@ -82,14 +65,6 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 	if body.On == nil {
 		return httpError{http.StatusBadRequest, `say "on": true or false`, nil}
 	}
-	addr, err := s.chimeAddr()
-	if err != nil {
-		return err
-	}
-	if addr == 0 {
-		return httpError{http.StatusNotImplemented, "where the panel keeps chime on or off isn't mapped yet (alarm roadmap 10)",
-			map[string]any{"code": CodeNotMapped}}
-	}
 	s.actionMu.Lock()
 	defer s.actionMu.Unlock()
 	ctx := r.Context()
@@ -98,7 +73,7 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 	} else if !idle {
 		return httpError{http.StatusLocked, "chime is only changed from here while every area is unset", map[string]any{"code": CodeNotUnset}}
 	}
-	before, err := s.readChime(ctx, addr, link.High)
+	before, err := s.readChime(ctx, link.High)
 	if err != nil {
 		return err
 	}
@@ -113,7 +88,7 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusServiceUnavailable, "couldn't press Chime: " + err.Error(), nil}
 	}
 	for deadline := time.Now().Add(ChimeWait); ; {
-		if now, err := s.readChime(ctx, addr, link.High); err == nil && now[n] == *body.On {
+		if now, err := s.readChime(ctx, link.High); err == nil && now[n] == *body.On {
 			s.log.Info("chime changed from the app", "area", n, "on", *body.On, "by", who(body.By))
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "area": n, "on": *body.On, "changed": true})
 			return nil

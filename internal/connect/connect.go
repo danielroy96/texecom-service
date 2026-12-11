@@ -116,6 +116,8 @@ const (
 	FlagDetectorReset = 32
 	FlagWalkTest      = 33 // the panel's walk test is running in the area
 	FlagResetRequired = 36
+	FlagChimeMimic    = 38 // a zone just chimed in the area (the panel's chime counters run)
+	FlagChimeEnabled  = 39 // chime is on: the Chime key toggles it (firmware 0xC0A22, RAM 0x15BE)
 	FlagOnTest        = 42 // zones in the area are on soak test
 	FlagTestFail      = 43 // a zone on soak test has activated
 )

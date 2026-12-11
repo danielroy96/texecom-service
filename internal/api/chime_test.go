@@ -6,27 +6,33 @@ import (
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
-	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/testutil"
 )
 
-// Chime, by the Chime key, confirmed from live memory.
-func TestChimeUnmapped(t *testing.T) {
-	r := start(t, false, "  chime: true")
-	if _, out := r.get(t, "/v1/chime"); out["mapped"] != false {
-		t.Errorf("chime %v", out)
+// Chime, by the Chime key, confirmed from Connect area flag 39 (Chime Enabled).
+func TestChimeReadsTheAreaFlag(t *testing.T) {
+	r := start(t, false)
+	chime := func() any {
+		_, out := r.get(t, "/v1/chime")
+		if out["mapped"] != true {
+			t.Fatalf("chime %v", out)
+		}
+		return out["areas"].(map[string]any)["1"]
 	}
-	if code, out := r.call(t, "POST", "/v1/areas/1/chime", map[string]any{"on": true}, token); code != 501 || out["code"] != "not_mapped" {
-		t.Errorf("set chime unmapped: %d %v", code, out)
+	if chime() != false {
+		t.Fatal("chime starts on")
+	}
+	// Turned on elsewhere (the hall keypad): the app sees it.
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Chime = 0x01 })
+	if chime() != true {
+		t.Error("chime turned on at a keypad doesn't show")
 	}
 	if k := connectKeys(r); len(k) != 0 {
-		t.Errorf("%d keys pressed", len(k))
+		t.Errorf("%d keys pressed reading chime", len(k))
 	}
 }
 
 func TestChime(t *testing.T) {
-	memmap.Elite64.Chime = fakepanel.ChimeAddr // where the simulator keeps it
-	t.Cleanup(func() { memmap.Elite64.Chime = 0 })
 	r := start(t, false, "  chime: true", "  control: true")
 	chime := func() any {
 		_, out := r.get(t, "/v1/chime")
