@@ -264,19 +264,134 @@ func systemOptions() Resource {
 	}}
 }
 
+// comms is the UDL/Digi Options menu, mapped from its editors in the firmware (2026-12-11,
+// docs/memory-map.md "Communications"); nothing here was changed at the keypad, so it's read-only.
+// The UDL options, rings, UDL dial attempts and the com ports' modules (0x1678-0x167E) are left
+// out: they're inside the protected range kept for the UDL password (0x1668-0x1677).
 func comms() Resource {
-	fields := []Field{}
-	for i := range 4 {
-		a := string(rune('A' + i))
-		fields = append(fields, Field{Key: "account_" + string(rune('a'+i)), Label: "Area " + a + " account", Kind: Text,
-			Base: 0x0D58 + 6*i, Size: 6, Status: Inferred, Section: "Area accounts", Ref: "Area accounts",
-			Help: "The account number the alarm receiving centre knows area " + a + " by."})
+	text := func(key, label string, base, size int, section, help string) Field {
+		return Field{Key: key, Label: label, Kind: Text, Base: base, Size: size, Status: Inferred, Section: section, Help: help}
+	}
+	fields := []Field{
+		{Key: "digi_options", Label: "Digi options", Kind: Bitmask, Base: 0x1580, Size: 1, Status: Inferred,
+			Section: "Digi", Ref: "Digi Options",
+			Options: []Option{{1, "Digi enabled"}, {2, "Pulse dialling"}, {3, "Pulse after 3 attempts"}, {4, "Blind dialling"},
+				{5, "Use MSN/pre-dial number"}, {6, "Dial all numbers"}},
+			Help: "How the panel's own communicator dials (the keypad's \" E P 3 B U A\")."},
+		text("msn_number", "MSN/pre-dial number", 0x1680, 24, "Digi",
+			"Dialled before each number when Use MSN/pre-dial number is on (an ISDN MSN, or a prefix such as 9 for an outside line)."),
+		{Key: "encrypted_ports", Label: "Encrypted ports", Kind: Bitmask, Base: 0x5D14, Size: 1, Status: Inferred,
+			Section: "Com ports", Ref: "Setup Modules 5",
+			Options: []Option{{1, "Com port 1"}, {2, "Com port 2"}, {3, "Com port 3"}},
+			Help:    "The com ports whose module talks to the panel encrypted. The key itself is kept secret."},
+		{Key: "com_port_3", Label: "Com port 3 module", Kind: Enum, Base: 0x5A4E, Size: 1, Status: Inferred,
+			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(),
+			Help: "What's fitted to com port 3. (Com ports 1 and 2 and the expansion port aren't shown: their bytes sit in a protected range.)"},
 	}
 	for i := range 2 {
 		n := strconv.Itoa(i + 1)
-		fields = append(fields, Field{Key: "sms_" + n, Label: "SMS number " + n, Kind: Text,
-			Base: 0x1A30 + 16*i, Size: 16, Status: Inferred, Section: "Phone numbers", Ref: "Edit phone numbers",
-			Help: "A phone a ComGSM or 4G communicator sends text messages to."})
+		fields = append(fields, text("sms_centre_"+n, "SMS centre "+n, 0x1A30+16*i, 16, "Modules",
+			"The text message service centre's number, for a communicator that sends texts (Setup Modules, SMS Centre "+map[int]string{0: "Pri.", 1: "Sec."}[i]+")."))
 	}
+	fields = append(fields,
+		text("modem_setup", "Modem setup string", 0x1A50, 16, "Modules", "Sent to a modem unit when it starts."),
+		Field{Key: "modem_speed", Label: "Modem speed", Kind: Int, Base: 0x1591, Size: 1, Min: 0, Max: 3, Status: Inferred,
+			Section: "Modules", Help: "One of four speeds, as a number from 0; the keypad's names for them aren't decoded."})
+	for i := range 3 {
+		n := strconv.Itoa(i + 1)
+		fields = append(fields, text("av_number_"+n, "AV number "+n, 0x1AD0+24*i, 24, "AV module",
+			"A number the audio verification module calls after an alarm."))
+	}
+	fields = append(fields,
+		Field{Key: "av_dial_attempts", Label: "AV dial attempts", Kind: Int, Base: 0x1B18, Size: 1, Min: 0, Max: 9, Status: Inferred,
+			Section: "AV module", Help: "How many times the AV module tries each number."},
+		Field{Key: "av_redial_delay", Label: "AV re-dial delay", Kind: Int, Base: 0x1B19, Size: 2, Min: 0, Max: 999, Status: Inferred,
+			Section: "AV module", Help: "The wait between the AV module's attempts (30 here; probably seconds)."},
+		Field{Key: "radiopad_attempts", Label: "Radio-Pad attempts", Kind: Int, Base: 0x1A60, Size: 1, Min: 0, Max: 9, Status: Inferred,
+			Section: "Radio-Pad", Help: "How many times a Radio-Pad tries each number."})
+	for i := range 3 {
+		n := strconv.Itoa(i + 1)
+		fields = append(fields,
+			text("radiopad_"+n+"_primary", "Radio-Pad ARC "+n+" primary number", 0x19D0+32*i, 16, "Radio-Pad", "The Radio-Pad's number for ARC "+n+"."),
+			text("radiopad_"+n+"_secondary", "Radio-Pad ARC "+n+" secondary number", 0x19E0+32*i, 16, "Radio-Pad", "Tried when the primary number fails."),
+			text("radiopad_"+n+"_prefix", "Radio-Pad ARC "+n+" prefix", 0x1A61+2*i, 2, "Radio-Pad", "Sent before the Radio-Pad's numbers for ARC "+n+"."))
+	}
+	fields = append(fields,
+		text("gprs_apn", "Access point name", 0x52C0, 32, "GPRS", "The mobile network's APN, for a communicator that reports over GPRS."),
+		text("gprs_user", "GPRS user name", 0x52E0, 32, "GPRS", "The APN's user name. Its password (0x5300) is kept secret."))
 	return Resource{Key: "comms", Label: "Communications", Count: 1, First: 1, Fields: fields}
+}
+
+// comModules are what Com Port Setup offers for com ports 1-3 (firmware text from 0x5398).
+func comModules() []Option {
+	names := []string{"Nothing fitted", "Com300", "Com2400", "ComISDN", "ComIP", "Modem unit", "Radio-Pad (Com2)", "GSM module",
+		"Crestron system", "SIP", "RadioPlus", "Inovonics (Com2)", "Emizon/WebWayOne", "X-10 control", "IRIS IP module", "SmartCom", "Texecom SPT"}
+	out := make([]Option, len(names))
+	for i, n := range names {
+		out[i] = Option{i, n}
+	}
+	return out
+}
+
+// arcs are the alarm receiving centres Program Digi sets up (5 on V6). The firmware keeps ARCs 1-3
+// and 4-5 in different blocks, so every field lists its addresses. Read from Program Digi's editor
+// (0xC7F9E, 2026-12-11); all five ARCs hold the same factory values on the lab panel, which fits.
+func arcs() Resource {
+	at := func(lo, hi, stride int) []int {
+		a := make([]int, 5)
+		for n := range a {
+			if n < 3 {
+				a[n] = lo + stride*n
+			} else {
+				a[n] = hi + stride*(n-3)
+			}
+		}
+		return a
+	}
+	field := func(key, label string, kind Kind, addrs []int, size int, help string) Field {
+		return Field{Key: key, Label: label, Kind: kind, Addrs: addrs, Size: size, Status: Inferred, Section: "ARC", Help: help}
+	}
+	channels := func(from int) []Option {
+		out := make([]Option, 8)
+		for i := range out {
+			out[i] = Option{i + 1, "Channel " + strconv.Itoa(from+i)}
+		}
+		return out
+	}
+	protocol := field("protocol", "Protocol", Enum, at(0x1582, 0x5CA5, 1), 1, "How the panel reports to this ARC. Disabled: it doesn't.")
+	protocol.Options = []Option{{0, "Disabled"}, {1, "Fast Format"}, {2, "Contact ID"}, {3, "SIA Level II"}, {4, "EasyCom pager"},
+		{5, "SMS messaging"}, {6, "Speech module"}, {7, "Texecom Connect"}, {8, "SIA DC-09"}}
+	attempts := field("dial_attempts", "Dialling attempts", Int, at(0x1585, 0x5CA7, 1), 1, "How many times the panel tries this ARC's numbers.")
+	attempts.Max = 255
+	bits := func(key, label string, addrs []int, size int, section string, opts []Option, help string) Field {
+		f := field(key, label, Bitmask, addrs, size, help)
+		f.Section, f.Options = section, opts
+		return f
+	}
+	reports := bits("reports", "Reports", at(0x159B, 0x5CB5, 1), 1, "ARC", []Option{{1, "Priority alarms"}, {2, "Normal alarms"},
+		{3, "Open and close"}, {4, "(Un)omits"}, {5, "Maintenance"}, {6, "Tamper alarms"}, {7, "Test calls"}, {8, "Restores"}},
+		"The kinds of event sent to this ARC (the keypad's \" P A O B M T C R\").")
+	return Resource{Key: "arcs", Label: "Alarm receiving centres", Count: 5, First: 1, Fields: []Field{
+		protocol,
+		field("primary_number", "Primary number", Text, at(0x1520, 0x5C65, 24), 24, "The number (or address) the panel reports to."),
+		field("secondary_number", "Secondary number", Text, at(0x17A0, 0x5CB7, 24), 24, "Tried when the primary number fails."),
+		field("account", "Account number", Text, at(0x1568, 0x5C95, 8), 6, "The panel's account at this ARC. Areas can have their own (Use area accounts)."),
+		field("client_id", "Client ID", Text, at(0x0D58, 0x0D6A, 6), 6, "The panel's ID for IP reporting."),
+		attempts,
+		reports,
+		bits("config_1", "Config 1", at(0x1598, 0x5CB3, 1), 1, "ARC", []Option{{1, "Use area accounts"}, {2, "Use SIA I / UCP"},
+			{3, "Enable Radio-Pad"}, {4, "Enable GSM"}, {5, "Activate AV"}, {6, "Use GSM first"}, {7, "Connect via IP"}, {8, "Send SIA text"}},
+			"The keypad's \" A S R G V F I T\"."),
+		bits("config_2", "Config 2", at(0x5AE1, 0x5CE7, 1), 1, "ARC", []Option{{1, "Use com port 1"}, {2, "Use com port 2"},
+			{3, "Use com port 3"}, {4, "Add push message"}, {5, "Log acknowledgements"}}, "The keypad's \" 1 2 3 P A\": which com ports reach this ARC."),
+		bits("report_areas", "Report areas", at(0x1592, 0x5CAF, 2), 2, "ARC", areas(4), "The areas whose events go to this ARC."),
+		bits("reporting_1_8", "Reporting channels 1-8", at(0x1588, 0x5CA9, 1), 1, "Channels", channels(1),
+			"For Fast Format: the channels this ARC is sent."),
+		bits("restoring_1_8", "Restoring channels 1-8", at(0x158B, 0x5CAB, 1), 1, "Channels", channels(1),
+			"The channels whose restores are sent."),
+		bits("open_close", "Open/close on", at(0x158E, 0x5CAD, 1), 1, "Channels", channels(1),
+			"The channel that carries open and close."),
+		bits("reporting_9_16", "Reporting channels 9-16", at(0x5A28, 0x5CE9, 1), 1, "Channels", channels(9), ""),
+		bits("restoring_9_16", "Restoring channels 9-16", at(0x5A2B, 0x5CEB, 1), 1, "Channels", channels(9), ""),
+	}}
 }

@@ -89,7 +89,7 @@ func TestDecodeFixture(t *testing.T) {
 		{"outputs", "function", 1, "Area: Bell SAB"},
 		{"outputs", "function", 4, "System: Mains Power Off"}, // digi output 2
 		{"outputs", "function", 15, "Area: Fire Alarm"},       // com channel 1
-		{"comms", "sms_1", 1, "07700900123"},
+		{"comms", "sms_centre_1", 1, "07700900123"},
 	} {
 		if got := decode(t, mem, tc.res, tc.key, tc.number); !memmap.Equal(got, tc.want) {
 			t.Errorf("%s %d %s: got %v, want %v", tc.res, tc.number, tc.key, got, tc.want)
@@ -513,8 +513,9 @@ func TestOnlyVerifiedFieldsAreWritable(t *testing.T) {
 
 func TestSecretRangesCoverEveryCode(t *testing.T) {
 	rs := memmap.Ranges(memmap.Elite64.SecretRanges())
-	// Codes, then tags straight after: one range. Keyfobs. Plus the map's own protected ranges.
-	want := [][2]int{{0x1668, 0x1680}, {0x4190, 0x4226 + 50*4}, {0x5320, 0x5320 + 50*4}, {0x5CF4, 0x5D14}, {0x5E49, 0x5E62}, {0x72C4, 0x72D4}}
+	// Codes, then tags straight after: one range. The GPRS password, then keyfobs. Plus the map's
+	// own protected ranges.
+	want := [][2]int{{0x1668, 0x1680}, {0x4190, 0x4226 + 50*4}, {0x5300, 0x5320 + 50*4}, {0x5CF4, 0x5D14}, {0x5E49, 0x5E62}, {0x72C4, 0x72D4}}
 	if !slices.Equal(rs, want) {
 		t.Errorf("got %x", rs)
 	}
@@ -704,5 +705,83 @@ func TestDecodeRicochet(t *testing.T) {
 	}
 	if _, ok := memmap.DecodeRicochet(4, []byte{0xFF, 0, 0, 0, 0, 0xFF, 0xFF}, nil); ok {
 		t.Error("empty slot decoded")
+	}
+}
+
+// The UDL/Digi Options menu's settings, from its editors in the firmware (docs/memory-map.md,
+// Communications). The lab panel's ARCs all hold the factory values, so this checks the layout:
+// ARCs 1-3 and 4-5 live in different blocks.
+func TestCommsFromTheFirmware(t *testing.T) {
+	mem := make([]byte, 0x8000)
+	copy(mem[0x1520+24:], "01234567890")  // ARC 2 primary number
+	copy(mem[0x5C65+24:], "09876543210")  // ARC 5 primary number
+	copy(mem[0x5C95:], "1234")            // ARC 4 account
+	copy(mem[0x0D58+6*4:], "C5")          // ARC 5 client ID
+	mem[0x1582], mem[0x5CA5] = 2, 8       // ARC 1 Contact ID, ARC 4 SIA DC-09
+	mem[0x1587], mem[0x5CA8] = 3, 5       // dial attempts: ARC 3 and ARC 5
+	mem[0x159B], mem[0x5CB6] = 0x77, 0x80 // reports: ARC 1 the factory's, ARC 5 restores
+	mem[0x1592], mem[0x5CB1] = 0x0F, 0x02 // report areas: ARC 1 A-D, ARC 5 B
+	mem[0x158E], mem[0x5CAE] = 0x08, 0x01 // open/close: ARC 1 channel 4, ARC 5 channel 1
+	mem[0x5A2D], mem[0x5CEC] = 0x80, 0x01 // ARC 3 restoring 16, ARC 5 restoring 9
+	mem[0x5CE7] = 0x03                    // ARC 4 over com ports 1 and 2
+	mem[0x1580] = 0x21                    // digi options: enabled, dial all numbers
+	mem[0x5A4E] = 4                       // com port 3: ComIP
+	mem[0x15A0+8*2] = '7'                 // area C account
+	mem[0x1B18], mem[0x1B19] = 3, 30      // AV: 3 attempts, 30 between
+	copy(mem[0x1A10:], "0800")            // Radio-Pad ARC 3 primary number
+	for _, c := range []struct {
+		res, key string
+		number   int
+		want     any
+	}{
+		{"arcs", "primary_number", 2, "01234567890"},
+		{"arcs", "primary_number", 5, "09876543210"},
+		{"arcs", "account", 4, "1234"},
+		{"arcs", "client_id", 5, "C5"},
+		{"arcs", "protocol", 1, 2},
+		{"arcs", "protocol", 4, 8},
+		{"arcs", "dial_attempts", 3, 3},
+		{"arcs", "dial_attempts", 5, 5},
+		{"arcs", "reports", 1, []int{1, 2, 3, 5, 6, 7}},
+		{"arcs", "reports", 5, []int{8}},
+		{"arcs", "report_areas", 1, []int{1, 2, 3, 4}},
+		{"arcs", "report_areas", 5, []int{2}},
+		{"arcs", "open_close", 1, []int{4}},
+		{"arcs", "open_close", 5, []int{1}},
+		{"arcs", "restoring_9_16", 3, []int{8}},
+		{"arcs", "restoring_9_16", 5, []int{1}},
+		{"arcs", "config_2", 4, []int{1, 2}},
+		{"comms", "digi_options", 1, []int{1, 6}},
+		{"comms", "com_port_3", 1, 4},
+		{"areas", "account", 3, "7"},
+		{"comms", "av_dial_attempts", 1, 3},
+		{"comms", "av_redial_delay", 1, 30},
+		{"comms", "radiopad_3_primary", 1, "0800"},
+	} {
+		if got := decode(t, mem, c.res, c.key, c.number); fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("%s %d %s = %v, want %v", c.res, c.number, c.key, got, c.want)
+		}
+	}
+	// No two ARC fields share a byte, in any ARC.
+	r, _ := memmap.Elite64.Resource("arcs")
+	owner := map[int]string{}
+	for _, f := range r.Fields {
+		for i := range r.Count {
+			for a := f.Addr(i); a < f.Addr(i)+f.Size; a++ {
+				if o, ok := owner[a]; ok {
+					t.Errorf("%#x: %s and %s.%d", a, o, f.Key, i+1)
+				}
+				owner[a] = fmt.Sprintf("%s.%d", f.Key, i+1)
+			}
+		}
+	}
+	// Nothing in comms or the ARCs can be written: none of it was changed at the keypad.
+	for _, key := range []string{"comms", "arcs"} {
+		r, _ := memmap.Elite64.Resource(key)
+		for _, f := range r.Fields {
+			if f.Writable() {
+				t.Errorf("%s.%s is writable", key, f.Key)
+			}
+		}
 	}
 }

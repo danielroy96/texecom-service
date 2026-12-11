@@ -60,6 +60,7 @@ var Elite64 = &Map{
 		{0x5CF4, 0x5D14}, // the Unique ID (Texecom Connect pairing) and radio keys
 		{0x5E49, 0x5E62}, // a second code table (entries from 0x5E49), all unprogrammed (banned codes?)
 		{0x72C4, 0x72D4}, // comms module PINs
+		{0x5300, 0x5320}, // the GPRS password (Setup Modules, Setup GPRS Data: firmware 0xC97FC, 2026-12-11)
 	},
 	Volatile: [][2]int{
 		// The receiver's per-device reports, 9 bytes a zone from 0x54D0 (zones 9-64 here): they
@@ -89,6 +90,7 @@ var Elite64 = &Map{
 		holidays(),
 		messages(),
 		comms(),
+		arcs(),
 	},
 }
 
@@ -202,6 +204,11 @@ func areasResource() Resource {
 		{Key: "time_disarm", Label: "Disarmed by control timers", Kind: Bitmask, Base: 0x0E38, Stride: 1, Size: 1, Status: Inferred,
 			Section: "Time arming", Options: controlTimerOptions(),
 			Help: "The control timers that disarm this area when they turn off."},
+		// UDL/Digi Options 7, Area Accounts (firmware 0xC7E90): " Area @ Account:", 6 characters at
+		// 0x15A0 + 8 x area (room for 16). 0x0D58, once taken for these, is the ARCs' client IDs.
+		{Key: "account", Label: "Account number", Kind: Text, Base: 0x15A0, Stride: 8, Size: 6, Status: Inferred,
+			Section: "Reporting", Ref: "Area accounts",
+			Help: "The account number the alarm receiving centre knows this area by, when an ARC uses area accounts."},
 	}}
 }
 

@@ -367,26 +367,76 @@ steps of 8 ms (shown "x8mSec").
 
 ## Communications
 
+Mapped from the UDL/Digi Options menu's editors in the firmware (2026-12-11). Status "firmware" means
+read from the code that edits it; none of it was changed at the keypad, so the app shows it read-only.
+The lab panel isn't monitored: every ARC holds the factory values (protocol Disabled, 3 attempts,
+reporting and restoring all of channels 1–8, open/close on channel 4, areas A–D, reports `77`), the
+same in all five, which is how the layout was checked.
+
+**ARCs** (Program Digi, 0xC7F9E; `arcs` in the app). Five ARCs: 1–3 in one block, 4–5 in another.
+
+| What | ARCs 1–3 | ARCs 4–5 | Size |
+| --- | --- | --- | --- |
+| Primary number | 0x1520 + 24n | 0x5C65 + 24(n−3) | 24 |
+| Secondary number | 0x17A0 + 24n | 0x5CB7 + 24(n−3) | 24 |
+| Account number | 0x1568 + 8n | 0x5C95 + 8(n−3) | 6 |
+| Client ID ("Client ID:") | 0x0D58 + 6n | (same, contiguous) | 6 |
+| Protocol: 0 Disabled, 1 Fast Format, 2 Contact ID, 3 SIA Level II, 4 EasyCom pager, 5 SMS messaging, 6 Speech module, 7 Texecom Connect, 8 SIA DC-09 | 0x1582 + n | 0x5CA5 + (n−3) | 1 |
+| Dialling attempts | 0x1585 + n | 0x5CA7 + (n−3) | 1 |
+| Reporting channels 1–8, restoring 1–8, open/close on | 0x1588, 0x158B, 0x158E (+ n) | 0x5CA9, 0x5CAB, 0x5CAD (+ n−3) | 1 each |
+| Report areas | 0x1592 + 2n | 0x5CAF + 2(n−3) | 2 |
+| Config 1, " A S R G V F I T" (use area accounts, SIA I/UCP, Radio-Pad, GSM, activate AV, GSM first, connect via IP, send SIA text) | 0x1598 + n | 0x5CB3 + (n−3) | 1 |
+| Reports, " P A O B M T C R" (priority alarms, normal alarms, open/close, (un)omits, maintenance, tamper alarms, test calls, restores) | 0x159B + n | 0x5CB5 + (n−3) | 1 |
+| Reporting channels 9–16, restoring 9–16 | 0x5A28, 0x5A2B (+ n) | 0x5CE9, 0x5CEB (+ n−3) | 1 each |
+| Config 2, " 1 2 3 P A" (use com port 1, 2, 3, add push message, log acks) | 0x5AE1 + n | 0x5CE7 + (n−3) | 1 |
+
+**The rest of the menu:**
+
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
-| 0x0D58 | 6 × 4 | Area account numbers | decoded (blank; the keypad shows all four blank too, which doesn't prove the address) |
-| 0x1A30 | 16 × 2 | SMS numbers (both set) | decoded |
-| 0x1668 | 24 | UDL password and UDL options | **secret** |
-| 0x1520–0x16A0, 0x17A0, 0x19D0–0x1A2F | | ARC settings, phone numbers, comms text | located |
-| 0x0A60, 0x0A90, 0x5A28–0x5ADF, 0x5C65–0x5CEF, 0x52C0 | | Com ports, ComIP ports (`10001`), second ARC, comms text | located |
-| 0x5CF4 | 32 | Unique ID (Texecom Connect pairing) and radio keys | **secret** |
+| 0x1580 | 1 | Digi Options, " E P 3 B U A": digi enabled, pulse dialling, pulse after 3, blind dialling, use MSN/pre-dial, dial all numbers. `21` here | firmware |
+| 0x1680 | 24 | MSN/Pre-Dial No. | firmware |
+| 0x15A0 | 6 × 16 (stride 8) | Area Accounts (" Area @ Account:"), `areas.account`. 0x0D58, once taken for these, is the ARCs' client IDs | firmware |
+| 0x1620 | 24 × 3 | UDL call-back numbers ("Call Back No. $:") | firmware, not shown |
+| 0x1668 | 16 | UDL password | **secret** |
+| 0x1678 | 1 | UDL Options, " A M D L A K": DL attended, manual call-back, call defeat on, armed DL limited, any area armed, online RKP = off | firmware, not shown (protected range) |
+| 0x1679, 0x167A | 1 each | Rings required, UDL dial attempts | firmware, not shown (protected range) |
+| 0x167B, 0x167C, 0x167D, 0x5A4E, 0x167E | 1 each | Com Port Setup: what's fitted to the onboard digicom, com ports 1, 2 and 3, and the expansion port. Ports: the list at text 0x5398 (0 Nothing fitted, 1 Com300, 2 Com2400, 3 ComISDN, 4 ComIP, 5 Modem unit, 6 Radio-Pad, 7 GSM, 8 Crestron, 9 SIP, 10 RadioPlus, 11 Inovonics, 12 Emizon/WebWayOne, 13 X-10, 14 IRIS IP, 15 SmartCom, 16 Texecom SPT; the onboard digicom offers the first 5). Expansion port: 0 Nothing fitted, AV module, iD module, X10 module, Premier OP8, Memory module | firmware; only com port 3 shown (the others are in the protected range) |
+| 0x0A60/0x0A70, 0x5A4F/0x5A6F, 0x5A5F/0x5A7F | 16 each | Two strings per com port 1, 2, 3, blanked when its module changes. 0x0A90 and 0x5A8F, 0x5A97 hold `10001` (a ComIP port) | located |
+| 0x159E | 1 | DualCom Inside setting (the screen talks to the module live) | located |
+| 0x1A30, 0x1A40 | 16 each | SMS Centre Pri. and Sec.: the text message service centre, not where texts go (once taken for "SMS numbers") | firmware |
+| 0x1A50 | 16 | Modem setup string | firmware |
+| 0x1591 | 1 | Modem speed: one of 4 (names not found) | firmware |
+| 0x19D0 + 32n, 0x19E0 + 32n, 0x1A61 + 2n | 16, 16, 2 | Radio-Pad ARC 1–3 primary and secondary numbers and prefix (Setup Radio-Pad, 0xC92C8; table at 0xA02D6) | firmware |
+| 0x1A60 | 1 | Radio-Pad attempts | firmware |
+| 0x1AD0 + 24n | 24 × 3 | AV module numbers 1–3 (Setup AV Module, 0xC909E) | firmware |
+| 0x1B18, 0x1B19 | 1, 2 | AV dial attempts (3) and re-dial delay (30) | firmware |
+| 0x52C0, 0x52E0 | 32 each | GPRS access point name and user name (Setup GPRS Data, 0xC97FC) | firmware |
+| 0x5300 | 32 | GPRS password | **secret** (protected since 2026-12-11) |
+| 0x5CF4 | 32 | Encryption key (Setup Modules, Encryption Key?, 0xD41FC). Also taken for the Unique ID and radio keys | **secret** |
+| 0x5D14 | 1 | Encrypted ports: com ports 1–3 (bits 0–2) | firmware |
 | 0x7090–0x7537 | | ComIP / ComWiFi / 4G and DualCom: an IP address and port, APNs, account | located |
 | 0x72C4 | 16 | Module PINs | **secret** |
-| 0x1B80–0x1F6C, 0x5D81, 0x5FFA | | Reporting code tables (Contact ID and SIA codes per event) | decoded as tables, not shown |
 
-**Which UDL/Digi Options screen edits what** (the menu's editors in the firmware, 2026-12-11; each
-field still to decode): Program Digi (0xC7F9E) 0x0D58 (area accounts), 0x5C65+, 0x5C95+, 0x5CA2+;
-Digi Options (0xC8FC4) 0x1580; Connect App (0xD4658) 0x1580, 0x1582+, 0x1598+, 0x5CA2+, 0x5CB0+,
-0x5CE4+; Setup Modules (0xC993C) 0x1591; Com Port Setup (0xC64E0) 0x0A60, 0x0A70, 0x5A4E, 0x5A4F,
-0x5A5F; DualCom Inside (0xC5D88) 0x159E; UDL Options (0xC78A4) 0x1620+, 0x1668–0x167A (secret).
-The menu's items, from text entry 0x4830: Reset Digi?, Start Test Call, MSN/Pre-Dial No., Program
-Digi, Connect App, Digi Options, UDL Options, Area Accounts, Setup Modules, Com Port Setup, DualCom
-Inside, Monitor Mode.
+**Reporting codes** have no keypad screen (Wintex only). Their layout comes from the firmware's
+"default the reporting tables" code (0xB74EE), which copies each table's factory values from flash:
+
+| Address | Size | What |
+| --- | --- | --- |
+| 0x1D50, then 0x5D1D | 2 × 141, then 2 × 3 | Contact ID event code per report event, as hex digits with A for 0 (`01 1A` = 110, Fire) |
+| 0x1E6C, then 0x5D81 | 2 × 128, then 2 × 12 | SIA code per report event, two letters (`FA`, `BA`...) |
+| 0x0B90, then 0x605E | 1 × 139, then 1 × 12 | Each event's report class 0–7, the Reports bits above (priority alarm ... restores) |
+| 0x1B80, 0x5950; 0x1C00; 0x1C20, 0x5982; 0x1D20 | 125 + 14; 22; 250 + 28; 44 | Lookups from zone types and log events to report events (pairs: alarm, restore) |
+| 0x5FFA | 2 × 12 | More Contact ID codes (`07 51`...) |
+
+Naming each report event (which entry is which) isn't done, so the app doesn't show these.
+
+The menu's items, from text entry 0x4830, and their editors: Reset Digi?, Start Test Call (0xD3796),
+MSN/Pre-Dial No., Program Digi (0xC7F9E), Connect App (0xD4658, reads the ARC settings to find the
+Connect one), Digi Options (0xC8FC4), UDL Options (0xC78A4), Area Accounts (0xC7E90), Setup Modules
+(0xC993C: Setup Radio-Pad, AV Module, IP Data, GPRS Data, Encrypted Ports, Encryption Key, SMS Centre
+Pri./Sec., Modem Setup Stg., Modem Speed, Pad Serial No., Pad NUA, from text 0x519A), Com Port Setup
+(0xC64E0), DualCom Inside (0xC5D88), Monitor Mode.
 
 ## Logs and housekeeping
 
@@ -493,6 +543,69 @@ calls in the listing. What it showed:
   has the helpers (`RangeM16C.java` lists an address range; `menus.py` decodes a menu's items and
   editors from the image). Part Arm Zones edits the zone attributes at 0x140 (the Part n omit bits),
   so "Alter Part Arms" needs nothing new.
+- **The speaker and keypad sounds (2026-12-11, alarm roadmap 15).** The dashboard's keypad plays
+  them by running this logic itself (`app/utils/sounds.ts` there). Dan says the hall keypad plays
+  the same sounds as the panel speaker, roughly in step.
+  - *Clock and timers.* The CPU's SFRs are laid out like an M16C/64-65's: timers at 0x0320 (TABSR) to
+    0x033D, count-source selects at 0x01D0. f1 is 24 MHz: the app's baud table at 0x81008 gives
+    19200 for BRG 77 on f1, and the dialler's FSK tone comes out at 1070 Hz. TA2 (reload 23999,
+    vector 23, 0xBC5C4) is a 1 ms tick. TA0 counts f/64 (TACS0 = 0x0B) to 37500 (vector 21,
+    0xBC030): a 100 ms tick that paces the main loop's timed work (flag RAM 0x38D0 bit 0).
+  - *The engine.* Inside the 1 ms interrupt, 0xBC7CD–0xBC98A plays the sound mask in RAM 0x392D on
+    TA3, which runs as 8-bit PWM. The low byte is n (RAM 0x10E2) and sets the pitch:
+    24 MHz / (255 × (n + 1)). The high byte is the pulse width out of 255, from RAM 0x3929: the
+    volume. n = 0 means silence, and a mask of 0 stops TA3. RAM 0x392E is a 1 ms step counter and
+    0x392B bit 0 means "one-shot started". The lowest set bit wins:
+
+    | Bit | Sound | Program |
+    | --- | --- | --- |
+    | 0 | Fire | n + 3 every 4 ms, from 0x5A back to 0x5A after 0xFF: a falling sweep, 1034 → 368 Hz, every 224 ms |
+    | 1 | Alarm | n + 3 every 2 ms, 0x18 to 0x48: 3765 → 1289 Hz every 34 ms |
+    | 2 | Fault | n swaps between 0x60 and 0xC0 (970 / 488 Hz) every 129 ms |
+    | 3 | Accept | one-shot: 0x3C, then 0x2D at 20 ms and 0x22 at 40 ms (1543, 2046, 2689 Hz), silent at 60, ends at 150 |
+    | 4 | Error | one-shot: 0xFF (368 Hz) to 60 ms, ends at 150 |
+    | 5 | Chime | one-shot: 0x48 (1289 Hz), then 0x5E (991 Hz) at 75 ms, ends at 250 |
+    | 6 | Entry | 0x94 (632 Hz) for 125 ms in every 251; when RAM 0x3875 bit 0 is set, only 3 ms (a click) |
+    | 7 | Exit | 0x94 (632 Hz) steady; 0x4B (1238 Hz) when 0x3875 bit 0 is set |
+
+    The ends of accept and error clear their bits in 0x392D and in the request byte 0x392C. The
+    end of chime clears only 0x392D.
+  - *Volume.* The width comes from the table at 0xA0250: 1, 2, 3, 6, 10, 20, 30, 130 for levels 1–8.
+    The panel speaker uses level 5 (RAM 0x3907 = 4) and level 8 in alarms; chimes use the level in
+    config 0x1079.
+  - *Requests.* Each pass, the main loop sets the request byte 0x392C from the area flags (Connect
+    11; flag n is the RAM word 0x1570 + 2n, a bit per area, in the order of `areaOutputTypes`):
+    - bit 0 when flag 69 Fire Sounder is set (0xF4BD7), or on an Internal Alarm with flag 7 24Hr Gas
+      and RAM 0x21C0;
+    - bit 1 on flag 44 Internal Alarm;
+    - bit 6 on flag 17 Entry;
+    - bit 7 on flag 19 Exit, or flag 85;
+    - bit 2 when an exiting area isn't flag 16 Ready (0xBF8B4).
+  - *Per device.* 0xE6946 turns the requests into one device's mask, every 100 ms (0xBDE97 stores
+    the panel speaker's in 0x392D). Device 0–3 is a keypad, 4–31 an expander and 0x20 the panel
+    speaker.
+    - Every bit is limited to the device's areas.
+    - Sounder options gate bits 0–2 (Fire, Alarm, Fault) and bits 6, 7 and 5 (Entry 0x10, Exit 0x20,
+      Chime 0x40). The options come from config 0x1010 + n for a keypad, 0x0F7C + n for an
+      expander and 0x0C47 for the panel speaker.
+    - Exit and fault are dropped for an area whose exit tone was silenced (RAM 0x10DC). Pressing
+      Chime during exit toggles that (0xC0A1C).
+    - Bit 3 (accept) and bit 4 (error) also come per keypad, from the toggles at 0x10D8 and 0x10DA
+      (set by 0xF3322 and 0xF3330).
+    - Bit 0x3875 is set for entry when RAM 0x163A is set: part set entry with 10 s or more left.
+      It's set for exit when 0x1638 is set: 6 s or less of the exit timer left (RAM 0x1540 + 2 ×
+      area, seconds, 0xBF2DE).
+  - *Chime.* Chime on and off is flag 39 Chime Enabled (RAM 0x15BE), which the Chime key toggles
+    (0xC0A22): that's the mapping task 10 needs. Turning it on plays one chime burst; turning it off
+    plays the accept tone. When a zone opens in an area with chime on (0xEF71C), flag 38 Chime Mimic
+    takes the zone's areas. If no fire, alarm, fault, accept or error is asked for, a count (RAM
+    0x3837) is set from the zone's chime setting: 2, 4 or 6 for Chime 1, 2 or 3. Every 900 ms on the
+    100 ms tick (0xBDF01, RAM 0x3836) the count drops by one, and chime plays while it's odd. The
+    chime one-shot lasts 250 ms and starts again on the next 100 ms tick, so each burst is about
+    three ding-dongs. The bursts are 1, 2 or 3.
+  - *Not the speaker.* TA4 and the D/A converter (interrupt 0xB76D6) are the dialler. They make
+    DTMF from a 4 × 4 table of 8-bit waveforms at 0x8210E, mixed at 6944 samples a second, and
+    FSK tones.
 
 What's set on this panel but not in the app (2026-12-07; every config byte that isn't blank, isn't in
 a resource and isn't a secret, sorted by what the firmware does with it):
@@ -500,7 +613,8 @@ a resource and isn't a secret, sorted by what the firmware does with it):
 - Comms and reporting: ARC numbers and text (0x1520–0x17E8, 0x52C0), the per-event and reporting-code
   tables (0x0B90, 0x1B80–0x1F6C, 0x5950–0x599D, 0x5D1D, 0x5FFA, 0x605E), com ports and ComIP/WiFi/4G
   (0x0A60–0x0B3F, 0x5A4F–0x5AE0, 0x5C65–0x5CE6, 0x7090–0x7530). The panel isn't monitored, so they're
-  probably factory values.
+  probably factory values. (Since 2026-12-11 the ARCs and most of the comms settings are in the app,
+  and the reporting tables' layout is known: Communications, above.)
 - Outputs: the repeating 8-output blocks (0x11F0–0x12DA), digi channels 9–16 (0x1450), custom outputs
   (0x1980–0x19CF). (All in the app since 2026-12-11: expander, pin and custom outputs; above.)
 - Devices: devices on the network (0x0998), expander settings
