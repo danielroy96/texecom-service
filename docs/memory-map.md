@@ -397,11 +397,11 @@ same in all five, which is how the layout was checked.
 | 0x1580 | 1 | Digi Options, " E P 3 B U A": digi enabled, pulse dialling, pulse after 3, blind dialling, use MSN/pre-dial, dial all numbers. `21` here | firmware |
 | 0x1680 | 24 | MSN/Pre-Dial No. | firmware |
 | 0x15A0 | 6 × 16 (stride 8) | Area Accounts (" Area @ Account:"), `areas.account`. 0x0D58, once taken for these, is the ARCs' client IDs | firmware |
-| 0x1620 | 24 × 3 | UDL call-back numbers ("Call Back No. $:") | firmware, not shown |
-| 0x1668 | 16 | UDL password | **secret** |
-| 0x1678 | 1 | UDL Options, " A M D L A K": DL attended, manual call-back, call defeat on, armed DL limited, any area armed, online RKP = off | firmware, not shown (protected range) |
-| 0x1679, 0x167A | 1 each | Rings required, UDL dial attempts | firmware, not shown (protected range) |
-| 0x167B, 0x167C, 0x167D, 0x5A4E, 0x167E | 1 each | Com Port Setup: what's fitted to the onboard digicom, com ports 1, 2 and 3, and the expansion port. Ports: the list at text 0x5398 (0 Nothing fitted, 1 Com300, 2 Com2400, 3 ComISDN, 4 ComIP, 5 Modem unit, 6 Radio-Pad, 7 GSM, 8 Crestron, 9 SIP, 10 RadioPlus, 11 Inovonics, 12 Emizon/WebWayOne, 13 X-10, 14 IRIS IP, 15 SmartCom, 16 Texecom SPT; the onboard digicom offers the first 5). Expansion port: 0 Nothing fitted, AV module, iD module, X10 module, Premier OP8, Memory module | firmware; only com port 3 shown (the others are in the protected range) |
+| 0x1620 | 24 × 3 | UDL call-back numbers ("Call Back No. $:") | firmware |
+| 0x1668 | 16 | UDL password. The protected range was 0x1668–0x167F until 2026-12-11; the firmware's editor copies 16 bytes, so it's now 0x1668–0x1677 and the UDL options and com port modules after it are shown | **secret** |
+| 0x1678 | 1 | UDL Options, " A M D L A K": DL attended, manual call-back, call defeat on, armed DL limited, any area armed, online RKP = off | firmware |
+| 0x1679, 0x167A | 1 each | Rings required, UDL dial attempts | firmware |
+| 0x167B, 0x167C, 0x167D, 0x5A4E, 0x167E | 1 each | Com Port Setup: what's fitted to the onboard digicom, com ports 1, 2 and 3, and the expansion port. Ports: the list at text 0x5398 (0 Nothing fitted, 1 Com300, 2 Com2400, 3 ComISDN, 4 ComIP, 5 Modem unit, 6 Radio-Pad, 7 GSM, 8 Crestron, 9 SIP, 10 RadioPlus, 11 Inovonics, 12 Emizon/WebWayOne, 13 X-10, 14 IRIS IP, 15 SmartCom, 16 Texecom SPT; the onboard digicom offers the first 5). Expansion port: 0 Nothing fitted, AV module, iD module, X10 module, Premier OP8, Memory module | firmware |
 | 0x0A60/0x0A70, 0x5A4F/0x5A6F, 0x5A5F/0x5A7F | 16 each | Two strings per com port 1, 2, 3, blanked when its module changes. 0x0A90 and 0x5A8F, 0x5A97 hold `10001` (a ComIP port) | located |
 | 0x159E | 1 | DualCom Inside setting (the screen talks to the module live) | located |
 | 0x1A30, 0x1A40 | 16 each | SMS Centre Pri. and Sec.: the text message service centre, not where texts go (once taken for "SMS numbers") | firmware |

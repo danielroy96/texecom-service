@@ -56,7 +56,9 @@ var Elite64 = &Map{
 	Chime:      0,
 	OutputBits: outputBits(),
 	Protected: [][2]int{
-		{0x1668, 0x1680}, // the UDL password and UDL options
+		// The UDL password: 16 bytes (UDL Options' editor, firmware 0xC78A4, copies 16; Connect's login
+		// takes 4-16 characters). The UDL options and com port modules after it aren't secret.
+		{0x1668, 0x1678},
 		{0x5CF4, 0x5D14}, // the Unique ID (Texecom Connect pairing) and radio keys
 		{0x5E49, 0x5E62}, // a second code table (entries from 0x5E49), all unprogrammed (banned codes?)
 		{0x72C4, 0x72D4}, // comms module PINs

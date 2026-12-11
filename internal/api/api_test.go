@@ -61,7 +61,7 @@ mqtt: {host: unused, username: t}
 areas: [{number: 1}]
 gateway:
   writes: ` + strconv.FormatBool(writes) + `
-  protected: [[0x1668, 0x1680], [0x4190, 0x4226]]
+  protected: [[0x1668, 0x1678], [0x4190, 0x4226]]
 ` + strings.Join(gatewayYAML, "\n") + "\n"))
 	if err != nil {
 		t.Fatal(err)

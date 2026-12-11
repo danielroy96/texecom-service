@@ -17,7 +17,7 @@ func TestExampleConfigParses(t *testing.T) {
 	if c.Bridge.Transport != TransportTCP || c.Bridge.Port != 10001 || c.MQTT.Topic != "texecom" || c.Gateway.Port != 8710 || c.Gateway.Writes {
 		t.Errorf("got %+v", c)
 	}
-	if len(c.Gateway.Protected) != 2 || c.Gateway.Protected[0] != [2]int{0x1668, 0x1680} {
+	if len(c.Gateway.Protected) != 2 || c.Gateway.Protected[0] != [2]int{0x1668, 0x1678} {
 		t.Errorf("protected ranges (hex in YAML): %x", c.Gateway.Protected)
 	}
 	if c.Zones[9].DeviceClass != "door" || c.Areas[0].EntityID != "alarm_control_panel.house_alarm" {

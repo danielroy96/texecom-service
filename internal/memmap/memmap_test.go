@@ -515,7 +515,7 @@ func TestSecretRangesCoverEveryCode(t *testing.T) {
 	rs := memmap.Ranges(memmap.Elite64.SecretRanges())
 	// Codes, then tags straight after: one range. The GPRS password, then keyfobs. Plus the map's
 	// own protected ranges.
-	want := [][2]int{{0x1668, 0x1680}, {0x4190, 0x4226 + 50*4}, {0x5300, 0x5320 + 50*4}, {0x5CF4, 0x5D14}, {0x5E49, 0x5E62}, {0x72C4, 0x72D4}}
+	want := [][2]int{{0x1668, 0x1678}, {0x4190, 0x4226 + 50*4}, {0x5300, 0x5320 + 50*4}, {0x5CF4, 0x5D14}, {0x5E49, 0x5E62}, {0x72C4, 0x72D4}}
 	if !slices.Equal(rs, want) {
 		t.Errorf("got %x", rs)
 	}
@@ -729,6 +729,10 @@ func TestCommsFromTheFirmware(t *testing.T) {
 	mem[0x15A0+8*2] = '7'                 // area C account
 	mem[0x1B18], mem[0x1B19] = 3, 30      // AV: 3 attempts, 30 between
 	copy(mem[0x1A10:], "0800")            // Radio-Pad ARC 3 primary number
+	mem[0x1678], mem[0x1679] = 0x05, 8    // UDL: DL attended, call defeat on; 8 rings
+	mem[0x167B], mem[0x167D] = 2, 7       // onboard Com2400, com port 2 GSM
+	mem[0x167E] = 1                       // expansion port: AV module
+	copy(mem[0x1620+48:], "0123")         // call-back number 3
 	for _, c := range []struct {
 		res, key string
 		number   int
@@ -757,6 +761,12 @@ func TestCommsFromTheFirmware(t *testing.T) {
 		{"comms", "av_dial_attempts", 1, 3},
 		{"comms", "av_redial_delay", 1, 30},
 		{"comms", "radiopad_3_primary", 1, "0800"},
+		{"comms", "udl_options", 1, []int{1, 3}},
+		{"comms", "udl_rings", 1, 8},
+		{"comms", "onboard_digicom", 1, 2},
+		{"comms", "com_port_2", 1, 7},
+		{"comms", "expansion_port", 1, 1},
+		{"comms", "udl_callback_3", 1, "0123"},
 	} {
 		if got := decode(t, mem, c.res, c.key, c.number); fmt.Sprint(got) != fmt.Sprint(c.want) {
 			t.Errorf("%s %d %s = %v, want %v", c.res, c.number, c.key, got, c.want)

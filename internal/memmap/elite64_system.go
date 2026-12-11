@@ -266,8 +266,6 @@ func systemOptions() Resource {
 
 // comms is the UDL/Digi Options menu, mapped from its editors in the firmware (2026-12-11,
 // docs/memory-map.md "Communications"); nothing here was changed at the keypad, so it's read-only.
-// The UDL options, rings, UDL dial attempts and the com ports' modules (0x1678-0x167E) are left
-// out: they're inside the protected range kept for the UDL password (0x1668-0x1677).
 func comms() Resource {
 	text := func(key, label string, base, size int, section, help string) Field {
 		return Field{Key: key, Label: label, Kind: Text, Base: base, Size: size, Status: Inferred, Section: section, Help: help}
@@ -286,7 +284,35 @@ func comms() Resource {
 			Help:    "The com ports whose module talks to the panel encrypted. The key itself is kept secret."},
 		{Key: "com_port_3", Label: "Com port 3 module", Kind: Enum, Base: 0x5A4E, Size: 1, Status: Inferred,
 			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(),
-			Help: "What's fitted to com port 3. (Com ports 1 and 2 and the expansion port aren't shown: their bytes sit in a protected range.)"},
+			Help: "What's fitted to com port 3."},
+		// Com Port Setup's other items (firmware 0xC64E0): item n < 3 at 0x167B + n, com port 3 at
+		// 0x5A4E, the expansion port at 0x167E. The onboard digicom offers the list's first 5.
+		{Key: "onboard_digicom", Label: "Onboard digicom", Kind: Enum, Base: 0x167B, Size: 1, Status: Inferred,
+			Section: "Com ports", Ref: "Com Port Setup", Options: comModules()[:5], Help: "What the panel's own communicator is."},
+		{Key: "com_port_1", Label: "Com port 1 module", Kind: Enum, Base: 0x167C, Size: 1, Status: Inferred,
+			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(), Help: "What's fitted to com port 1."},
+		{Key: "com_port_2", Label: "Com port 2 module", Kind: Enum, Base: 0x167D, Size: 1, Status: Inferred,
+			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(), Help: "What's fitted to com port 2."},
+		{Key: "expansion_port", Label: "Expansion port module", Kind: Enum, Base: 0x167E, Size: 1, Status: Inferred,
+			Section: "Com ports", Ref: "Com Port Setup",
+			Options: []Option{{0, "Nothing fitted"}, {1, "AV module"}, {2, "iD module"}, {3, "X10 module"}, {4, "Premier OP8"}, {5, "Memory module"}},
+			Help:    "What's fitted to the expansion port."},
+		// UDL Options (firmware 0xC78A4): call-back numbers, then the password (0x1668, secret),
+		// then these.
+		{Key: "udl_options", Label: "UDL options", Kind: Bitmask, Base: 0x1678, Size: 1, Status: Inferred,
+			Section: "UDL", Ref: "UDL Options",
+			Options: []Option{{1, "DL attended"}, {2, "Manual call-back"}, {3, "Call defeat on"}, {4, "Armed DL limited"},
+				{5, "Any area armed"}, {6, "Online RKP = off"}},
+			Help: "When and how the panel lets Wintex or an app connect over UDL (the keypad's \" A M D L A K\")."},
+		{Key: "udl_rings", Label: "Rings before answering", Kind: Int, Base: 0x1679, Size: 1, Min: 0, Max: 255, Status: Inferred,
+			Section: "UDL", Ref: "UDL Options", Help: "How many rings before the panel answers a UDL call."},
+		{Key: "udl_dial_attempts", Label: "UDL dial attempts", Kind: Int, Base: 0x167A, Size: 1, Min: 0, Max: 255, Status: Inferred,
+			Section: "UDL", Ref: "UDL Options", Help: "How many times the panel tries a call-back number."},
+	}
+	for i := range 3 {
+		n := strconv.Itoa(i + 1)
+		fields = append(fields, text("udl_callback_"+n, "Call-back number "+n, 0x1620+24*i, 24, "UDL",
+			"A number the panel calls back for UDL."))
 	}
 	for i := range 2 {
 		n := strconv.Itoa(i + 1)

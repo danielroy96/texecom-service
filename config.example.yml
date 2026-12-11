@@ -78,5 +78,5 @@ gateway:
   # [start, end) config addresses never read out or written. These are for a Premier Elite 64,
   # V6.06.02; other panels differ.
   protected:
-    - [0x1668, 0x1680] # UDL password and UDL options
+    - [0x1668, 0x1678] # UDL password
     - [0x4190, 0x4226] # user codes
