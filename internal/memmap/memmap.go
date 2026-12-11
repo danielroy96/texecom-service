@@ -185,6 +185,8 @@ type Map struct {
 	WirelessDiagnostics Table
 	// Ricochet is where live memory holds each wireless device's state (ricochet.go).
 	Ricochet RicochetLive
+	// Network is where live memory holds the wired keypads' and expanders' status (network.go).
+	Network NetworkLive
 }
 
 // OutputBit is where an output's state arrives: a Connect output location, and its bit there.

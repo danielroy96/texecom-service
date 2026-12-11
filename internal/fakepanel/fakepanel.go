@@ -144,6 +144,7 @@ func New(password string) *Panel {
 		Open: map[int]bool{}, Omitted: map[int]bool{}, Outputs: map[int]byte{}, MessageTime: 10 * time.Second, Power: []byte{0xb0, 0xae, 0xad, 0x1c, 0x01}, // 13.56 V, 252 mA: mains on
 		Now: time.Now, Zone: time.UTC, log: slog.With("component", "fake-panel")}
 	p.ricochetLive()
+	p.networkLive()
 	return p
 }
 
@@ -877,7 +878,20 @@ func Fixture(password string) []byte {
 	binary.LittleEndian.PutUint16(m[0x1FC8:], 2)
 	copy(m[0x3F40:], append([]byte{68, 11, 10, 0}, stamp(26, 2, 2, 17, 58, 26)...))
 	m[alarmLogPointer] = 1
+	m[0x1FCA], m[0x1FCC] = 1, 1 // Confirm Devices: keypad 1 and expander 1
 	return m
+}
+
+// networkLive fills the wired devices' live status (memmap.NetworkLive, from live 0x0F00) as the
+// real panel had it on 2026-12-11: keypad 1 and expander 1 fitted and present, the expander with
+// 4 errors, no volts reported and its aux input low; keypad outputs 1-8 shown on.
+func (p *Panel) networkLive() {
+	copy(p.Live[0x0F00:], []byte{0x32})
+	copy(p.Live[0x0F10:], []byte{0x32})
+	p.Live[0x0F30] = 4
+	copy(p.Live[0x0F40:], []byte{0x09, 0x00, 0x01, 0x00, 0x01, 0x00})
+	p.Live[0x0F5A] = 0xFF
+	p.Live[0x168E] = 0xFF
 }
 
 // ricochetLive fills the live Ricochet records (memmap.RicochetLive: at UDL live 0x2224 and

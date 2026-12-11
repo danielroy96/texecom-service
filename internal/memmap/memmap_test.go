@@ -795,3 +795,38 @@ func TestCommsFromTheFirmware(t *testing.T) {
 		}
 	}
 }
+
+// The lab panel's network status, read on 2026-12-11: keypad 1 and expander 1 fitted, present and
+// confirmed, the expander with 4 errors, no volts reported and its aux input low.
+func TestDecodeNetwork(t *testing.T) {
+	block := make([]byte, memmap.NetworkSpan)
+	block[0x00], block[0x10], block[0x30] = 0x32, 0x32, 4
+	block[0x40], block[0x42], block[0x44] = 0x09, 0x01, 0x01
+	block[0x5A] = 0xFF
+	kout, eout, conf := []byte{0xFF, 0x00}, make([]byte, 16), []byte{0x01, 0x00, 0x01, 0x00}
+	k := memmap.DecodeNetwork(false, 0, block, kout, conf)
+	if !k.Fitted || !k.Present || !k.Confirmed || k.Missing || k.Tamper || k.Errors != 0 || k.Output == nil || !*k.Output || k.Network != 1 || k.Device != 1 {
+		t.Errorf("keypad 1: %+v", k)
+	}
+	if k := memmap.DecodeNetwork(false, 1, block, kout, conf); k.Fitted || k.Present || k.Confirmed {
+		t.Errorf("keypad 2: %+v", k)
+	}
+	e := memmap.DecodeNetwork(true, 0, block, eout, conf)
+	if !e.Fitted || !e.Present || e.Missing || e.Errors != 4 || e.Volts != nil || e.AuxInputLow == nil || !*e.AuxInputLow || e.PSU != nil || len(e.Outputs) != 0 {
+		t.Errorf("expander 1: %+v", e)
+	}
+	// A lost, tampered expander 2 (slot 1) with a PSU and outputs 1 and 3 on.
+	conf[2] = 0x03
+	block[0x4E], block[0x5B], block[0x6B] = 0x02, 174, 0xC0
+	block[0xBC] = 0x02
+	block[0xBF], block[0xCF], block[0xDF] = 0x80|0x01|0x10, 174, 40
+	eout[1] = 0x05
+	e = memmap.DecodeNetwork(true, 1, block, eout, conf)
+	if !e.Missing || !e.Tamper || e.Volts == nil || *e.Volts != 13.6 || *e.AuxInputLow || fmt.Sprint(e.Outputs) != "[1 3]" ||
+		e.PSU == nil || e.PSU.Volts != 13.6 || e.PSU.CurrentMA != 505 || e.PSU.Flags != "A...T" {
+		t.Errorf("expander 2: %+v %+v", e, e.PSU)
+	}
+	if e := memmap.DecodeNetwork(true, 9, block, eout, conf); e.Network != 2 || e.Device != 2 {
+		t.Errorf("slot 9: network %d device %d", e.Network, e.Device)
+	}
+}

@@ -19,11 +19,10 @@ import (
 // Diagnostics (alarm roadmap 05-07): what the keypad's engineer utilities and Wintex's
 // diagnostics show, as far as it's known how to read it.
 //
-// Live status per network device (online, tamper, supply) and per wireless device (signal,
-// battery) lives in parts of the panel's memory that aren't mapped on the Elite 64 yet. Until
-// they are, these say so ("status_mapped": false), serve what is known (the power readings, each
-// device's settings, the event log's tamper, trouble, supervision and battery entries, and zone
-// activity counted from live events), and give the raw bytes that are the best lead.
+// Live status per network device (fitted, present, missing, tamper, errors, outputs, supply)
+// comes from the panel's RAM (memmap.NetworkLive, mapped 2026-12-11); "status_mapped" says
+// whether it could be read. Alongside: the power readings, each device's settings, the event log's
+// tamper and trouble entries, and zone activity counted from live events.
 
 // Log codes about network devices: expander and keypad tampers and trouble, expander low
 // voltage, and the power supply's faults.
@@ -95,7 +94,7 @@ func (s *Server) diagDevices(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	snap := s.panel.Snapshot()
 	out := map[string]any{"power": nil, "keypads": []map[string]any{}, "expanders": []map[string]any{},
-		"status_mapped": false, "config_error": nil, "events": s.recentLog(codesDevices, 20),
+		"status_mapped": false, "status_error": nil, "network": []memmap.DeviceStatus{}, "config_error": nil, "events": s.recentLog(codesDevices, 20),
 		"archive": s.History != nil, "conditions": snap["conditions"]}
 	if p, raw, at := s.panel.Power(); p != nil {
 		var mains any
@@ -107,8 +106,22 @@ func (s *Server) diagDevices(w http.ResponseWriter, r *http.Request) error {
 			"read_at": at.UTC(), "raw": hex.EncodeToString(raw)}
 	}
 	screens := 0
+	status := func(expander bool, n int) any { return nil }
 	if m, err := s.memmap(); err == nil {
 		screens = len(m.WiredKeypads)
+		if decode, err := s.network(ctx, m); err != nil {
+			out["status_error"] = errText(err)
+		} else if decode != nil {
+			out["status_mapped"] = true
+			status = func(expander bool, n int) any { return decode(expander, n-1) }
+			for _, expander := range []bool{false, true} {
+				for slot := range 16 {
+					if d := decode(expander, slot); d.Fitted || d.Present || d.Confirmed {
+						out["network"] = append(out["network"].([]memmap.DeviceStatus), d)
+					}
+				}
+			}
+		}
 	}
 	keypads, err := s.configItems(ctx, "keypads")
 	if err == nil {
@@ -117,7 +130,7 @@ func (s *Server) diagDevices(w http.ResponseWriter, r *http.Request) error {
 		for n := 1; n <= len(expanders); n++ {
 			v := expanders[n]
 			out["expanders"] = append(out["expanders"].([]map[string]any), map[string]any{"number": n,
-				"name": v["name"], "areas": v["areas"], "aux_input": v["aux_input"], "volume": v["volume"], "status": nil})
+				"name": v["name"], "areas": v["areas"], "aux_input": v["aux_input"], "volume": v["volume"], "status": status(true, n)})
 		}
 	}
 	for n := 1; n <= len(keypads); n++ {
@@ -128,11 +141,43 @@ func (s *Server) diagDevices(w http.ResponseWriter, r *http.Request) error {
 		}
 		out["keypads"] = append(out["keypads"].([]map[string]any), map[string]any{"number": n, "name": name,
 			"areas": v["areas"], "volume": v["volume"], "options": v["options"],
-			"screen": n <= screens, "known": name != "" || n <= screens, "status": nil})
+			"screen": n <= screens, "known": name != "" || n <= screens, "status": status(false, n)})
 	}
 	out["config_error"] = errText(err)
 	writeJSON(w, http.StatusOK, out)
 	return nil
+}
+
+// network reads the wired devices' live status (memmap.NetworkLive) and returns a decoder for a
+// keypad's or expander's slot, or nil when the map has no such table.
+func (s *Server) network(ctx context.Context, m *memmap.Map) (func(expander bool, slot int) memmap.DeviceStatus, error) {
+	nl := m.Network
+	if nl.Base == 0 {
+		return nil, nil
+	}
+	block, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, nl.Base, memmap.NetworkSpan)
+	if err != nil {
+		return nil, err
+	}
+	kout, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, nl.KeypadOutputs, 2)
+	if err != nil {
+		return nil, err
+	}
+	eout, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, nl.ExpanderOutputs, 16)
+	if err != nil {
+		return nil, err
+	}
+	conf, err := s.mem.ReadRaw(ctx, link.Normal, udl.Config, nl.Confirmed, 4)
+	if err != nil {
+		return nil, err
+	}
+	return func(expander bool, slot int) memmap.DeviceStatus {
+		outs := kout
+		if expander {
+			outs = eout
+		}
+		return memmap.DecodeNetwork(expander, slot, block, outs, conf)
+	}, nil
 }
 
 // lastByZone is the newest archived entry per zone (the entry's parameter) among these codes.
