@@ -253,6 +253,14 @@ func systemOptions() Resource {
 		{Key: "modem_level", Label: "Modem level", Kind: Enum, Base: 0x107F, Size: 1, Status: Verified, ReadOnly: true, // read at the keypad (00)
 			Options: []Option{{2, "+4 dB"}, {1, "+2 dB"}, {0, "0 dB"}, {7, "-2 dB"}, {6, "-4 dB"}, {5, "-6 dB"}, {4, "-8 dB"}, {3, "-10 dB"}},
 			Section: "Communications", Ref: "System options 7", Help: "The Com2400 modem's level."},
+		// Global Options 4, Monitor Hardware (firmware 0xC49DC, read in Ghidra 2026-12-11): one byte,
+		// 0x1A71, with the screen's seven flags " P A O B A L B" as bits 0-6 (0 toggles them all).
+		// 7F here: everything monitored, the factory default.
+		{Key: "monitor_hardware", Label: "Monitor hardware", Kind: Bitmask, Base: 0x1A71, Size: 1, Status: Inferred,
+			Section: "Monitor hardware", Ref: "Monitor hardware",
+			Options: []Option{{1, "ATS path faults"}, {2, "Power failure"}, {3, "Power outputs and charger"}, {4, "Bell tamper"},
+				{5, "Aux tamper and fault"}, {6, "Panel lid tamper"}, {7, "Battery faults"}},
+			Help: "The hardware faults the panel watches for. One that's off is never reported, so leave them all on unless the hardware isn't fitted."},
 	}}
 }
 

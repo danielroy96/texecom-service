@@ -138,6 +138,21 @@ func zones() Resource {
 			Section: "Device", When: &Condition{"wireless", true},
 			Options: []Option{{0, "Always awake"}, {1, "Hybrid"}, {2, "Auto"}},
 			Help:    "How the wireless device reports. Always awake (contacts) and Auto (motion sensors) are confirmed; Hybrid isn't yet."},
+		// Custom Alarm zones (type 19) have an attributes screen of their own, " I B M C W" (V6.06.03
+		// firmware, Zone Setup at 0xCF1C3, read in Ghidra 2026-12-11): flag n is bit n+2 of the chime
+		// byte, above chime (bits 0-1) and remote test (bit 2).
+		{Key: "custom_attributes", Label: "Custom alarm attributes", Kind: Bitmask, Base: 0x050, Stride: 1, Size: 1, Mask: 0xF8,
+			Status: Inferred, Section: "Attributes", When: &Condition{"type", 19},
+			Options: []Option{{4, "Internal"}, {5, "Bell/strobe"}, {6, "Monitor 24 hr"}, {7, "Enable comms"}, {8, "Warning required"}},
+			Help: "What a Custom alarm zone does. Internal: the internal sounders. Bell/strobe: the external bell and strobe. Monitor 24 hr: even when unarmed. " +
+				"Enable comms: reported to the alarm receiving centre. Warning required: a warning when it's still active after the Warning delay."},
+		// The seismic screen (" S R T D", firmware 0xCF2BF): flags 1-4 are bits 4-7 of 0x5BAC + zone,
+		// for Custom Alarm zones (copying a zone copies the byte only for type 19). The factory
+		// defaults clear it.
+		{Key: "seismic", Label: "Seismic attributes", Kind: Bitmask, Base: 0x5BAC, Stride: 1, Size: 1, Mask: 0xF0,
+			Status: Inferred, Section: "Attributes", When: &Condition{"type", 19},
+			Options: []Option{{5, "Seismic zone"}, {6, "Reference seismic"}, {7, "Twin seismic"}, {8, "Deb. seismic"}},
+			Help:    "For seismic (vault and safe) detectors on a Custom alarm zone, timed by Seismic timers 1 to 3. The keypad's names are short: what Deb. stands for isn't known."},
 	}}
 }
 
@@ -170,22 +185,35 @@ func areasResource() Resource {
 			"Starts when an entry delay runs out, with an internal alarm. If nobody disarms before it ends, a full intruder alarm follows.")),
 		verified(timer("comms_delay", "Comms delay", 0x0D08, 2, "s", "Delays",
 			"The wait between an intruder alarm and reporting it to the alarm receiving centre.")),
-		// Not on the keypad's area timers page on V6.06 (it wraps after part bell delay), so still a guess.
-		timer("confirm_pa_time", "Confirm PA timer", 0x0D38, 2, "min", "Delays",
-			"After a panic alarm, a second PA (or a tamper) in the same area within this time raises a confirmed PA alarm."),
+		// There's no area Confirm PA timer: the firmware lists it as a system timer (Conf PA Timer,
+		// System timers 34), and 0x0D38, once guessed for it, holds the arm suites' areas.
 		verified(timer("bell_delay", "Bell delay", 0x0CC8, 2, "min", "Bells",
 			"The wait between an intruder alarm and the external bell starting. Used when System config option 05 is Area bell time.")),
 		verified(timer("bell_duration", "Bell duration", 0x0CE8, 2, "min", "Bells",
 			"How long the external bell sounds after an intruder alarm. Used when System config option 05 is Area bell time.")),
 		verified(timer("part_bell_delay", "Part arm bell delay", 0x1830, 2, "s", "Bells",
 			"When part armed: the wait between an intruder alarm and the external bell, while the internal sounders warn.")),
+		// Area Programming 7, Time Arm Areas (firmware 0xCDE10, read in Ghidra 2026-12-11): " Area @ Armed
+		// by / timer % 12345678", a byte per area from 0x0E28 (room for 16 areas), bit n-1 = control
+		// timer n; toggling to " and Disarm @ by" edits the byte 0x10 on. 00 for A-D here.
+		{Key: "time_arm", Label: "Armed by control timers", Kind: Bitmask, Base: 0x0E28, Stride: 1, Size: 1, Status: Inferred,
+			Section: "Time arming", Options: controlTimerOptions(),
+			Help: "The control timers that arm this area when they turn on."},
+		{Key: "time_disarm", Label: "Disarmed by control timers", Kind: Bitmask, Base: 0x0E38, Stride: 1, Size: 1, Status: Inferred,
+			Section: "Time arming", Options: controlTimerOptions(),
+			Help: "The control timers that disarm this area when they turn off."},
 	}}
 }
 
+// controlTimerOptions are the Elite 64's 4 control timers, as bits (the firmware's screens show 8).
+func controlTimerOptions() []Option {
+	return []Option{{1, "Control timer 1"}, {2, "Control timer 2"}, {3, "Control timer 3"}, {4, "Control timer 4"}}
+}
+
 // suites are the area arm suites (INS176 5.2: 4 on a 48 or 64). Text and arm mode were checked at
-// the keypad on suite 4 (2026-12-06, docs/memory-map.md). Which areas each suite arms isn't mapped:
-// the keypad shows every suite with no areas, its editor didn't add one (No, a digit, Yes saved
-// nothing), and 0x1850 (`0800` for each suite) doesn't match.
+// the keypad on suite 4 (2026-12-06, docs/memory-map.md). Which areas each suite arms came from the
+// firmware (2026-12-11): Area Arm Suites (0xCDCC0) reads and writes 2 bytes at 0x0D38 + 2 × suite,
+// an area mask, all 00 here, as the keypad shows. (0x1850, `0800` for each suite, is something else.)
 func suites() Resource {
 	return Resource{Key: "suites", Label: "Arm suites", Count: 4, First: 1, Fields: []Field{
 		// "a" in suite 4's Suite Arm Text wrote 0x0618.
@@ -196,6 +224,9 @@ func suites() Resource {
 		{Key: "arming_mode", Label: "Suite arm mode", Kind: Enum, Base: 0x0DC8, Stride: 1, Size: 1, Status: Verified,
 			Section: "Suite", Options: []Option{{0, "Entry/Exit"}, {1, "Exit terminator"}, {2, "Timed exit"}, {3, "Instant"}, {4, "Deferred"}},
 			Help: "How the suite arms: once the entry/exit door closes (Entry/Exit), once the exit button is also pressed (Exit terminator), when the exit delay runs out (Timed exit), straight away (Instant), or like timed exit but restarted by activity off the exit route (Deferred)."},
+		{Key: "areas", Label: "Suite areas", Kind: Bitmask, Base: 0x0D38, Stride: 2, Size: 2, Status: Inferred,
+			Section: "Suite", Options: areas(4),
+			Help: "The areas the suite arms together. None: the suite isn't set up."},
 	}}
 }
 
@@ -292,6 +323,13 @@ func users() Resource {
 			Section: "Options", Options: []Option{{1, "Control timer 1"}, {2, "Control timer 2"}, {3, "Control timer 3"},
 				{4, "Control timer 4"}, {5, "Tag (custom output 2A)"}, {6, "Code (custom output 2B)"}},
 			Help: "The user's code and tag don't work while any of these control timers is on. Tag and Code: only the tag, or only the code, while that custom output stage is on."},
+		// The user record includes 2 bytes at 0x18B0 + 2 × user (restored and copied with it). The
+		// firmware's door code (0xFA7EA, read in Ghidra 2026-12-11) takes the door from the keypad or
+		// expander a code was entered at, (network - 1) × 8 + (device - 1), and opens it only if that
+		// bit is set here. All 00 on this panel (no door strikes).
+		{Key: "doors", Label: "Door control", Kind: Bitmask, Base: 0x18B0, Stride: 2, Size: 2, Status: Inferred,
+			Section: "Options", Options: doorOptions(),
+			Help: "For users with Door strike: the doors their code opens, named by the keypad or expander the code is entered at."},
 		// Seen on 2026-12-05: saving Standard on user 5 at the keypad wrote 0x5AE9 00 -> 03. Read-only: it
 		// only records what the keypad was last told; the options above are what count.
 		{Key: "type_chosen", Label: "Type last chosen at the keypad", Kind: Enum, Base: 0x5AE4, Stride: 1, Size: 1,
@@ -299,6 +337,16 @@ func users() Resource {
 			Options: []Option{{0, "Never chosen"}, {2, "Manager"}, {3, "Standard"}, {255, "Fixed (engineer, master)"}},
 			Help:    "The user type last picked on the keypad's Setup Users menu. 0 means it was never picked there."},
 	}}
+}
+
+// doorOptions are the doors a user may open: one per network device, network 1 devices 1-8 then
+// network 2 devices 1-8.
+func doorOptions() []Option {
+	out := make([]Option, 0, 16)
+	for i := range 16 {
+		out = append(out, Option{i + 1, "Network " + strconv.Itoa(i/8+1) + " device " + strconv.Itoa(i%8+1)})
+	}
+	return out
 }
 
 // userType names the manual's user types from their options (INS176 "User Functions and

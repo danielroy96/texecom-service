@@ -323,7 +323,7 @@ func TestDerivedAndBankedFields(t *testing.T) {
 		t.Errorf("user 2 %v", v)
 	}
 	_, outs := r.get(t, "/v1/config/outputs")
-	if items := outs["items"].([]any); len(items) != 30 || items[0].(map[string]any)["values"].(map[string]any)["function"] != "Area: Bell SAB" {
+	if items := outs["items"].([]any); len(items) != 102 || items[0].(map[string]any)["values"].(map[string]any)["function"] != "Area: Bell SAB" {
 		t.Errorf("outputs %v", items[0])
 	}
 	if code, _ := r.call(t, "PATCH", "/v1/config/users/2", map[string]any{"values": map[string]any{"type": "Master"}}, token); code == 200 {

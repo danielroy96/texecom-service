@@ -75,6 +75,14 @@ func ricochetTypes() []Option {
 //
 // Every output field is verified but read-only: outputs switch real things (panel output 1 is
 // the bell), so the app doesn't change them.
+//
+// The firmware's output editor (System Outputs, 0xD09B4, read in Ghidra 2026-12-11) handles every
+// bank alike, from three tables (count, records and attributes by bank, at 0xA028C, 0xA030C and
+// 0xA0324): panel 2 at 0x11B0, digi 8 at 0x11D0, digi channels 16 at 0x1430 (9-16 at 0x5A00), "Pin"
+// outputs 8 at 0x1450, keypads 4 at 0x13F0, expanders 64 at 0x11F0 (8 a device), custom outputs 1-4
+// 8 each at 0x1980, 0x19A0, 0x0B40 and 0x0B60, and X-10 8 at 0x1B20. It reads and writes each
+// record's areas as 2 bytes (+2), so the fourth byte is the high areas (13-16). The banks added
+// then go after the first five, so the outputs' numbering stays as it was.
 var outputBanks = []struct {
 	label    string
 	base     int
@@ -82,12 +90,24 @@ var outputBanks = []struct {
 	first    int // the number of the bank's first output in its label (0: 1)
 	attrs    int // the attributes table, or 0 for the record's fourth byte
 	location int
+	per      int // outputs per device (expanders): the label then gives the device and output
 }{
-	{"Panel output", 0x11B0, 2, 0, 0x1470, 0},
-	{"Digi output", 0x11D0, 8, 0, 0x1478, 1},
-	{"Keypad output", 0x13F0, 4, 0, 0x1500, -1},
-	{"Digi channel", 0x1430, 8, 1, 0x1510, 2},
-	{"Digi channel", 0x5A00, 8, 9, 0x5A20, 3},
+	{"Panel output", 0x11B0, 2, 0, 0x1470, 0, 0},
+	{"Digi output", 0x11D0, 8, 0, 0x1478, 1, 0},
+	{"Keypad output", 0x13F0, 4, 0, 0x1500, -1, 0},
+	{"Digi channel", 0x1430, 8, 1, 0x1510, 2, 0},
+	{"Digi channel", 0x5A00, 8, 9, 0x5A20, 3, 0},
+	// From the firmware's tables. The firmware's name for this bank is just "Pin"; this panel has
+	// 8 set (Fire, PA and so on, the factory's), so probably a communicator's input pins.
+	{"Pin output", 0x1450, 8, 0, 0x1518, -1, 0},
+	// 8 a device; the first three blocks, for the Elite 64's three expanders (the table has room for 8).
+	{"Expander", 0x11F0, 24, 0, 0x1480, -1, 8},
+	// Each custom output is up to 8 output types combined (the keypad's "CUS 1,# O/P").
+	{"Custom output 1 type", 0x1980, 8, 0, 0x19C0, -1, 0},
+	{"Custom output 2 type", 0x19A0, 8, 0, 0x19C8, -1, 0},
+	{"Custom output 3 type", 0x0B40, 8, 0, 0x0B80, -1, 0},
+	{"Custom output 4 type", 0x0B60, 8, 0, 0x0B88, -1, 0},
+	{"X-10 output", 0x1B20, 8, 0, 0x1B40, -1, 0},
 }
 
 // outputBits is where each output's on/off comes in Connect's OUTPUT messages, by item.
@@ -111,7 +131,11 @@ func outputs() Resource {
 	for _, b := range outputBanks {
 		first := max(b.first, 1)
 		for i := range b.count {
-			names = append(names, b.label+" "+strconv.Itoa(first+i))
+			if b.per > 0 {
+				names = append(names, b.label+" "+strconv.Itoa(i/b.per+1)+" output "+strconv.Itoa(i%b.per+1))
+			} else {
+				names = append(names, b.label+" "+strconv.Itoa(first+i))
+			}
 			addrs = append(addrs, b.base+4*i)
 			if b.attrs != 0 {
 				attrs = append(attrs, b.attrs+i)

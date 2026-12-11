@@ -619,6 +619,71 @@ func TestRemainingSettingsMatchTheKeypad(t *testing.T) {
 	}
 }
 
+// The settings mapped from the panel firmware's keypad menus (V6.06.03, read in Ghidra on
+// 2026-12-11, docs/memory-map.md "Firmware"), decoded from bytes laid out as its editors write them.
+func TestSettingsFromTheFirmware(t *testing.T) {
+	mem := make([]byte, 0x8000)
+	mem[0x0D3E] = 0x05                            // suite 4: areas A and C
+	mem[0x0E29] = 0x09                            // area B armed by control timers 1 and 4
+	mem[0x0E3A] = 0x02                            // area C disarmed by control timer 2
+	mem[0x1A71] = 0x7F                            // monitor hardware: all seven, the factory default
+	mem[0x0050+39] = 0xA9                         // zone 40: chime 1, Internal, Enable comms, Warning required
+	mem[0x5BAC+39] = 0x30                         // zone 40: seismic zone, reference seismic
+	mem[0x18B0+2*5], mem[0x18B1+2*5] = 0x01, 0x80 // user 5: doors 1.1 and 2.8
+	for _, c := range []struct {
+		res, key string
+		number   int
+		want     any
+	}{
+		{"suites", "areas", 4, []int{1, 3}},
+		{"suites", "areas", 1, []int{}},
+		{"areas", "time_arm", 2, []int{1, 4}},
+		{"areas", "time_disarm", 3, []int{2}},
+		{"system_options", "monitor_hardware", 1, []int{1, 2, 3, 4, 5, 6, 7}},
+		{"zones", "chime", 40, 1},
+		{"zones", "custom_attributes", 40, []int{4, 6, 8}},
+		{"zones", "seismic", 40, []int{5, 6}},
+		{"users", "doors", 5, []int{1, 16}},
+	} {
+		if got := decode(t, mem, c.res, c.key, c.number); fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("%s %d %s = %v, want %v", c.res, c.number, c.key, got, c.want)
+		}
+	}
+	// Custom alarm attributes and seismic only apply to Custom alarm zones.
+	for _, key := range []string{"custom_attributes", "seismic"} {
+		if _, f := field(t, "zones", key); f.When == nil || f.When.Field != "type" || f.When.Equals != 19 {
+			t.Errorf("%s applies %v", key, f.When)
+		}
+	}
+	// The area Confirm PA timer was a guess at 0x0D38, which is the suites' areas.
+	if r, _ := memmap.Elite64.Resource("areas"); func() bool { _, ok := r.Field("confirm_pa_time"); return ok }() {
+		t.Error("areas still has confirm_pa_time")
+	}
+	// The output banks from the firmware's tables, after the first five so the numbering stays.
+	r, f := field(t, "outputs", "function")
+	if r.Count != 102 || r.Names[29] != "Digi channel 16" || r.Names[30] != "Pin output 1" ||
+		r.Names[38] != "Expander 1 output 1" || r.Names[61] != "Expander 3 output 8" ||
+		r.Names[62] != "Custom output 1 type 1" || r.Names[94] != "X-10 output 1" {
+		t.Errorf("outputs: %d %q", r.Count, r.Names)
+	}
+	for i, want := range map[int]int{30: 0x1450, 38: 0x11F0, 46: 0x1210, 62: 0x1980, 70: 0x19A0, 78: 0x0B40, 86: 0x0B60, 94: 0x1B20} {
+		if f.Addr(i) != want {
+			t.Errorf("output %d (%s) at %#x, want %#x", i+1, r.Names[i], f.Addr(i), want)
+		}
+	}
+	_, attrs := field(t, "outputs", "attributes")
+	if attrs.Addr(31) != 0x1519 || attrs.Addr(39) != 0x1481 || attrs.Addr(101) != 0x1B47 {
+		t.Errorf("attributes at %#x %#x %#x", attrs.Addr(31), attrs.Addr(39), attrs.Addr(101))
+	}
+	// None of it can be written until it's checked at the keypad.
+	for _, k := range [][2]string{{"suites", "areas"}, {"areas", "time_arm"}, {"system_options", "monitor_hardware"},
+		{"zones", "custom_attributes"}, {"zones", "seismic"}, {"users", "doors"}} {
+		if _, f := field(t, k[0], k[1]); f.Writable() {
+			t.Errorf("%s.%s is writable", k[0], k[1])
+		}
+	}
+}
+
 func TestDecodeRicochet(t *testing.T) {
 	// The lab's contact and a PIR as read on 2026-12-09.
 	st, ok := memmap.DecodeRicochet(0, []byte{0x21, 0x22, 0x02, 0x00, 0x00, 0x2e, 0x4a},

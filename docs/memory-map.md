@@ -14,6 +14,7 @@ it over Connect. See the end of this page.
 | **verified** | Checked on this panel: changed at the keypad and diffed, or matched against Connect. Can be written (when `gateway.writes` is on). |
 | **verified, read-only** | Read at the keypad and matched, in a layout that neighbouring changed fields prove, but deliberately not changed (no-touch settings such as the bell type or engineer access), or changed but held back from the app (users' permissions, outputs). The app can't write them (`ReadOnly`). |
 | **decoded** | Address and layout certain, and the values decode consistently with the manual (INS176) and this panel's settings, without a change to prove it. Shown read-only in the dashboard. |
+| **firmware** | Read from the code that edits it in the panel firmware (its keypad menu), and consistent with this panel's bytes, but not changed at the keypad to prove it. Shown read-only in the dashboard. |
 | **located** | We know which menu the bytes belong to, but not each field. Not in the dashboard. |
 | **unknown** | Holds data; meaning not known. |
 
@@ -29,7 +30,7 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
 | 0x000 | 1 × 64 | Zone type | verified |
-| 0x050 | 1 × 64 | Chime (off, chime 1–3) in bits 0–1; bit 2 Remote test | verified (remote test 2026-12-06) |
+| 0x050 | 1 × 64 | Chime (off, chime 1–3) in bits 0–1; bit 2 Remote test; bits 3–7 a Custom Alarm zone's attributes (" I B M C W": internal, bell/strobe, monitor 24 hr, enable comms, warning required) | verified (remote test 2026-12-06); custom attributes firmware (2026-12-11) |
 | 0x0A0 | 1 × 64 | Areas (bitmask A–D) | verified |
 | 0x0F0 | 1 × 64 | Wiring (low nibble), bit 7 = Ricochet; on wireless zones the low nibble is the device mode | verified (Hybrid mode decoded) |
 | 0x140 | 2 × 64 | Attributes 1 and 2 | verified |
@@ -37,7 +38,8 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | 0x1E0 | 1 × 80 | Zone group (0 none, 1–4) | verified (2026-12-06) |
 | 0x230 | 16 × 8 | PC output text (4 used on the 64) | verified (2026-12-06) |
 | 0x2B0–0x5E7 | | All FF: perhaps seismic settings | located |
-| 0x768, 0x5BAC | | Per-zone tables, all zeros | located |
+| 0x5BAC | 1 × 64 | Seismic attributes of a Custom Alarm zone, bits 4–7 (" S R T D": seismic zone, reference, twin, "Deb."); copied with a zone only when its type is 19 | firmware (2026-12-11; all 00 here) |
+| 0x768 | | Per-zone table, all zeros | located |
 
 ## Areas (4; tables sized for 16)
 
@@ -50,11 +52,12 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | 0x0D08 | 2 × 16 | Comms delay (s) | verified (2026-12-05) |
 | 0x0D28 | 1 × 16 | Arming mode, 0-based in the manual's order: 0 = Entry/Exit (four set, the rest FF) | verified (2026-12-05) |
 | 0x1830 | 2 × 16 | Part arm bell delay (s; four set, the rest FF) | verified (2026-12-05) |
-| 0x0D38 | 2 × 4 | Confirm PA timer: not on the keypad's area timers page on V6.06 | decoded |
+| 0x0D38 | 2 × 4 | Arm suite areas: an area mask per suite (all 00, as the keypad shows). Once taken for an area Confirm PA timer, which doesn't exist: it's System timers 34 | firmware (2026-12-11) |
+| 0x0E28, 0x0E38 | 1 × 16 each | Time Arm Areas: the control timers (bit n − 1 = timer n) that arm (0x0E28) and disarm (0x0E38) each area. 00 for A–D, FF beyond | firmware (2026-12-11) |
 | 0x0DD8 | 2 × 42 | Area options 00–39 (and two more): an area mask each, area A = bit 0. Remote arm/disarm, panel speaker and bell output for every area; panel, bell and aux tampers for A | verified (2026-12-05), except 00, 03–07, 22, 26, 34. The firmware's Connect arm and disarm commands use 03 (0x0DDE) and 04 (0x0DE0) as the areas they may act on |
 | 0x05E8 | 16 × 4 | Arm suite text (blank) | verified (2026-12-06) |
 | 0x0DC8 | 1 × 4 | Suite arm modes, the areas' arming mode order (all 2, Timed Exit) | verified (2026-12-06) |
-| 0x0C00–0x0C1B, 0x1850 | | Perhaps suite areas and time-arm areas. 0x1850 (`0800` for each suite) doesn't match the keypad, which shows every suite with no areas | located |
+| 0x0C00–0x0C1B, 0x1850 | | 0x1850 is `0800` for each suite; not suite areas (those are at 0x0D38) | unknown |
 
 **Area Options, checked at the keypad, 2026-12-05.** Area Programming → Area Options (item 5)
 shows one option a screen, the label on line 1 and its areas on line 2 ("A..D"); Down steps to the
@@ -99,7 +102,7 @@ arm suites resource until they're found. The keypad lists the area timers Exit, 
 | 0x4352 | 2 × 50 | Options 1 (A D O R a d Y F) and Options 2 (U E D V S R C O) | verified (2026-12-05), read-only |
 | 0x43B6 | 1 × 50 | User config (C Z T S U E A N) | verified (2026-12-05), read-only |
 | 0x43E8 | 1 × 50 | Locked by timer: control timers 1–4 (bits 0–3), then T and C (by the manual's order). User 4 has C | verified (2026-12-06), read-only |
-| 0x18B0 | 2 × 50 | Door control? (all zero). The firmware treats it as part of the user record (restored and copied with it) | located |
+| 0x18B0 | 2 × 50 | Door control: the doors the user's code opens, bit (network − 1) × 8 + (device − 1) for the keypad or expander the code is entered at (the door code at 0xFA7EA checks it). All 00. Part of the user record (restored and copied with it) | firmware (2026-12-11) |
 | 0x5E49 | 3 × 8 | A second code table, all unprogrammed (`FF EE DD`): probably the banned-code list. Read from 0x5E4A each entry shows as `EE DD FF`, so the entries start a byte earlier than first thought; the protected range now starts at 0x5E49 | located, **secret** |
 | 0x5AE4 | 1 × 50 | The user type last chosen at the keypad: `FF` for users 0 and 1, `02` Manager, `03` Standard, `00` never chosen (user 4, set up as Standard). Saving a type writes it along with that type's options and config | verified, read-only (2026-12-05; `type_chosen`) |
 
@@ -226,9 +229,17 @@ a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Co
 | 0x1510 | 1 × 8 | Digi channels 1–8: attributes | addresses checked (2026-12-05) |
 | 0x5A00 | 4 × 8 | Digi channels 9–16: type, group, areas (9 Tamper Alarm, 10 Mains Power Off, 11–16 not used) | addresses checked (2026-12-05) |
 | 0x5A20 | 1 × 8 | Digi channels 9–16: attributes | addresses checked (2026-12-05) |
-| 0x1450, 0x1518 | 4 × 8, 1 × 8 | Near-copies of channels 1–8 and their attributes, once taken for channels 9–16: perhaps RedCARE pins | located |
-| 0x11F0–0x12EF | 4 × 64 | Repeating 8-output blocks: probably expander outputs or RedCARE pins | located |
-| 0x1980–0x19CF, 0x5A00 | | Custom outputs, X-10, more output settings | located |
+| 0x1450, 0x1518 | 4 × 8, 1 × 8 | "Pin" outputs (the firmware's only name for them) and their attributes: 8 set to the factory's Fire, PA and so on, so probably a communicator's input pins | firmware (2026-12-11) |
+| 0x11F0, 0x1480 | 4 × 64, 1 × 64 | Expander outputs, 8 a device (the first three set to the factory's), and their attributes | firmware (2026-12-11) |
+| 0x1980, 0x19A0, 0x0B40, 0x0B60 | 4 × 8 each | Custom outputs 1–4: up to 8 output types each ("CUS 1,# O/P"); attributes at 0x19C0, 0x19C8, 0x0B80, 0x0B88. Custom output 1's first record is `02 0a`: group 10 isn't one of the keypad's | firmware (2026-12-11) |
+| 0x1B20, 0x1B40 | 4 × 8, 1 × 8 | X-10 outputs and their attributes (all blank) | firmware (2026-12-11) |
+
+**The firmware's output editor** (System Outputs, 0xD09B4) handles every bank alike, from three
+tables in flash indexed by the menu item: counts at 0xA028C, record addresses at 0xA030C and
+attribute addresses at 0xA0324 (2 panel, 8 digi, 16 digi channels, 8 pins, 4 keypad, 64 expander, 8
+× 4 custom, 8 X-10; digi channels 9–16 come from 0xA033A, 0x5A00). It reads and writes a record's
+areas as two bytes (+2), so each record's fourth byte is areas 13–16. Zone group outputs aren't a
+bank: they're any output set to group 3 (Zone), type = the zone group.
 
 **The rest, checked at the keypad, 2026-12-06** (alarm roadmap 11), the panel disarmed and
 everything set back (the snapshot after logging off matched the one before):
@@ -254,7 +265,8 @@ everything set back (the snapshot after logging off matched the one before):
   editing (">*...<", where a digit didn't toggle an area) wasn't worked out; Menu left it unsaved.
   Suites stay unmapped (roadmap 17). Ricochet Hybrid device mode, wireless device IDs (only shown in
   the learn and delete menu), the SMS numbers, the area Confirm PA timer (no keypad screen) and the
-  user type (derived) stay as they were.
+  user type (derived) stay as they were. (2026-12-11: suite areas came from the firmware, at
+  0x0D38, which also showed the area Confirm PA timer doesn't exist.)
 
 **System Config and System Options, checked at the keypad, 2026-12-05** (alarm roadmap 11).
 Global Options → System Config (item 1) shows "Configuration NN" and the current choice in words;
@@ -333,7 +345,7 @@ as the one before (38 and 46).
 | 0x1F80 | 16 × 4 | Custom output text | verified (2026-12-06: 1 and 2 changed) |
 | 0x1080 | 16 × 4 | Control timers: a on, a off (hhmm as a 16-bit number), a on days, a off days, b on, b off, b on days, b off days (bit 0 Sunday … bit 6 Saturday, bit 7 Holidays), 4 bytes not seen to change. 0x10C0–0x10FF zero: room for 8 | verified (2026-12-06) |
 | 0x17F0, 0x5A2E | 2 × 8, 2 × 16 | Holiday dates 1–8 and 9–24: (year − 2000) << 9 \| month << 5 \| day, little-endian; 0 unset | verified (2026-12-06) |
-| 0x1A71 | 1 | `7f`: fits Monitor Hardware's seven flags (all monitored), but it's on the no-touch list, so not changed | located |
+| 0x1A71 | 1 | Monitor Hardware (Global Options 4, editor 0xC49DC): bits 0–6 = " P A O B A L B", ATS path faults, power failure, power outputs/charger, bell tamper, aux tamper/fault, panel lid tamper, battery faults; `7f`, all monitored. On the no-touch list, so not changed | firmware (2026-12-11) |
 | 0x1698 | 4 | All FF | unknown |
 | | | Language and country code | not found yet |
 
@@ -366,6 +378,15 @@ steps of 8 ms (shown "x8mSec").
 | 0x7090–0x7537 | | ComIP / ComWiFi / 4G and DualCom: an IP address and port, APNs, account | located |
 | 0x72C4 | 16 | Module PINs | **secret** |
 | 0x1B80–0x1F6C, 0x5D81, 0x5FFA | | Reporting code tables (Contact ID and SIA codes per event) | decoded as tables, not shown |
+
+**Which UDL/Digi Options screen edits what** (the menu's editors in the firmware, 2026-12-11; each
+field still to decode): Program Digi (0xC7F9E) 0x0D58 (area accounts), 0x5C65+, 0x5C95+, 0x5CA2+;
+Digi Options (0xC8FC4) 0x1580; Connect App (0xD4658) 0x1580, 0x1582+, 0x1598+, 0x5CA2+, 0x5CB0+,
+0x5CE4+; Setup Modules (0xC993C) 0x1591; Com Port Setup (0xC64E0) 0x0A60, 0x0A70, 0x5A4E, 0x5A4F,
+0x5A5F; DualCom Inside (0xC5D88) 0x159E; UDL Options (0xC78A4) 0x1620+, 0x1668–0x167A (secret).
+The menu's items, from text entry 0x4830: Reset Digi?, Start Test Call, MSN/Pre-Dial No., Program
+Digi, Connect App, Digi Options, UDL Options, Area Accounts, Setup Modules, Com Port Setup, DualCom
+Inside, Monitor Mode.
 
 ## Logs and housekeeping
 
@@ -458,6 +479,20 @@ calls in the listing. What it showed:
   All blank on this panel, so the feature isn't in use. How it's set up isn't known.
 - **Blank and not placed**: 0x5400 (4 × 50, FF): nothing in the firmware reads it by a fixed
   address.
+- **The keypad menus (2026-12-11)**, which give the remaining settings without touching the panel.
+  Each menu is a state function that shows its title (`JSR 0xC240C; ADD.W #title,R0`) and item n's
+  name (`JSR 0xC23DA; ADD.W #first,R0`, entries 17 bytes apart in the language block), then on Yes
+  jumps through a `JMPI.W` table of 16-bit offsets from the `JMPI` itself; each case stores the
+  item's editor in the state (`MOV.W #lo,0x2[A0]; MOV.W #bank,0x4[A0]`, bytes `75 C8 02 lo hi 75
+  C8 04 bank 00`). The main engineer menu is 0xC1F96 (items from text 0x4599: Zone Setup 0xCEB9E,
+  Area Programming 0xC4C76, Global Options 0xC4B00, Keypad Setup 0xD1540, Expander Setup 0xD0E1E,
+  System Outputs 0xC493A, UDL/Digi Options 0xC59EE, Setup Users 0xCA140, Engineer Utils 0xC5680,
+  Part Arm Zones 0xC34DA). The editors read and write config through 0xB78EE (byte), 0xB790A
+  (write byte), 0xBBFAA and 0xBBFDE (2 bytes), 0xB7942/0xB7920 and the others above, with the UDL
+  address in R1, so an editor's addresses are the constants it adds to R1. `~/ghidra_scripts`
+  has the helpers (`RangeM16C.java` lists an address range; `menus.py` decodes a menu's items and
+  editors from the image). Part Arm Zones edits the zone attributes at 0x140 (the Part n omit bits),
+  so "Alter Part Arms" needs nothing new.
 
 What's set on this panel but not in the app (2026-12-07; every config byte that isn't blank, isn't in
 a resource and isn't a secret, sorted by what the firmware does with it):
@@ -467,9 +502,9 @@ a resource and isn't a secret, sorted by what the firmware does with it):
   (0x0A60–0x0B3F, 0x5A4F–0x5AE0, 0x5C65–0x5CE6, 0x7090–0x7530). The panel isn't monitored, so they're
   probably factory values.
 - Outputs: the repeating 8-output blocks (0x11F0–0x12DA), digi channels 9–16 (0x1450), custom outputs
-  (0x1980–0x19CF).
+  (0x1980–0x19CF). (All in the app since 2026-12-11: expander, pin and custom outputs; above.)
 - Devices: devices on the network (0x0998), expander settings
   (0x0F56–0x100F, 0x1A80).
-- Suites: 0x1850 (`0800` per suite).
+- Suites: 0x1850 (`0800` per suite). (Suite areas turned out to be at 0x0D38.)
 - Everything else that isn't blank is a default for an item this panel doesn't have (above), a log,
   or the diagnostic ring at 0x7800.
