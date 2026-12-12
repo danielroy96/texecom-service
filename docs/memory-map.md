@@ -552,21 +552,25 @@ calls in the listing. What it showed:
     19200 for BRG 77 on f1, and the dialler's FSK tone comes out at 1070 Hz. TA2 (reload 23999,
     vector 23, 0xBC5C4) is a 1 ms tick. TA0 counts f/64 (TACS0 = 0x0B) to 37500 (vector 21,
     0xBC030): a 100 ms tick that paces the main loop's timed work (flag RAM 0x38D0 bit 0).
-  - *The engine.* Inside the 1 ms interrupt, 0xBC7CD–0xBC98A plays the sound mask in RAM 0x392D on
+  - *The engine.* Inside the 1 ms interrupt, on every fourth run of it (RAM 0x392A counts them;
+    `& 3 == 3` at 0xBC742), so every 4 ms, 0xBC7CD–0xBC98A plays the sound mask in RAM 0x392D on
     TA3, which runs as 8-bit PWM. The low byte is n (RAM 0x10E2) and sets the pitch:
     24 MHz / (255 × (n + 1)). The high byte is the pulse width out of 255, from RAM 0x3929: the
-    volume. n = 0 means silence, and a mask of 0 stops TA3. RAM 0x392E is a 1 ms step counter and
+    volume. n = 0 means silence, and a mask of 0 stops TA3. RAM 0x392E is a 4 ms step counter and
     0x392B bit 0 means "one-shot started". The lowest set bit wins:
+
+    Steps are 4 ms each (corrected 2026-12-12: the first reading took them as 1 ms, and the app's
+    sounds played four times too fast):
 
     | Bit | Sound | Program |
     | --- | --- | --- |
-    | 0 | Fire | n + 3 every 4 ms, from 0x5A back to 0x5A after 0xFF: a falling sweep, 1034 → 368 Hz, every 224 ms |
-    | 1 | Alarm | n + 3 every 2 ms, 0x18 to 0x48: 3765 → 1289 Hz every 34 ms |
-    | 2 | Fault | n swaps between 0x60 and 0xC0 (970 / 488 Hz) every 129 ms |
-    | 3 | Accept | one-shot: 0x3C, then 0x2D at 20 ms and 0x22 at 40 ms (1543, 2046, 2689 Hz), silent at 60, ends at 150 |
-    | 4 | Error | one-shot: 0xFF (368 Hz) to 60 ms, ends at 150 |
-    | 5 | Chime | one-shot: 0x48 (1289 Hz), then 0x5E (991 Hz) at 75 ms, ends at 250 |
-    | 6 | Entry | 0x94 (632 Hz) for 125 ms in every 251; when RAM 0x3875 bit 0 is set, only 3 ms (a click) |
+    | 0 | Fire | n + 3 every 4 steps, from 0x5A back to 0x5A after 0xFF: a falling sweep, 1034 → 368 Hz, every 896 ms |
+    | 1 | Alarm | n + 3 every 2 steps, 0x18 to 0x48: 3765 → 1289 Hz every 136 ms |
+    | 2 | Fault | n swaps between 0x60 and 0xC0 (970 / 488 Hz) every 516 ms |
+    | 3 | Accept | one-shot: 0x3C, then 0x2D at 80 ms and 0x22 at 160 ms (1543, 2046, 2689 Hz: a rising chirp), silent at 240, ends at 600 |
+    | 4 | Error | one-shot: 0xFF (368 Hz) to 240 ms, ends at 600 |
+    | 5 | Chime | one-shot: 0x48 (1289 Hz), then 0x5E (991 Hz) at 300 ms, ends at 1000 |
+    | 6 | Entry | 0x94 (632 Hz) for 500 ms in every 1004; when RAM 0x3875 bit 0 is set, only 12 ms (a click) |
     | 7 | Exit | 0x94 (632 Hz) steady; 0x4B (1238 Hz) when 0x3875 bit 0 is set |
 
     The ends of accept and error clear their bits in 0x392D and in the request byte 0x392C. The
@@ -592,7 +596,9 @@ calls in the listing. What it showed:
     - Exit and fault are dropped for an area whose exit tone was silenced (RAM 0x10DC). Pressing
       Chime during exit toggles that (0xC0A1C).
     - Bit 3 (accept) and bit 4 (error) also come per keypad, from the toggles at 0x10D8 and 0x10DA
-      (set by 0xF3322 and 0xF3330).
+      (set by 0xF3322 and 0xF3330, at the keypad in use). The setting procedure's result
+      (0xE0A42) sets the accept toggle (or error, if the set failed) for the keypad that started
+      it: the chirp when a set or unset completes.
     - Bit 0x3875 is set for entry when RAM 0x163A is set: part set entry with 10 s or more left.
       It's set for exit when 0x1638 is set: 6 s or less of the exit timer left (RAM 0x1540 + 2 ×
       area, seconds, 0xBF2DE).
@@ -602,8 +608,9 @@ calls in the listing. What it showed:
     takes the zone's areas. If no fire, alarm, fault, accept or error is asked for, a count (RAM
     0x3837) is set from the zone's chime setting: 2, 4 or 6 for Chime 1, 2 or 3. Every 900 ms on the
     100 ms tick (0xBDF01, RAM 0x3836) the count drops by one, and chime plays while it's odd. The
-    chime one-shot lasts 250 ms and starts again on the next 100 ms tick, so each burst is about
-    three ding-dongs. The bursts are 1, 2 or 3.
+    chime one-shot lasts 1 s, longer than the 900 ms odd count, so each burst is one ding-dong
+    (300 ms ding, then the dong until the count turns even). Chime 1, 2 or 3 is 1, 2 or 3
+    ding-dongs, 1.8 s apart.
   - *Not the speaker.* TA4 and the D/A converter (interrupt 0xB76D6) are the dialler. They make
     DTMF from a 4 × 4 table of 8-bit waveforms at 0x8210E, mixed at 6944 samples a second, and
     FSK tones.
