@@ -107,8 +107,21 @@ suite text, ARC client IDs, three system-config flags, the speaker-tones byte an
 text 1 sit in ranges Wintex relocates on every older model alike, so they stay read-only. The
 Ricochet receiver reports (`0x54D0` on the 64) aren't in Wintex's tables and are dropped.
 
-PE640 is still to do: Wintex's relocation table for it has 1013 entries (`0x5298DC` applies them),
-so it needs that table translated, not a handful of moved bases.
+PE640 is built too (`internal/memmap/derived640.go`). Wintex lays it out from the 168's layout:
+the 640 case of the address setup gives it the 168's table bases, and its V6 relocation records
+(169 of the 1013) move each block, after which tables grow to the 640's counts and every area
+mask widens to 8 bytes (64 areas). Wintex V6 gives it **1,000 users** (500 before firmware V3) and
+**16 arm suites**, not the manual's 500 and 64, and its table sizes agree. Three corners of the
+records disagree with the 640's default image and follow the defaults instead (the 64's
+0x5A28-0x5A4D block, ARC 1's config bytes, the 0x1077/0xC47 system bytes). Outputs (each output's
+record grows unevenly), door access, the keypads' zone numbers and the PC output texts are dropped.
+
+**Before any 88/168/640 field above 0x8000 can be read,** config memory has to be sized per model:
+`udl.ConfigSize` is a fixed 0x8000, and the panel-memory cache, the config snapshots and the fake
+panel are built on it. The 88/168 put the wireless device IDs at 0xC650 and the communicator block at
+0xF090; on the 640 nearly everything is above 0x8000 (up to 0x3FFFF). The maps carry the right
+addresses, but reads of those fields fail until `Map` states its config size and those users take it
+from the map.
 
 ## 23 — Finish the remaining settings
 

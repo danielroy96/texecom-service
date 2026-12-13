@@ -14,8 +14,12 @@ type Caps struct {
 }
 
 // place is where one Elite 64 field sits on another model: its first item's address, and the
-// stride and width of its items when they differ from the Elite 64's (0 keeps the Elite 64's).
-type place struct{ base, stride, size int }
+// stride and width of its items when they differ from the Elite 64's (0 keeps the Elite 64's). A
+// field the Elite 64 lists item by item (outputs, holiday dates, ARCs) is placed by addrs instead.
+type place struct {
+	base, stride, size int
+	addrs              []int
+}
 
 // layout says how another model's config memory relates to the Elite 64 base map.
 //
@@ -42,8 +46,12 @@ type layout struct {
 	moved    map[string]place
 	inferred []string
 	dropped  []string
-	// protected are this model's own secret ranges, added to the Elite 64's.
+	// protected are this model's own secret ranges, added to the Elite 64's (or, when
+	// relocatesAll, in place of them).
 	protected [][2]int
+	// relocatesAll says the model moves every block (the Elite 640), so no field keeps the Elite
+	// 64's address: each stored field must be in moved or dropped.
+	relocatesAll bool
 	// liveKnown says whether the base map's live-memory (RAM) addresses — the keypad-lights byte,
 	// the timer-control byte, the wired-device and Ricochet status tables — also hold on this
 	// model. Those follow the firmware build, not the Wintex config layout, so when liveKnown is
@@ -146,8 +154,8 @@ func derive(base *Map, model, firmware string, c Caps, fam layout) *Map {
 	m := *base // copy the struct; the slices not rebuilt below are shared read-only
 	m.Panel = model
 	m.Firmware = firmware
-	m.Resources = make([]Resource, len(base.Resources))
-	for i, r := range base.Resources {
+	m.Resources = make([]Resource, 0, len(base.Resources))
+	for _, r := range base.Resources {
 		fields := make([]Field, 0, len(r.Fields))
 		for _, f := range r.Fields {
 			key := r.Key + "." + f.Key
@@ -162,11 +170,24 @@ func derive(base *Map, model, firmware string, c Caps, fam layout) *Map {
 				seen[key] = true
 				f.Status = Inferred
 			}
-			if p, ok := fam.moved[key]; ok {
+			p, ok := fam.moved[key]
+			if !ok && fam.relocatesAll && f.Stored() && f.Size > 0 {
+				panic(fmt.Sprintf("memmap: %s layout doesn't place %s", model, key))
+			}
+			if ok && (f.Addrs != nil) != (p.addrs != nil) {
+				panic("memmap: derive must place an explicit address list by addrs, and only one: " + key)
+			}
+			if ok && p.addrs != nil {
 				seen[key] = true
-				if f.Addrs != nil {
-					panic("memmap: derive can't move an explicit address list: " + key)
+				if len(p.addrs) != len(f.Addrs) {
+					panic("memmap: derive needs one address per item: " + key)
 				}
+				f.Addrs = slices.Clone(p.addrs)
+				if p.size > 0 {
+					f.Size = p.size
+				}
+			} else if ok {
+				seen[key] = true
 				f.Base = p.base
 				if p.stride > 0 {
 					f.Stride = p.stride
@@ -175,7 +196,7 @@ func derive(base *Map, model, firmware string, c Caps, fam layout) *Map {
 					f.Size = p.size
 				}
 			}
-			if f.Addrs != nil {
+			if f.Addrs != nil && !ok {
 				f.Addrs = slices.Clone(f.Addrs)
 			}
 			// Area-assignment bitmasks (options A, B, C...) list the base model's areas; regrow
@@ -185,11 +206,14 @@ func derive(base *Map, model, firmware string, c Caps, fam layout) *Map {
 			}
 			fields = append(fields, f)
 		}
+		if len(fields) == 0 && len(r.Fields) > 0 {
+			continue // every field dropped: the model has no known place for this resource
+		}
 		r.Fields = fields
 		if n, ok := counts[r.Key]; ok && n > 0 {
 			r.Count = n
 		}
-		m.Resources[i] = r
+		m.Resources = append(m.Resources, r)
 	}
 	for _, keys := range [][]string{slices.Collect(maps.Keys(fam.moved)), fam.inferred, fam.dropped} {
 		for _, k := range keys {
@@ -198,7 +222,11 @@ func derive(base *Map, model, firmware string, c Caps, fam layout) *Map {
 			}
 		}
 	}
-	m.Protected = append(slices.Clone(base.Protected), fam.protected...)
+	if fam.relocatesAll {
+		m.Protected = slices.Clone(fam.protected)
+	} else {
+		m.Protected = append(slices.Clone(base.Protected), fam.protected...)
+	}
 	// The Ricochet receiver's reports (the Elite 64's 0x54D0 table) and the range they make
 	// volatile aren't in Wintex's tables, and on the 32 KB models zone text now covers 0x5400-0x59FF,
 	// so neither is carried over: the wireless diagnostics just show no signal readings.
@@ -235,11 +263,12 @@ func isAreaOptions(opts []Option) bool {
 // (docs/roadmap.md, 22); the wireless capacity is Wintex's (16, 32, 64, 128 Ricochet devices),
 // which for the Elite 48 is fewer than its zones 9-48 and for the 168 ends the device ID table
 // exactly where Wintex's next table starts (0xC7D0). Addresses are Wintex's (see layout) and
-// flagged unverified until checked on a real panel. The Elite 640 relocates nearly every block
-// (Wintex's relocation table for it has 1013 entries) and isn't built yet.
+// flagged unverified until checked on a real panel. The Elite 640 moves every block (family640,
+// derived640.go).
 func init() {
 	register(derive(Elite64, "Elite 24", "V6.06.02", Caps{Zones: 24, Areas: 2, Suites: 2, Users: 25, Keypads: 4, Expanders: 2, Wireless: 16}, family32k))
 	register(derive(Elite64, "Elite 48", "V6.06.02", Caps{Zones: 48, Areas: 4, Suites: 4, Users: 50, Keypads: 4, Expanders: 4, Wireless: 32}, family32k))
 	register(derive(Elite64, "Elite 88", "V6.06.02", Caps{Zones: 88, Areas: 8, Suites: 8, Users: 100, Keypads: 8, Expanders: 8, Wireless: 64}, family64k(1)))
 	register(derive(Elite64, "Elite 168", "V6.06.02", Caps{Zones: 168, Areas: 16, Suites: 16, Users: 200, Keypads: 16, Expanders: 16, Wireless: 128}, family64k(2)))
+	register(derive(Elite64, "Elite 640", "V6.06.02", Caps{Zones: 640, Areas: 64, Suites: 16, Users: 1000, Keypads: 64, Expanders: 64, Wireless: 512}, family640))
 }

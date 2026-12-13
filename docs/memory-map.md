@@ -508,7 +508,8 @@ keypad change moves. No `.def` is kept in this repo.
 **Other models.** This table is the Elite 64's. The other Premier Elites move whole tables (the 24
 and 48 have 48-slot zone tables, the 88 and 168 rebuild the user tables for 200 users from
 0x4000), so their addresses aren't this table's: they come from Wintex's per-model address setup
-(Wintex.exe 0x537F5C) and are listed in `internal/memmap/derived.go` (roadmap, 22).
+(Wintex.exe 0x537F5C) and are listed in `internal/memmap/derived.go`; the Elite 640, which moves
+every block, in `derived640.go` (roadmap, 22).
 
 What it gave so far:
 

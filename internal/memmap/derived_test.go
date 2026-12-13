@@ -18,6 +18,7 @@ func TestDerivedModelsResolve(t *testing.T) {
 		{"Elite 48", 48, 4, 4, 50, 4, 4},
 		{"Elite 88", 88, 8, 8, 100, 8, 8},
 		{"Elite 168", 168, 16, 16, 200, 16, 16},
+		{"Elite 640", 640, 64, 16, 1000, 64, 64},
 	} {
 		m, q := memmap.Resolve(tc.model, "V6.06.02LS1")
 		if q != memmap.MatchExact || m == nil {
@@ -105,6 +106,17 @@ func TestDerivedLayouts(t *testing.T) {
 		{"Elite 168", "zones.attributes_1", 0x2A0, 2}, {"Elite 168", "users.code", 0x4640, 3},
 		{"Elite 168", "users.options_1", 0x4AF0, 2}, {"Elite 168", "users.time_lock", 0x4D48, 1},
 		{"Elite 168", "users.doors", 0x4E10, 2},
+
+		// The Elite 640: the 168's tables moved by Wintex's relocation records and grown to 640
+		// zones, 64 areas (8-byte area masks) and 1,000 users.
+		{"Elite 640", "zones.type", 0x0000, 1}, {"Elite 640", "zones.chime", 0x0280, 1},
+		{"Elite 640", "zones.areas", 0x0500, 8}, {"Elite 640", "zones.attributes_1", 0x1900, 2},
+		{"Elite 640", "zones.wiring", 0x1E00, 1}, {"Elite 640", "zones.name", 0x2080, 32},
+		{"Elite 640", "zones.group", 0x10000, 1},
+		{"Elite 640", "areas.exit_time", 0x7080, 2}, {"Elite 640", "areas.name", 0xA211, 16},
+		{"Elite 640", "users.name", 0x130C8, 8}, {"Elite 640", "users.code", 0x15008, 3},
+		{"Elite 640", "users.areas", 0x15C20, 8}, {"Elite 640", "users.config", 0x18330, 1},
+		{"Elite 640", "keypads.areas", 0x7ED0, 8}, {"Elite 640", "wireless.device_id", 0xCD86, 3},
 	} {
 		m, q := memmap.Resolve(tc.model, "V6.06.02")
 		if q != memmap.MatchExact {
@@ -122,6 +134,21 @@ func TestDerivedLayouts(t *testing.T) {
 		}
 	}
 
+	// The 640 has no output, door-access or keypad zone fields (no derivable address), and its
+	// 64 areas fill 8-byte area masks.
+	m640, _ := memmap.Resolve("Elite 640", "V6.06.02")
+	if _, ok := m640.Resource("outputs"); ok {
+		t.Error("Elite 640 should have no outputs resource")
+	}
+	kp, _ := m640.Resource("keypads")
+	if _, ok := kp.Field("zone_1"); ok {
+		t.Error("Elite 640 keypads.zone_1 should be dropped")
+	}
+	z640, _ := m640.Resource("zones")
+	if za, _ := z640.Field("areas"); len(za.Options) != 64 {
+		t.Errorf("Elite 640 zone areas options = %d, want 64", len(za.Options))
+	}
+
 	// The 168's 16 areas need two-byte zone area masks.
 	m, _ := memmap.Resolve("Elite 168", "V6.06.02")
 	zones, _ := m.Resource("zones")
@@ -137,7 +164,7 @@ func TestDerivedFieldsDontCollide(t *testing.T) {
 	for _, tc := range []struct {
 		model string
 		size  int
-	}{{"Elite 24", 0x8000}, {"Elite 48", 0x8000}, {"Elite 88", 0x10000}, {"Elite 168", 0x10000}} {
+	}{{"Elite 24", 0x8000}, {"Elite 48", 0x8000}, {"Elite 88", 0x10000}, {"Elite 168", 0x10000}, {"Elite 640", 0x40000}} {
 		m, _ := memmap.Resolve(tc.model, "V6.06.02")
 		owner := map[int][]string{}
 		for _, r := range m.Resources {
