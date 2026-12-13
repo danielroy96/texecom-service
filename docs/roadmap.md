@@ -88,22 +88,27 @@ also confirms the Elite 64's hand-built counts (4 areas, 50 users, 4 keypads):
 | Elite 168 | 168 | 16 | 16 | 200 | 2000 | 16 | 16 | 8 | 5 |
 | Elite 640 | 640 | 64 | 64 | 500 | 5000 | 64 | 64 | 64 | 5 |
 
-PE24, PE48 and PE88 maps are built (derived from the Elite 64 with these counts). The PE88 addresses
-come from the Wintex V6 `.def` images: Wintex has no static address table — each model+version has
-its own `PanelMemory_Elite_*` unit that computes addresses from capacities — so the `.def` files
-(the physical config images) are the ground truth. The 64 KB family grows the per-zone attribute
-tables from 80-slot to 168-slot spacing and keeps everything above them; the 88's 8 areas fit the
-Elite 64's area bitmasks, so its field widths carry over.
+PE24, PE48, PE88 and PE168 maps are built (`internal/memmap/derived.go`), derived from the Elite 64
+with these counts and flagged unverified. Their addresses come from Wintex itself: one routine
+(Wintex.exe `0x537F5C`) stores, per panel type, the capacities and the base of every table that
+moves between models, so each moved field is found by its Elite 64 address in the Elite 64's case
+and read off the other model's. A second routine (`0x529AC0`) relocates a few fixed ranges per
+model. Each placement was checked against the Wintex V6 `.def` images (the physical config defaults)
+and by a test that no two fields collide on any model.
 
-PE168 and PE640 need block-by-block derivation, not an address transform. Their larger capacities
-(the 168 has 4× the 64's zones/areas/users, the 640 far more) grow every count-sized block and
-relocate the ones after it — e.g. on the 168, user names stay at `0x4000` but, 200 users long, push
-the user codes from `0x4190` to `0x4640`; its zone area assignment widens to two bytes a zone and
-its wiring byte moves to `0x540`. So each block's base has to be computed from the capacities
-(laying blocks out consecutively, as Wintex itself does) and checked against the `.def`, with blank
-or unlocatable blocks (zone chime/group, empty text) left read-only until a real panel confirms
-them. The 88 was a clean transform only because its 8 areas and smaller counts keep every block
-inside the 64's reserved footprint.
+What that showed, and fixed: the 32 KB Elite 24/48 are **not** the Elite 64's layout byte for byte —
+their zone tables have 48 slots (zone areas `0x60`, wiring `0x90`, attributes `0xC0`), zone text is at
+`0x5400` and zone groups at `0x708`. The 64 KB 88/168 rebuild the user tables from `0x4000` for 200
+users (codes `0x4640`, areas `0x4960`, options `0x4AF0`, config `0x4C80`, time lock `0x4D48`, doors
+`0x4E10` on the 168, tags `0x4FA0`), put zone text at `0x2000`, zone groups at `0xA00` and the
+wireless device IDs at `0xC650`; the 168's zone area masks are two bytes and its wiring is at `0x540`.
+The PC output texts (`0x230` on the 64) have no known place on the other models and are dropped;
+suite text, ARC client IDs, three system-config flags, the speaker-tones byte and custom output
+text 1 sit in ranges Wintex relocates on every older model alike, so they stay read-only. The
+Ricochet receiver reports (`0x54D0` on the 64) aren't in Wintex's tables and are dropped.
+
+PE640 is still to do: Wintex's relocation table for it has 1013 entries (`0x5298DC` applies them),
+so it needs that table translated, not a handful of moved bases.
 
 ## 23 — Finish the remaining settings
 
