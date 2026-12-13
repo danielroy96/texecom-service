@@ -548,13 +548,7 @@ func CodeSet(b []byte) bool {
 	return true
 }
 
-// For finds the map for a panel model, or nil.
-func For(model string) *Map {
-	if model == Elite64.Panel {
-		return Elite64
-	}
-	return nil
-}
+func init() { register(Elite64) }
 
 // Ranges merges [start, end) ranges.
 func Ranges(rs [][2]int) [][2]int {

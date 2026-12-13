@@ -3,9 +3,14 @@
 //
 // Every field has a status:
 //   - verified: its address and meaning were checked against the real panel (by matching what
-//     Connect reports, or text read on the keypad). Only verified fields can be written.
+//     Connect reports, or text read on the keypad).
+//   - derived: reused from a verified map for another model in the same layout family, where the
+//     Wintex defaults put the field at the same address, but not checked on this model's panel.
 //   - inferred: from the Elite 24 V4 layout in pialarm's Wintex captures, or from a pattern in
 //     the dump that fits. Shown read-only until checked.
+//
+// Verified and derived fields can be written; inferred fields are read-only. Derived fields let the
+// community exercise a model we can't test here, flagged in the schema as unverified.
 //
 // The schema is served at /v1/schema, so the dashboard builds its forms from it.
 package memmap
@@ -33,6 +38,7 @@ type Status string
 
 const (
 	Verified Status = "verified"
+	Derived  Status = "derived"
 	Inferred Status = "inferred"
 )
 
@@ -109,7 +115,7 @@ func (f Field) Span(count int) (int, int) {
 
 // Writable reports whether the API may change the field (writes also need gateway.writes on).
 func (f Field) Writable() bool {
-	return f.Status == Verified && !f.ReadOnly && f.Kind != Secret && f.DecodeFn == nil && f.Derive == nil
+	return (f.Status == Verified || f.Status == Derived) && !f.ReadOnly && f.Kind != Secret && f.DecodeFn == nil && f.Derive == nil
 }
 
 type Resource struct {

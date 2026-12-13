@@ -82,7 +82,7 @@ func (k *Keeper) memmap() (*memmap.Map, connect.PanelInfo, error) {
 	if !ok {
 		return nil, info, panel.ErrNoSession
 	}
-	m := memmap.For(info.Model)
+	m := memmap.For(info.Model, info.Firmware)
 	if m == nil {
 		return nil, info, fmt.Errorf("no memory map for a %q", info.Model)
 	}
@@ -266,7 +266,7 @@ func (k *Keeper) Diff(a, b int) (Snapshot, Snapshot, Diff, error) {
 	if err != nil {
 		return Snapshot{}, Snapshot{}, Diff{}, err
 	}
-	m := memmap.For(sb.Panel)
+	m := memmap.For(sb.Panel, sb.Firmware)
 	if m == nil || sa.Panel != sb.Panel {
 		return Snapshot{}, Snapshot{}, Diff{}, fmt.Errorf("can't compare: no memory map for %q, or the panels differ", sb.Panel)
 	}

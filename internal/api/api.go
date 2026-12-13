@@ -143,7 +143,7 @@ func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server
 	if l, ok := p.(display.Linker); ok {
 		addr := func() int {
 			if info, ok := p.Info(); ok {
-				if m := memmap.For(info.Model); m != nil {
+				if m := memmap.For(info.Model, info.Firmware); m != nil {
 					return m.Display
 				}
 			}
@@ -151,7 +151,7 @@ func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server
 		}
 		s.leds = display.NewLEDReader(mem, func() int {
 			if info, ok := p.Info(); ok {
-				if m := memmap.For(info.Model); m != nil {
+				if m := memmap.For(info.Model, info.Firmware); m != nil {
 					return m.KeypadLEDs
 				}
 			}
@@ -321,7 +321,7 @@ func (s *Server) memmap() (*memmap.Map, error) {
 	if !ok {
 		return nil, panel.ErrNoSession
 	}
-	m := memmap.For(info.Model)
+	m := memmap.For(info.Model, info.Firmware)
 	if m == nil {
 		return nil, httpError{http.StatusNotImplemented, fmt.Sprintf("no memory map for a %q yet", info.Model), nil}
 	}
@@ -344,7 +344,7 @@ func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
 	}
 	if known {
 		out["panel"] = info
-		if m := memmap.For(info.Model); m != nil {
+		if m := memmap.For(info.Model, info.Firmware); m != nil {
 			out["memory_map"] = map[string]string{"panel": m.Panel, "firmware": m.Firmware}
 		}
 	}
@@ -1401,7 +1401,7 @@ func (s *Server) SetClock(ctx context.Context) (map[string]any, error) {
 func (s *Server) secretRanges() [][2]int {
 	rs := append([][2]int{}, s.gw.Protected...)
 	if info, ok := s.panel.Info(); ok {
-		if m := memmap.For(info.Model); m != nil {
+		if m := memmap.For(info.Model, info.Firmware); m != nil {
 			rs = append(rs, m.SecretRanges()...)
 		}
 	}
@@ -1411,7 +1411,7 @@ func (s *Server) secretRanges() [][2]int {
 // liveProtected are the live-memory ranges never read out (typed codes).
 func (s *Server) liveProtected() [][2]int {
 	if info, ok := s.panel.Info(); ok {
-		if m := memmap.For(info.Model); m != nil {
+		if m := memmap.For(info.Model, info.Firmware); m != nil {
 			return m.LiveProtected
 		}
 	}
