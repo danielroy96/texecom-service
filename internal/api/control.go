@@ -77,7 +77,7 @@ func (s *Server) armArea(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusConflict, "the area isn't unset", map[string]any{"code": CodeNotUnset, "state": st}}
 	}
 	if flags.Has(connect.FlagResetRequired, n) {
-		return httpError{http.StatusConflict, "the area needs a reset after an alarm before it can be set",
+		return httpError{http.StatusConflict, "the area needs an engineer or anti-code reset at a keypad before it can be set",
 			map[string]any{"code": CodeResetNeeded}}
 	}
 	blocking, exitRoute, err := s.openZones(ctx, n, body.Mode)

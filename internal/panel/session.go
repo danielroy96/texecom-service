@@ -284,8 +284,6 @@ func (s *Service) runCommand(ctx context.Context, l *link.Link, cmd Command) err
 	mask := connect.AreaBitmap(cmd.Area, s.areaBytes)
 	// Marked before sending: the panel's area event can arrive in the same read as its ACK.
 	s.lastOwn[cmd.Area], s.ownBy[cmd.Area] = now, "Home Assistant"
-	needsReset := s.areaState[cmd.Area] == "triggered" ||
-		(s.areaFlags != nil && s.areaFlags.Has(connect.FlagResetRequired, cmd.Area))
 	s.mu.Unlock()
 
 	var ok bool
@@ -293,9 +291,8 @@ func (s *Service) runCommand(ctx context.Context, l *link.Link, cmd Command) err
 	if cmd.Action == "arm_away" {
 		ok, err = l.Acked(ctx, link.High, connect.CmdArmAreas, append([]byte{connect.ArmFull}, mask...))
 	} else {
-		// After an alarm, a reset before the disarm. The firmware's disarm (command 8) doesn't
-		// ask for one, and this reset also clears an engineer reset (see ResetArea).
-		if needsReset {
+		// After an alarm, a reset before the disarm, unless an engineer reset is due.
+		if s.resetFirst(ctx, cmd.Area) {
 			if r, err := l.Acked(ctx, link.High, connect.CmdResetAreas, mask); err != nil {
 				return err
 			} else if !r {

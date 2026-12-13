@@ -313,6 +313,25 @@ func TestDisarmAfterAlarmResetsFirst(t *testing.T) {
 	}
 }
 
+// An engineer reset due: the disarm goes without Connect's reset, which would clear it.
+func TestDisarmLeavesEngineerReset(t *testing.T) {
+	r := start(t, testTiming())
+	r.online(t)
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed, p.Alarm, p.ResetRequired = true, true, true })
+	r.panel.Push([]byte{connect.MsgArea, 1, 5})
+	testutil.Eventually(t, wait, "triggered", r.is("texecom/area/1/state", "triggered"))
+	r.svc.Enqueue(Command{1, "disarm"})
+	testutil.Eventually(t, wait, "disarmed", r.is("texecom/area/1/state", "disarmed"))
+	if n := r.panel.Count(connect.CmdResetAreas); n != 0 {
+		t.Errorf("%d resets sent", n)
+	}
+	var rr bool
+	r.panel.Lock(func(p *fakepanel.Panel) { rr = p.ResetRequired })
+	if !rr {
+		t.Error("the engineer reset was cleared")
+	}
+}
+
 func TestReadyFollowsZoneEventsQuickly(t *testing.T) {
 	timing := testTiming()
 	timing.Idle = 30 * time.Second // only the post-event read can update it

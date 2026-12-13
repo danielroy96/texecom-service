@@ -185,26 +185,35 @@ func (s *Service) PanelIdle(ctx context.Context) (bool, error) {
 		connect.FlagPartArming, connect.FlagForceArmed), nil
 }
 
-// Resettable reports whether an area can be reset now: it's unset (not armed, arming, in entry
-// or still in alarm) and the panel wants a reset. Reset Required (area flag 36, RAM 0x15B8) is
-// set only by the engineer reset area options (alarms, confirmed, tamper, faults, No ATS and AC
-// fail engineer reset: firmware 0xB86E2, 0xBCECA, 0xE4788, 0xE4D2E and others), and a code at a
-// keypad resets only areas without it (0xC0FD5), so it means an engineer or anti-code reset.
+// EngineerResetDue reports whether an area is waiting for an engineer or anti-code reset: its
+// Reset Required (area flag 36, RAM 0x15B8). The panel sets that only from the engineer reset area
+// options (alarms, confirmed, tamper, faults, No ATS and AC fail engineer reset: firmware 0xB86E2,
+// 0xBCECA, 0xE4788, 0xE4D2E and others), and a code at a keypad resets only areas without it
+// (0xC0FD5). Connect's reset doesn't check it (see ResetArea), so the service never sends one for
+// such an area: that reset is for an engineer code or the anti-code at a keypad.
+func EngineerResetDue(flags connect.AreaFlags, area int) bool {
+	return flags.Has(connect.FlagResetRequired, area)
+}
+
+// Resettable reports whether a user may reset an area now, as a code at a keypad would: it's in
+// alarm (the Alarm flag; a tamper or PA alarm, say, while unset) but not set, arming or in entry,
+// and no engineer reset is due.
 func Resettable(flags connect.AreaFlags, area int) bool {
-	for _, f := range []int{connect.FlagAlarm, connect.FlagEntry, connect.FlagSecondEntry, connect.FlagExit,
-		connect.FlagArmed, connect.FlagFullArmed, connect.FlagPartArmed, connect.FlagPartArming, connect.FlagForceArmed} {
+	for _, f := range []int{connect.FlagEntry, connect.FlagSecondEntry, connect.FlagExit, connect.FlagArmed,
+		connect.FlagFullArmed, connect.FlagPartArmed, connect.FlagPartArming, connect.FlagForceArmed} {
 		if flags.Has(f, area) {
 			return false
 		}
 	}
-	return flags.Has(connect.FlagResetRequired, area)
+	return flags.Has(connect.FlagAlarm, area) && !EngineerResetDue(flags, area)
 }
 
 // ResetArea resets an area after an alarm (Connect's reset, as Home Assistant's disarm uses),
 // returning whether the panel ACKed it. Callers check Resettable first. From the firmware, the
 // handler (0xF9278) ACKs any non-empty area mask and calls the reset routine (0xF1306, source 7),
 // which resets those areas that aren't armed and clears their Reset Required, logging the reset.
-// Nothing checks for an engineer or anti-code reset, so this resets an area waiting for one.
+// Nothing checks for an engineer or anti-code reset, so this would reset an area waiting for one:
+// callers check Resettable, which refuses those (EngineerResetDue).
 func (s *Service) ResetArea(ctx context.Context, area int) (bool, error) {
 	l := s.Link()
 	if l == nil {
@@ -244,15 +253,11 @@ func (s *Service) ArmArea(ctx context.Context, area int, mode, by string) (bool,
 		})
 }
 
-// DisarmArea disarms one area for the gateway (after a reset, if the area is in alarm or flags
-// Reset Required), as Home Assistant's disarm does. That reset also clears an engineer reset. The caller has checked the user's code.
+// DisarmArea disarms one area for the gateway (after a reset if the area is in alarm, unless an
+// engineer reset is due), as Home Assistant's disarm does. The caller has checked the user's code.
 func (s *Service) DisarmArea(ctx context.Context, area int, by string) (bool, error) {
 	return s.control(ctx, area, by, "disarm", func(l *link.Link, mask []byte) (bool, error) {
-		s.mu.Lock()
-		needsReset := s.areaState[area] == "triggered" ||
-			(s.areaFlags != nil && s.areaFlags.Has(connect.FlagResetRequired, area))
-		s.mu.Unlock()
-		if needsReset {
+		if s.resetFirst(ctx, area) {
 			if r, err := l.Acked(ctx, link.High, connect.CmdResetAreas, mask); err != nil {
 				return false, err
 			} else if !r {
@@ -402,4 +407,27 @@ func (s *Service) Power() (*connect.Power, []byte, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.power, slices.Clone(s.powerRaw), s.powerAt
+}
+
+// resetFirst reports whether a disarm should send Connect's reset first: the area is in alarm
+// and no engineer reset is due, as a code at a keypad resets on unsetting. Reset Required is read
+// fresh, since Connect's reset would clear an engineer reset; if it can't be read, no reset (the
+// firmware's disarm, command 8, doesn't need one). Called without s.mu held.
+func (s *Service) resetFirst(ctx context.Context, area int) bool {
+	s.mu.Lock()
+	triggered := s.areaState[area] == "triggered"
+	s.mu.Unlock()
+	if !triggered {
+		return false
+	}
+	flags, err := s.AreaFlagsNow(ctx, link.High)
+	if err != nil {
+		s.log.Warn("disarming without a reset: area flags unreadable", "area", area, "err", err)
+		return false
+	}
+	if EngineerResetDue(flags, area) {
+		s.log.Info("disarming without a reset: an engineer reset is due", "area", area)
+		return false
+	}
+	return true
 }

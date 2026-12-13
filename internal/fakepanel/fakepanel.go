@@ -76,13 +76,13 @@ type Panel struct {
 	// the real one, while a code might be part-typed). A login that's already up isn't affected.
 	KeyLockout time.Duration
 	Now        func() time.Time
-	// ResetRequired keeps "reset required" set after an alarm (Alarm sets it too) until a reset.
+	// ResetRequired is area 1's Reset Required (area flag 36): an engineer or anti-code reset is
+	// due, as the engineer reset area options set after an alarm. Connect's reset clears it, as on
+	// the real panel, which doesn't check it.
 	ResetRequired bool
 	// Chime is chime on or off, a bit per area: Connect area flag 39 (Chime Enabled), as on the
 	// real panel. The virtual keypad's Chime key toggles area 1's.
 	Chime byte
-	// EngineerReset makes Connect resets fail, as when an area needs an engineer or anti-code reset.
-	EngineerReset bool
 	// SystemFlags are system flags set on top of System Open or Fully Arm, which follow Armed
 	// (connect.SystemFlags: 1 Mains Power Off, 8 Service Required...).
 	SystemFlags []int
@@ -255,10 +255,6 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 	case connect.CmdSetEventMessages:
 		ack(true)
 	case connect.CmdResetAreas:
-		if p.EngineerReset {
-			ack(false)
-			return
-		}
 		if !p.Armed && (p.ResetRequired || p.Alarm) {
 			p.ResetRequired, p.Alarm = false, false
 			p.addLog(45, 5, 0, 1) // Reset After Alarm
@@ -313,7 +309,7 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		if p.Alarm {
 			flags[connect.FlagAlarm] = 1
 		}
-		if p.Alarm || p.ResetRequired {
+		if p.ResetRequired {
 			flags[connect.FlagResetRequired] = 1
 		}
 		if p.Testing == "walk" {
@@ -416,10 +412,6 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		reply(connect.ACK)
 		p.arm(body[0])
 	case connect.CmdDisarmAreas:
-		if p.Alarm && !slices.Contains(p.Received, connect.CmdResetAreas) {
-			ack(false) // wants a reset first
-			return
-		}
 		reply(connect.ACK)
 		p.Armed, p.Alarm, p.Exiting, p.Part = false, false, false, false
 		p.push([]byte{connect.MsgArea, 1, 0})

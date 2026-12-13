@@ -37,20 +37,28 @@ func TestAlertsAndReset(t *testing.T) {
 	_, a = r.get(t, "/v1/alerts")
 	area := a["areas"].([]any)[0].(map[string]any)
 	alarms := a["alarms"].([]any)
-	if area["reset_required"] != true || area["resettable"] != true || len(alarms) != 1 ||
+	if area["reset_required"] != true || area["resettable"] != false || len(alarms) != 1 ||
 		alarms[0].(map[string]any)["parameter"] != 9.0 || a["last_reset"] == nil {
 		t.Fatalf("after an alarm: %v", a)
 	}
 
-	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = true })
+	// Reset Required is an engineer reset: the panel would take Connect's reset, so the service
+	// doesn't send one.
+	if code, body := r.call(t, "POST", "/v1/areas/1/reset", map[string]any{}, token); code != 409 || body["code"] != "engineer_reset" {
+		t.Errorf("engineer reset: %d %v", code, body)
+	}
+	if r.panel.Count(connect.CmdResetAreas) != 0 {
+		t.Fatal("the panel got a reset for an engineer reset")
+	}
+	// An alarm a user may reset: in alarm, not set, no engineer reset.
+	r.panel.Lock(func(p *fakepanel.Panel) { p.ResetRequired, p.Alarm, p.Armed = false, true, true })
 	if code, body := r.call(t, "POST", "/v1/areas/1/reset", map[string]any{}, token); code != 409 || body["code"] != "not_resettable" {
 		t.Errorf("reset while set: %d %v", code, body)
 	}
-	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed, p.EngineerReset = false, true })
-	if code, body := r.call(t, "POST", "/v1/areas/1/reset", map[string]any{}, token); code != 409 || body["code"] != "refused" {
-		t.Errorf("engineer reset: %d %v", code, body)
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = false })
+	if _, a := r.get(t, "/v1/alerts"); a["areas"].([]any)[0].(map[string]any)["resettable"] != true {
+		t.Errorf("in alarm, unset: %v", a["areas"])
 	}
-	r.panel.Lock(func(p *fakepanel.Panel) { p.EngineerReset = false })
 	if code, body := r.call(t, "POST", "/v1/areas/1/reset", map[string]any{}, token); code != 200 {
 		t.Fatalf("reset: %d %v", code, body)
 	}

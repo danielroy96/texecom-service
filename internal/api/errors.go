@@ -4,17 +4,18 @@ package api
 // app (texecom-dashboard, app/utils/errors.ts) keeps a message for each, so a change here needs
 // one there.
 const (
-	CodeUDLBusy        = "udl_busy"    // the panel isn't taking UDL just now; "retry_after" says when to try
-	CodeUDLRefused     = "udl_refused" // the panel refused the UDL login
-	CodeBusy           = "busy"        // another action (a write, a test, a key sequence) is under way
-	CodeWrongCode      = "wrong_code"  // the panel code isn't accepted for this; "tries_left" before a lockout
-	CodeLockedOut      = "locked_out"  // too many wrong codes; "retry_after" in seconds
-	CodeRefused        = "refused"     // the panel refused the command
-	CodeNotUnset       = "not_unset"   // an area isn't unset
-	CodeNotSet         = "not_set"     // the area is already unset
-	CodeZonesOpen      = "zones_open"  // open zones would spoil the arm; "zones" lists them
-	CodeResetNeeded    = "reset_required"
+	CodeUDLBusy        = "udl_busy"       // the panel isn't taking UDL just now; "retry_after" says when to try
+	CodeUDLRefused     = "udl_refused"    // the panel refused the UDL login
+	CodeBusy           = "busy"           // another action (a write, a test, a key sequence) is under way
+	CodeWrongCode      = "wrong_code"     // the panel code isn't accepted for this; "tries_left" before a lockout
+	CodeLockedOut      = "locked_out"     // too many wrong codes; "retry_after" in seconds
+	CodeRefused        = "refused"        // the panel refused the command
+	CodeNotUnset       = "not_unset"      // an area isn't unset
+	CodeNotSet         = "not_set"        // the area is already unset
+	CodeZonesOpen      = "zones_open"     // open zones would spoil the arm; "zones" lists them
+	CodeResetNeeded    = "reset_required" // an engineer or anti-code reset is due before the area can be set
 	CodeNotReset       = "not_resettable"
+	CodeEngineerReset  = "engineer_reset" // only an engineer code or the anti-code at a keypad may reset it
 	CodeNoArea         = "no_area"
 	CodeNotOmittable   = "not_omittable"
 	CodeAlreadyOmitted = "already_omitted"

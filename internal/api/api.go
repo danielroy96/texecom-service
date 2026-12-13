@@ -23,7 +23,7 @@
 //	POST  /v1/snapshots             take one now
 //	GET   /v1/snapshots/{a}/diff/{b} what changed between two, decoded through the memory map
 //	GET   /v1/alerts                what the keypad's SYSTEM ALERTS would show: alarms, faults, resets
-//	POST  /v1/areas/{n}/reset       reset an area after an alarm (gateway.reset)
+//	POST  /v1/areas/{n}/reset       reset an area after an alarm, never an engineer reset (gateway.reset)
 //	POST  /v1/areas/{n}/arm         {"mode": "full"|"part1".."part3"}: set an area (gateway.control)
 //	POST  /v1/areas/{n}/disarm      {"code": "…"}: unset it, with a panel user's code (gateway.control)
 //	POST  /v1/zones/{n}/omit        {"code": "…"}: omit a zone, at the virtual keypad (gateway.control)
@@ -1264,9 +1264,9 @@ func (s *Server) link() *link.Link {
 	return nil
 }
 
-// resetArea resets an area after an alarm, as a user would at the keypad. Only when the area is
-// unset and the panel wants a reset; the panel itself refuses when the area needs an engineer
-// or anti-code reset.
+// resetArea resets an area after an alarm, as a user's code at a keypad would: only when it's in
+// alarm but not set (panel.Resettable). Never when an engineer or anti-code reset is due, which
+// the panel itself doesn't check.
 func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
 	if !s.gw.Reset {
 		return httpError{http.StatusForbidden, "resets are turned off (gateway.reset)", nil}
@@ -1282,10 +1282,15 @@ func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// The panel would reset an area waiting for an engineer reset too (panel.EngineerResetDue).
+	if panel.EngineerResetDue(flags, n) {
+		return httpError{http.StatusConflict, "this area needs an engineer or anti-code reset: enter one at a keypad",
+			map[string]any{"code": CodeEngineerReset}}
+	}
 	if !panel.Resettable(flags, n) {
 		msg := "the area doesn't need a reset"
-		if flags.State(n) != "disarmed" {
-			msg = "the area is set, arming or in alarm: unset it first"
+		if st := flags.State(n); st != "disarmed" && st != "triggered" {
+			msg = "the area is set, arming or in entry: unset it first"
 		}
 		return httpError{http.StatusConflict, msg, map[string]any{"code": CodeNotReset, "state": flags.State(n)}}
 	}
