@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 	"time"
@@ -178,5 +179,33 @@ func TestControlTimersNeedControl(t *testing.T) {
 	r := start(t, false)
 	if code, _ := r.call(t, "POST", "/v1/timers/1", map[string]any{"on": true}, token); code != 403 {
 		t.Errorf("with gateway.control off: %d", code)
+	}
+}
+
+// Outputs are writable (2026-12-13), with a type picker per group; changing an output's group
+// without a type that group knows is refused.
+func TestOutputTypeWrites(t *testing.T) {
+	r := start(t, true)
+	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Mem[0x11B4:], []byte{20, 2}) }) // panel output 2: Area, Entry/Exit Mode
+	patch := func(n string, values map[string]any) (int, map[string]any) {
+		return r.call(t, "PATCH", "/v1/config/outputs/"+n, map[string]any{"values": values, "by": "Dan"}, token)
+	}
+	if code, out := patch("2", map[string]any{"group": 6}); code != 400 || out["field"] != "pc_output" {
+		t.Errorf("group alone: %d %v", code, out)
+	}
+	if code, out := patch("2", map[string]any{"group": 6, "pc_output": 1}); code != 200 {
+		t.Fatalf("PC control 2: %d %v", code, out)
+	}
+	var rec []byte
+	r.panel.Lock(func(p *fakepanel.Panel) { rec = bytes.Clone(p.Mem[0x11B4:0x11B6]) })
+	if fmt.Sprintf("% x", rec) != "01 06" {
+		t.Errorf("record % x", rec)
+	}
+	_, out := r.get(t, "/v1/config/outputs/2")
+	if f := out["values"].(map[string]any)["function"]; f != "PC control 2" {
+		t.Errorf("function %v", f)
+	}
+	if code, out := patch("2", map[string]any{"attributes": []any{2}}); code != 200 { // Inverted
+		t.Errorf("attributes: %d %v", code, out)
 	}
 }

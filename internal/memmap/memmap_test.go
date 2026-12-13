@@ -224,7 +224,7 @@ func TestSystemTimersMatchTheKeypad(t *testing.T) {
 }
 
 // Expander 1, the printer header and custom output text at the keypad on 2026-12-06; the output
-// fields verified but read-only (outputs switch real things, panel output 1 is the bell).
+// fields verified there too, and writable since 2026-12-13.
 func TestExpandersTextAndOutputsMatchTheKeypad(t *testing.T) {
 	for _, c := range []struct {
 		res, key string
@@ -239,8 +239,10 @@ func TestExpandersTextAndOutputsMatchTheKeypad(t *testing.T) {
 		{"messages", "printer_header", 0x11A0, true},
 		{"messages", "custom_output_1", 0x1F80, true},
 		{"messages", "custom_output_2", 0x1F90, true},
-		{"outputs", "areas", 0x11B2, false},
-		{"outputs", "attributes", 0x1470, false},
+		{"outputs", "areas", 0x11B2, true},
+		{"outputs", "attributes", 0x1470, true},
+		{"outputs", "group", 0x11B1, true},
+		{"outputs", "pc_output", 0x11B0, true},
 	} {
 		_, f := field(t, c.res, c.key)
 		if f.Addr(0) != c.addr || f.Status != memmap.Verified || f.Writable() != c.writable {
@@ -846,5 +848,34 @@ func TestControlTimerOutputType(t *testing.T) {
 	res, _ := memmap.Elite64.Resource("outputs")
 	if got := res.Fields[0].DecodeFn([]byte{3, 5}); got != "Control timer 4" {
 		t.Errorf("type 3, group 5: %v", got)
+	}
+}
+
+// Each output group has its own picker on the type byte, shown only for that group, and writing
+// one sets the same byte the keypad does.
+func TestOutputTypePickers(t *testing.T) {
+	res, _ := memmap.Elite64.Resource("outputs")
+	byKey := map[string]memmap.Field{}
+	for _, f := range res.Fields {
+		byKey[f.Key] = f
+	}
+	for key, group := range map[string]int{"system_type": 1, "area_type": 2, "zone_group": 3, "timer": 5, "pc_output": 6, "door": 7} {
+		f, ok := byKey[key]
+		if !ok || f.When == nil || f.When.Equals != group || f.Addr(0) != 0x11B0 || f.Size != 1 || !f.Writable() {
+			t.Errorf("%s: %+v", key, f)
+		}
+	}
+	b, err := byKey["pc_output"].Encode([]byte{0}, 1.0) // JSON numbers arrive as float64
+	if err != nil || b[0] != 1 {
+		t.Fatalf("PC control 2: % x %v", b, err)
+	}
+	if got := byKey["function"].DecodeFn([]byte{b[0], 6}); got != "PC control 2" {
+		t.Errorf("reads back as %v", got)
+	}
+	if _, err := byKey["timer"].Encode([]byte{0}, 4.0); err == nil {
+		t.Error("control timer 5 accepted")
+	}
+	if o := byKey["area_type"].Options[21]; o.Value != 21 || o.Label != "Armed" {
+		t.Errorf("area type 21: %v", o)
 	}
 }

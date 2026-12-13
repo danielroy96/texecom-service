@@ -12,7 +12,7 @@ it over Connect. See the end of this page.
 | Mark | Meaning |
 | --- | --- |
 | **verified** | Checked on this panel: changed at the keypad and diffed, or matched against Connect. Can be written (when `gateway.writes` is on). |
-| **verified, read-only** | Read at the keypad and matched, in a layout that neighbouring changed fields prove, but deliberately not changed (no-touch settings such as the bell type or engineer access), or changed but held back from the app (users' permissions, outputs). The app can't write them (`ReadOnly`). |
+| **verified, read-only** | Read at the keypad and matched, in a layout that neighbouring changed fields prove, but deliberately not changed (no-touch settings such as the bell type or engineer access), or changed but held back from the app (users' permissions; outputs until 2026-12-13). The app can't write them (`ReadOnly`). |
 | **decoded** | Address and layout certain, and the values decode consistently with the manual (INS176) and this panel's settings, without a change to prove it. Shown read-only in the dashboard. |
 | **firmware** | Read from the code that edits it in the panel firmware (its keypad menu), and consistent with this panel's bytes, but not changed at the keypad to prove it. Shown read-only in the dashboard. |
 | **located** | We know which menu the bytes belong to, but not each field. Not in the dashboard. |
@@ -217,14 +217,23 @@ last button (Logon, Disarm, Partarm, Fullarm, Panic, Aux1–3) and battery (bit 
 attributes (U I L 1 2 3 C R), except the digi channels, which keep attributes in tables of their own. Type numbers follow the manual's lists; the digi channels read as
 a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Confirmed, Abort).
 
+Every output is writable since 2026-12-13 (Dan's call). The type byte means something different
+per group, so the app has a picker per group on the same byte, shown for that group only, and the
+service refuses a group change that leaves the type outside the new group's list: system and area
+types index the manual's lists (verified); zone group n, control timer n, PC control n and door
+control are stored as n − 1 (the output editor 0xD0B32, the output evaluator 0xE6667, the door
+bits of 0x18B0: network n device d is (n − 1) × 8 + d − 1), from the firmware, so check one at the
+keypad the first time it's used. User code entered (group 4) has no picker: its numbering isn't
+known.
+
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
-| 0x11B0 | 4 × 2 | Panel outputs (Bell SAB, Entry/Exit Mode): type, group, areas | verified, read-only (read 2026-12-06) |
-| 0x1470 | 1 × 2 | Panel outputs' attributes | verified, read-only (by the pattern; not changed) |
-| 0x11D0 | 4 × 8 | Digi outputs: type, group, areas | verified, read-only (2026-12-06) |
-| 0x1478 | 1 × 8 | Digi outputs' attributes (output 3 Inverted) | verified, read-only (2026-12-06) |
-| 0x13F0 | 4 × 4 | Keypad outputs: type, group, areas | verified, read-only (2026-12-06) |
-| 0x1500 | 1 × 4 | Keypad outputs' attributes | verified, read-only (2026-12-06) |
+| 0x11B0 | 4 × 2 | Panel outputs (Bell SAB, Entry/Exit Mode): type, group, areas | verified, writable since 2026-12-13 (read 2026-12-06) |
+| 0x1470 | 1 × 2 | Panel outputs' attributes | verified, writable since 2026-12-13 (by the pattern; not changed at the keypad) |
+| 0x11D0 | 4 × 8 | Digi outputs: type, group, areas | verified, writable since 2026-12-13 (2026-12-06) |
+| 0x1478 | 1 × 8 | Digi outputs' attributes (output 3 Inverted) | verified, writable since 2026-12-13 (2026-12-06) |
+| 0x13F0 | 4 × 4 | Keypad outputs: type, group, areas | verified, writable since 2026-12-13 (2026-12-06) |
+| 0x1500 | 1 × 4 | Keypad outputs' attributes | verified, writable since 2026-12-13 (2026-12-06) |
 | 0x1430 | 4 × 8 | Digi channels 1–8: type, group, areas (the fourth byte isn't attributes, and isn't known) | addresses checked (2026-12-05) |
 | 0x1510 | 1 × 8 | Digi channels 1–8: attributes | addresses checked (2026-12-05) |
 | 0x5A00 | 4 × 8 | Digi channels 9–16: type, group, areas (9 Tamper Alarm, 10 Mains Power Off, 11–16 not used) | addresses checked (2026-12-05) |

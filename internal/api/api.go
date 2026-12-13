@@ -31,6 +31,8 @@
 //	GET   /v1/chime                 whether chime is on, per area (once its place is mapped)
 //	POST  /v1/areas/{n}/chime       {"on": true}: turn chime on or off with the Chime key (gateway.chime)
 //	GET   /v1/outputs               the outputs and which are on, from Connect's output messages
+//	POST  /v1/outputs/pc/{n}        {"on": bool}: switch PC control output n (gateway.control)
+//	POST  /v1/timers/{n}            {"on": bool}: switch control timer n (gateway.control)
 //	POST  /v1/keypad/message        {"text": "…"}: show a message on the keypad (gateway.keypad)
 //	GET   /v1/diagnostics/devices   power, keypads and expanders
 //	GET   /v1/diagnostics/zones     each zone's state, activations and last activity
@@ -53,6 +55,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -587,6 +590,27 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		p.data = data
+	}
+	// A field shown only for some value of another (an output's type picker, per group) must hold
+	// one of its own options once the change is made: changing an output's group without its type
+	// would leave the old type's number to mean something else.
+	after := maps.Clone(values)
+	for k, v := range body.Values {
+		after[k] = v
+	}
+	for _, f := range res.Fields {
+		if f.When == nil || f.Kind != memmap.Enum || !f.Writable() || !memmap.Equal(after[f.When.Field], f.When.Equals) {
+			continue
+		}
+		b := []byte(nil)
+		if p, ok := work[f.Addr(i)]; ok && len(p.data) == f.Size {
+			b = p.data
+		} else if b, err = s.mem.Read(ctx, link.High, f.Addr(i), f.Size, time.Minute); err != nil {
+			return err
+		}
+		if v, _ := f.Decode(b).(int); !slices.ContainsFunc(f.Options, func(o memmap.Option) bool { return o.Value == v }) {
+			return httpError{http.StatusBadRequest, fmt.Sprintf("pick the %s too", strings.ToLower(f.Label)), map[string]any{"field": f.Key}}
+		}
 	}
 	changed := 0
 	for _, addr := range order {

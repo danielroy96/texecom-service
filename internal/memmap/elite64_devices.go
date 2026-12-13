@@ -151,18 +151,61 @@ func outputs() Resource {
 		}
 		return out
 	}
+	typePicker := func(key, label string, group int, options []Option, help string) Field {
+		return Field{Key: key, Label: label, Kind: Enum, Addrs: at(0), Size: 1, Status: Verified, Options: options,
+			When: &Condition{"group", group}, Help: help}
+	}
 	return Resource{Key: "outputs", Label: "Outputs", Count: len(addrs), First: 1, Names: names, Fields: []Field{
 		{Key: "function", Label: "Output type", Kind: Text, Addrs: at(0), Size: 2, Status: Verified, ReadOnly: true, DecodeFn: outputFunction,
 			Help: "What turns the output on: the output group and the type within it, as the keypad's System outputs menu lists them."},
-		{Key: "group", Label: "Output group", Kind: Enum, Addrs: at(1), Size: 1, Status: Verified, ReadOnly: true, Options: outputGroups,
-			Help: "System types follow the whole panel; Area types follow the areas below."},
-		{Key: "areas", Label: "Areas", Kind: Bitmask, Addrs: at(2), Size: 1, Options: areas(4), Status: Verified, ReadOnly: true,
+		// Writable since 2026-12-13 (Dan: "just make all the outputs editable"). The record (type,
+		// group, areas) was checked at the keypad on 2026-12-06; the type byte means something
+		// different per group, so each group has its own picker on the same byte.
+		{Key: "group", Label: "Output group", Kind: Enum, Addrs: at(1), Size: 1, Status: Verified, Options: outputGroups,
+			Help: "System types follow the whole panel; Area types follow the areas below. Change the type to match after changing this."},
+		typePicker("system_type", "System type", 1, enumOf(systemOutputTypes), "The panel-wide condition that turns the output on."),
+		typePicker("area_type", "Area type", 2, enumOf(areaOutputTypes), "The area condition that turns the output on, in the areas below."),
+		// The type is the zone group, timer, PC output or door, counted from 0 (the output editor
+		// 0xD0B32 stores digit - 1; the output evaluator 0xE6667 tests bit type of 0x394D and 0x394E;
+		// doors are network devices as in the users' door control, 0x18B0).
+		typePicker("zone_group", "Zone group", 3, numbered("Zone group", 4), "The zone group whose zones turn the output on."),
+		typePicker("timer", "Control timer", 5, numbered("Control timer", 4), "On while this control timer is on."),
+		typePicker("pc_output", "PC control output", 6, numbered("PC control", 8), "On while this PC control output is on (switched from the app, Wintex, SMS or the keypad)."),
+		typePicker("door", "Door", 7, doors(), "Pulses when a user with door control for this keypad or expander's door enters their code there."),
+		{Key: "areas", Label: "Areas", Kind: Bitmask, Addrs: at(2), Size: 1, Options: areas(4), Status: Verified,
 			When: &Condition{"group", 2}, Help: "The areas an Area-group output follows."},
-		{Key: "attributes", Label: "Output attributes", Kind: Bitmask, Addrs: attrs, Size: 1, Status: Verified, ReadOnly: true,
+		{Key: "attributes", Label: "Output attributes", Kind: Bitmask, Addrs: attrs, Size: 1, Status: Verified,
 			Options: []Option{{1, "User test"}, {2, "Inverted"}, {3, "Latching"}, {4, "Pulse period 1"},
 				{5, "Pulse period 2"}, {6, "Pulse period 3"}, {7, "Only with custom output 1A"}, {8, "Random"}},
 			Help: "Inverted: 12 V when active instead of 0 V. Latching: stays on until a code and reset. Pulse period n: on for that System timer. Random: on and off at random, within the random times."},
 	}}
+}
+
+// enumOf numbers a list of names from 0, as the panel stores them.
+func enumOf(names []string) []Option {
+	out := make([]Option, len(names))
+	for i, n := range names {
+		out[i] = Option{i, n}
+	}
+	return out
+}
+
+// numbered are "<label> 1" to "<label> n", stored as 0 to n-1.
+func numbered(label string, n int) []Option {
+	out := make([]Option, n)
+	for i := range out {
+		out[i] = Option{i, label + " " + strconv.Itoa(i+1)}
+	}
+	return out
+}
+
+// doors are the keypads' and expanders' doors, network n device d stored as (n-1)*8 + d-1.
+func doors() []Option {
+	out := make([]Option, 16)
+	for i := range out {
+		out[i] = Option{i, fmt.Sprintf("Network %d, device %d", i/8+1, i%8+1)}
+	}
+	return out
 }
 
 var outputGroups = []Option{{0, "Not used"}, {1, "System"}, {2, "Area"}, {3, "Zone"}, {4, "User code entered"},
