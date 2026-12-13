@@ -95,10 +95,15 @@ its own `PanelMemory_Elite_*` unit that computes addresses from capacities — s
 tables from 80-slot to 168-slot spacing and keeps everything above them; the 88's 8 areas fit the
 Elite 64's area bitmasks, so its field widths carry over.
 
-PE168 and PE640 still need derivation. The 168 widens the byte-wide area bitmasks (zone/keypad/output
-area assignment) to two bytes for its 16 areas, which moves the tables after them; the 640 relocates
-whole blocks. Both change field widths and strides, not just base addresses, so a plain address
-transform isn't safe for writable fields — they need their own verified derivation from the `.def`.
+PE168 and PE640 need block-by-block derivation, not an address transform. Their larger capacities
+(the 168 has 4× the 64's zones/areas/users, the 640 far more) grow every count-sized block and
+relocate the ones after it — e.g. on the 168, user names stay at `0x4000` but, 200 users long, push
+the user codes from `0x4190` to `0x4640`; its zone area assignment widens to two bytes a zone and
+its wiring byte moves to `0x540`. So each block's base has to be computed from the capacities
+(laying blocks out consecutively, as Wintex itself does) and checked against the `.def`, with blank
+or unlocatable blocks (zone chime/group, empty text) left read-only until a real panel confirms
+them. The 88 was a clean transform only because its 8 areas and smaller counts keep every block
+inside the 64's reserved footprint.
 
 ## 23 — Finish the remaining settings
 
