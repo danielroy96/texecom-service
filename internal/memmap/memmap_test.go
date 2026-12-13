@@ -830,3 +830,13 @@ func TestDecodeNetwork(t *testing.T) {
 		t.Errorf("slot 9: network %d device %d", e.Network, e.Device)
 	}
 }
+
+// The output editor stores PC output n as type n-1.
+func TestPCControlOutputType(t *testing.T) {
+	m := memmap.Elite64
+	res, _ := m.Resource("outputs")
+	f := res.Fields[0]
+	if got := f.DecodeFn([]byte{1, 6}); got != "PC control 2" {
+		t.Errorf("type 1, group 6: %v", got)
+	}
+}

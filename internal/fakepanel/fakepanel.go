@@ -96,6 +96,9 @@ type Panel struct {
 	Omitted map[int]bool
 	// Outputs are the output locations' states (Connect OUTPUT messages), by location.
 	Outputs map[int]byte
+	// PCOutputs are the PC control outputs (RAM 0x394E), bit n-1 for PC output n: Connect's
+	// commands 18 and 19.
+	PCOutputs byte
 	// Message is the text Set LCD Display put on the virtual keypad (32 bytes), shown until a key
 	// is pressed or MessageTime passes. How the real panel clears one isn't known.
 	Message     []byte
@@ -384,6 +387,17 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 			out = append(out, p.Mem[systemLog+8*k:systemLog+8*k+8]...)
 		}
 		reply(out...)
+	case connect.CmdGetPCOutputs:
+		reply(p.PCOutputs, 0)
+	case connect.CmdSetPCOutputs:
+		if len(body) != 4 {
+			ack(false)
+			return
+		}
+		// As the firmware does it (0xF9585): set the masked bits to the value.
+		v, m := body[0], body[1]
+		p.PCOutputs = (p.PCOutputs | v&m) & (v | ^m)
+		reply(connect.ACK)
 	case connect.CmdGetOutputs:
 		if len(body) != 1 || body[0] > 0x10 {
 			ack(false)

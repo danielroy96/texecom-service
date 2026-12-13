@@ -330,6 +330,35 @@ func (s *Service) LogEvents(ctx context.Context, p link.Priority, slot, n int) (
 	return data, nil
 }
 
+// PCOutputs reads the PC control outputs with Connect's command 18: bit n-1 is PC output n.
+func (s *Service) PCOutputs(ctx context.Context, p link.Priority) (byte, error) {
+	l := s.Link()
+	if l == nil {
+		return 0, ErrNoSession
+	}
+	data, err := l.Request(ctx, p, connect.CmdGetPCOutputs, nil)
+	if err != nil {
+		return 0, err
+	}
+	if len(data) != 2 { // a NAK is one byte
+		return 0, fmt.Errorf("PC outputs reply % x", data)
+	}
+	return data[0], nil
+}
+
+// SetPCOutput turns PC control output n (1-8) on or off with Connect's command 19, leaving the
+// others and the X-10 outputs alone, and reports whether the panel ACKed.
+func (s *Service) SetPCOutput(ctx context.Context, n int, on bool) (bool, error) {
+	l := s.Link()
+	if l == nil {
+		return false, ErrNoSession
+	}
+	if n < 1 || n > connect.PCOutputs {
+		return false, fmt.Errorf("no such PC output %d", n)
+	}
+	return l.Acked(ctx, link.High, connect.CmdSetPCOutputs, connect.PCOutputsBody(n, on))
+}
+
 // ZoneCommand sends a Connect command whose payload is one zone number (Bypass Zone, Unbypass
 // Zone) and reports whether the panel ACKed it.
 func (s *Service) ZoneCommand(ctx context.Context, cmd byte, zone int) (bool, error) {

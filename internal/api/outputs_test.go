@@ -1,10 +1,12 @@
 package api_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/fakepanel"
 	"github.com/danielroy96/texecom-service/internal/testutil"
 )
 
@@ -56,5 +58,69 @@ func TestOutputs(t *testing.T) {
 	_, st := r.get(t, "/v1/state")
 	if outs := st["outputs"].([]any); len(outs) != 10 || outs[1].(map[string]any)["state"] != 5.0 {
 		t.Errorf("state outputs %v", st["outputs"])
+	}
+}
+
+// PC control outputs: read with Connect's command 18 and switched with 19, one bit at a time and
+// behind gateway.control.
+func TestPCOutputs(t *testing.T) {
+	r := start(t, false, "  control: true")
+	r.panel.Lock(func(p *fakepanel.Panel) {
+		p.PCOutputs = 0b0001                    // PC output 1 on
+		copy(p.Mem[0x11DC:], []byte{1, 6})      // digi output 4 follows PC output 2
+		copy(p.Mem[0x240:], "Porch light     ") // PC output 2's text
+	})
+	pc := func() []any {
+		_, out := r.get(t, "/v1/outputs")
+		if out["pc_error"] != nil || out["pc_control"] != true {
+			t.Fatalf("pc_error %v, pc_control %v", out["pc_error"], out["pc_control"])
+		}
+		return out["pc_outputs"].([]any)
+	}
+	list := pc()
+	p1, p2 := list[0].(map[string]any), list[1].(map[string]any)
+	if len(list) != 8 || p1["on"] != true || p2["on"] != false || p2["text"] != "Porch light" || fmt.Sprint(p2["outputs"]) != "[6]" {
+		t.Fatalf("pc outputs %v", list)
+	}
+	set := func(n string, body map[string]any) (int, map[string]any) {
+		return r.call(t, "POST", "/v1/outputs/pc/"+n, body, token)
+	}
+	if code, out := set("2", map[string]any{"on": true, "by": "Dan"}); code != 200 || out["on"] != true {
+		t.Fatalf("turn PC output 2 on: %d %v", code, out)
+	}
+	var bits byte
+	r.panel.Lock(func(p *fakepanel.Panel) { bits = p.PCOutputs })
+	if bits != 0b0011 {
+		t.Errorf("after turning 2 on: %08b", bits)
+	}
+	if code, _ := set("1", map[string]any{"on": false}); code != 200 {
+		t.Errorf("turn PC output 1 off: %d", code)
+	}
+	if l := pc(); l[0].(map[string]any)["on"] != false || l[1].(map[string]any)["on"] != true {
+		t.Errorf("after turning 1 off: %v", l)
+	}
+	for n, want := range map[string]int{"0": 404, "9": 404, "x": 404} {
+		if code, _ := set(n, map[string]any{"on": true}); code != want {
+			t.Errorf("PC output %s: %d", n, code)
+		}
+	}
+	if code, _ := set("3", map[string]any{}); code != 400 {
+		t.Errorf("no on: %d", code)
+	}
+	if n := sent(r, connect.CmdSetPCOutputs); n != 2 {
+		t.Errorf("Set PC Outputs sent %d times", n)
+	}
+}
+
+func TestPCOutputsNeedControl(t *testing.T) {
+	r := start(t, false)
+	if code, _ := r.call(t, "POST", "/v1/outputs/pc/1", map[string]any{"on": true}, token); code != 403 {
+		t.Errorf("with gateway.control off: %d", code)
+	}
+	if n := sent(r, connect.CmdSetPCOutputs); n != 0 {
+		t.Errorf("Set PC Outputs sent %d times", n)
+	}
+	if _, out := r.get(t, "/v1/outputs"); out["pc_control"] != false || out["pc_outputs"].([]any)[0].(map[string]any)["on"] != false {
+		t.Errorf("reading still works: %v %v", out["pc_control"], out["pc_outputs"])
 	}
 }

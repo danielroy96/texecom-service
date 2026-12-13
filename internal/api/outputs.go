@@ -1,11 +1,15 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/panel"
 )
 
@@ -18,8 +22,18 @@ import (
 // ten locations with Connect's Get Outputs (20, found in the firmware), so they're known before
 // any message; each location says which ("source": "read" or "message"). Each output in the settings (its
 // type from the outputs resource) is matched to its location and bit through the memory map's
-// OutputBits, which are inferred. Switching PC Control outputs isn't built: their place in live
-// memory on the Elite 64 isn't known.
+// OutputBits, which are inferred.
+//
+// PC control outputs (alarm roadmap 13), 1-8, are bits the panel keeps in RAM 0x394E: an output
+// set to the PC control type follows its bit. "pc_outputs" reads them fresh with Connect's
+// command 18, each with its name (PC output text, 1-4) and the outputs that follow it. Behind
+// gateway.control:
+//
+//	POST /v1/outputs/pc/{n}  {"on": true, "by": "<who>"}
+//
+// sends command 19 for that bit alone (connect.PCOutputsBody; the link refuses any other form)
+// and reads the bits back: only the panel showing the change counts. The keypad's PC output menu,
+// SMS control and Wintex switch the same bits.
 
 type outputRow struct {
 	Number   int        `json:"number"`
@@ -51,7 +65,27 @@ func (s *Server) getOutputs(w http.ResponseWriter, r *http.Request) error {
 	}
 	slices.SortFunc(locations, func(a, b outputLocation) int { return a.Location - b.Location })
 	out := map[string]any{"locations": locations, "outputs": []outputRow{}, "config_error": nil,
-		"bits_mapped": false, "pc_control": false}
+		"bits_mapped": false, "pc_control": s.gw.Control, "pc_outputs": []pcOutput{}, "pc_error": nil}
+	pcs := make([]pcOutput, connect.PCOutputs)
+	for i := range pcs {
+		pcs[i] = pcOutput{Number: i + 1, Name: "PC output " + strconv.Itoa(i+1), Outputs: []int{}}
+	}
+	if bits, err := s.panel.PCOutputs(r.Context(), link.Normal); err != nil {
+		out["pc_error"] = errText(err)
+	} else {
+		for i := range pcs {
+			on := bits>>i&1 == 1
+			pcs[i].On = &on
+		}
+	}
+	out["pc_outputs"] = pcs // the elements are filled in below, once the settings are read
+	if msgs, err := s.configItems(r.Context(), "messages"); err == nil {
+		for i := range pcs {
+			if t, ok := msgs[1][fmt.Sprintf("pc_output_%d", i+1)].(string); ok && strings.TrimSpace(t) != "" {
+				pcs[i].Text = strings.TrimSpace(t)
+			}
+		}
+	}
 
 	m, err := s.memmap()
 	if err != nil {
@@ -75,6 +109,12 @@ func (s *Server) getOutputs(w http.ResponseWriter, r *http.Request) error {
 		}
 		if v, ok := items[row.Number]; ok {
 			row.Function, row.Group = v["function"], v["group"]
+			if f, ok := v["function"].(string); ok {
+				var n int
+				if _, err := fmt.Sscanf(f, "PC control %d", &n); err == nil && n >= 1 && n <= len(pcs) {
+					pcs[n-1].Outputs = append(pcs[n-1].Outputs, row.Number)
+				}
+			}
 		}
 		if i < len(m.OutputBits) && m.OutputBits[i].Location >= 0 {
 			loc, bit := m.OutputBits[i].Location, m.OutputBits[i].Bit
@@ -87,6 +127,58 @@ func (s *Server) getOutputs(w http.ResponseWriter, r *http.Request) error {
 		rows = append(rows, row)
 	}
 	out["outputs"] = rows
+	out["pc_outputs"] = pcs
 	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// pcOutput is one PC control output: its bit's state (null if it couldn't be read), its PC output
+// text, and the outputs set to follow it.
+type pcOutput struct {
+	Number  int    `json:"number"`
+	Name    string `json:"name"`
+	Text    string `json:"text,omitempty"`
+	On      *bool  `json:"on"`
+	Outputs []int  `json:"outputs"`
+}
+
+func (s *Server) setPCOutput(w http.ResponseWriter, r *http.Request) error {
+	if !s.gw.Control {
+		return httpError{http.StatusForbidden, "switching outputs from the app is turned off (gateway.control)", nil}
+	}
+	n, err := strconv.Atoi(r.PathValue("n"))
+	if err != nil || n < 1 || n > connect.PCOutputs {
+		return httpError{http.StatusNotFound, "no such PC output (1-8)", nil}
+	}
+	var body struct {
+		On *bool  `json:"on"`
+		By string `json:"by"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	if body.On == nil {
+		return httpError{http.StatusBadRequest, `say "on": true or false`, nil}
+	}
+	on, by := *body.On, who(body.By)
+	s.actionMu.Lock()
+	defer s.actionMu.Unlock()
+	ctx := r.Context()
+	acked, err := s.panel.SetPCOutput(ctx, n, on)
+	if err != nil {
+		return httpError{http.StatusServiceUnavailable, "couldn't send the command: " + err.Error(), nil}
+	}
+	if !acked {
+		s.log.Warn("PC output from the app: the panel refused it", "output", n, "on", on, "by", by)
+		return httpError{http.StatusConflict, "the panel refused to switch the PC output", map[string]any{"code": CodeRefused}}
+	}
+	bits, err := s.panel.PCOutputs(ctx, link.High)
+	if err != nil || bits>>(n-1)&1 == 1 != on {
+		s.log.Warn("PC output from the app: the panel didn't confirm it", "output", n, "on", on, "by", by, "err", err)
+		return httpError{http.StatusConflict, "the panel took the command, but didn't show the PC output changed",
+			map[string]any{"code": CodeNotConfirmed}}
+	}
+	s.log.Info("PC output switched from the app", "output", n, "on", on, "by", by)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "number": n, "on": on})
 	return nil
 }

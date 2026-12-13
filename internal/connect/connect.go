@@ -46,6 +46,8 @@ const (
 	CmdSetLCDDisplay          = 14 // exactly 32 bytes of text: the panel NAKs any other length (firmware, docs/connect-protocol.md)
 	CmdGetLogPointer          = 15 // the system log's next slot, 2 bytes little-endian
 	CmdGetLogEvents           = 16 // slot (2 bytes LE), count (1-10): count 8-byte entries from slot on
+	CmdGetPCOutputs           = 18 // reply: 2 bytes, the PC control outputs (RAM 0x394E: bit n-1 is PC output n) and the X-10 outputs (0x3958)
+	CmdSetPCOutputs           = 19 // value, mask, value 2, mask 2: sets 0x394E's masked bits to value; the second pair toggles X-10 outputs. Only sent as PCOutputsBody builds it (Guarded)
 	CmdGetOutputs             = 20 // an output location (0-9 the panel's own, as OutputLocationName): its state byte
 	CmdGetPanelIdentification = 22
 	CmdGetDateTime            = 23 // reply: day, month, year-2000, hour, minute, second
@@ -61,14 +63,36 @@ const (
 const MaxLogEvents = 10
 
 // Forbidden are command numbers the service must never send (docs/connect-protocol.md, read from
-// the panel firmware): 0xE0 reboots the panel, 0xE1/0xE2 are for firmware upgrades, 19 and 21
-// drive outputs directly (one frame could sound the bell), 26 and 28 change or delete users and
-// their codes, and 38 and 39 are for Texecom's comms modules (39 can rewrite the UDL password).
-// The link refuses them, so no bug or crafted request can reach the panel with one.
+// the panel firmware): 0xE0 reboots the panel, 0xE1/0xE2 are for firmware upgrades, 21 drives
+// outputs directly (one frame could sound the bell), 26 and 28 change or delete users and their
+// codes, and 38 and 39 are for Texecom's comms modules (39 can rewrite the UDL password). The
+// link refuses them, so no bug or crafted request can reach the panel with one.
 var Forbidden = map[byte]string{
-	19: "set output flags", 21: "set outputs", 26: "set user", 28: "delete user",
+	21: "set outputs", 26: "set user", 28: "delete user",
 	38: "comms module status", 39: "comms module handshake",
 	0xE0: "reboot", 0xE1: "upgrade marker", 0xE2: "comms module mode", 0xE7: "comms module",
+}
+
+// Guarded are commands the link sends only with a body their check accepts. Set PC Outputs (19)
+// only switches PC control outputs: its X-10 half (value 2, mask 2) must be zero, so it can't
+// touch anything else. PC control outputs drive only the outputs an installer set to the PC
+// control type (firmware: the keypad's PC output menu at 0xD04B8 toggles the same bits).
+var Guarded = map[byte]func(body []byte) bool{
+	CmdSetPCOutputs: func(b []byte) bool { return len(b) == 4 && b[2] == 0 && b[3] == 0 },
+}
+
+// PCOutputs is how many PC control outputs the panel has (the output editor's limit for the PC
+// control group, firmware table 0xA028C; the keypad names the first four).
+const PCOutputs = 8
+
+// PCOutputsBody is Set PC Outputs' body: PC output n (1-8) on or off, the rest and X-10 left alone.
+func PCOutputsBody(n int, on bool) []byte {
+	bit := byte(1) << (n - 1)
+	v := byte(0)
+	if on {
+		v = bit
+	}
+	return []byte{v, bit, 0, 0}
 }
 
 // Message types, and the SET_EVENT_MESSAGES flags (bit per type).

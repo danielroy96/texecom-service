@@ -91,6 +91,8 @@ type Panel interface {
 	Zones() (map[int]connect.ZoneDetails, map[int]connect.ZoneState)
 	ZoneStateNow(ctx context.Context, zone int) (connect.ZoneState, error)
 	ZoneCommand(ctx context.Context, cmd byte, zone int) (bool, error)
+	PCOutputs(ctx context.Context, p link.Priority) (byte, error)
+	SetPCOutput(ctx context.Context, n int, on bool) (bool, error)
 	Outputs() map[int]panel.OutputState
 	Power() (*connect.Power, []byte, time.Time)
 }
@@ -217,6 +219,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/chime", auth(s.getChime))
 	mux.HandleFunc("POST /v1/areas/{n}/chime", auth(s.setChime))
 	mux.HandleFunc("GET /v1/outputs", auth(s.getOutputs))
+	mux.HandleFunc("POST /v1/outputs/pc/{n}", auth(s.setPCOutput))
 	mux.HandleFunc("POST /v1/keypad/message", auth(s.keypadMessage))
 	mux.HandleFunc("GET /v1/diagnostics/devices", auth(s.diagDevices))
 	mux.HandleFunc("GET /v1/diagnostics/zones", auth(s.diagZones))

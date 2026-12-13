@@ -184,6 +184,9 @@ func outputFunction(b []byte) any {
 	case 2:
 		return "Area: " + name(areaOutputTypes)
 	}
+	if group == 6 { // the editor stores PC output n as n-1 (firmware 0xD0B32), its bit in RAM 0x394E
+		return "PC control " + strconv.Itoa(t+1)
+	}
 	for _, g := range outputGroups {
 		if g.Value == group {
 			return g.Label + " " + strconv.Itoa(t)

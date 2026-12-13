@@ -177,12 +177,18 @@ func TestForbiddenCommandsAreNeverSent(t *testing.T) {
 	}()
 	l := New(a, Options{CmdTimeout: 20 * time.Millisecond, CmdRetries: 1}, func(Frame) {})
 	defer l.Close()
-	for _, cmd := range []byte{0xE0, 0xE1, 0xE2, 19, 21, 26, 28, 38, 39} {
+	for _, cmd := range []byte{0xE0, 0xE1, 0xE2, 21, 26, 28, 38, 39} {
 		if _, err := l.Request(context.Background(), High, cmd, []byte{1}); !errors.Is(err, ErrForbidden) {
 			t.Errorf("command %d: %v", cmd, err)
 		}
 		if _, err := l.Acked(context.Background(), High, cmd, nil); !errors.Is(err, ErrForbidden) {
 			t.Errorf("command %d acked: %v", cmd, err)
+		}
+	}
+	// Set PC Outputs only without its X-10 half, and only with all four bytes.
+	for _, body := range [][]byte{{1, 1, 0, 1}, {1, 1, 1, 0}, {1, 1}, nil, {1, 1, 0, 0, 0}} {
+		if _, err := l.Request(context.Background(), High, 19, body); !errors.Is(err, ErrForbidden) {
+			t.Errorf("command 19 % x: %v", body, err)
 		}
 	}
 	select {

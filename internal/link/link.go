@@ -113,10 +113,14 @@ func (l *Link) fail(err error) {
 }
 
 // Request sends a Connect command and returns the response's data (after the command byte).
-// Commands in connect.Forbidden are refused without sending anything.
+// Commands in connect.Forbidden, and connect.Guarded ones with a body their check refuses, are
+// refused without sending anything.
 func (l *Link) Request(ctx context.Context, p Priority, cmd byte, body []byte) ([]byte, error) {
 	if what, bad := connect.Forbidden[cmd]; bad {
 		return nil, fmt.Errorf("%w: Connect command %d (%s) is never sent", ErrForbidden, cmd, what)
+	}
+	if ok, guarded := connect.Guarded[cmd]; guarded && !ok(body) {
+		return nil, fmt.Errorf("%w: Connect command %d with body % x", ErrForbidden, cmd, body)
 	}
 	return l.submit(ctx, p, &request{cmd: cmd, body: body, timeout: l.opts.CmdTimeout})
 }
