@@ -72,7 +72,8 @@ var (
 		"system_options.speaker_tones", // 0xC47
 		"messages.custom_output_1",     // 0x1F80: Wintex shifts 0x1E68-0x1F7F up by 4
 	}
-	olderDropped = []string{"messages.pc_output_1", "messages.pc_output_2", "messages.pc_output_3", "messages.pc_output_4"}
+	olderDropped = append([]string{"messages.pc_output_1", "messages.pc_output_2", "messages.pc_output_3", "messages.pc_output_4"},
+		reportCodeFields...) // report codes: Wintex places them per model, not mapped yet
 )
 
 // family32k is the Elite 24 and 48: the Elite 64's 32 KB layout with smaller zone tables (48 slots,

@@ -433,18 +433,30 @@ same in all five, which is how the layout was checked.
 | 0x7090–0x7537 | | ComIP / ComWiFi / 4G and DualCom: an IP address and port, APNs, account. Wintex's PE64_V6 default image lays out: 0x7090 a destination `IP:port` (default `172.16.10.10:9000`, ~20 bytes, byte 0x33 at 0x70AE); 0x7240 an APN (`apn5.com`); 0x72C4/0x72CC the Module PINs below (defaults `999999`, `4321`); 0x74B8 a second APN (`apn6.com`); then a CSL DualCom block — 0x74F8 host (`csldual.com`), 0x7518 GPRS user/APN (`dualcomgprs19`), 0x7528 account/chip (`QO680677`). Field widths unconfirmed; the names are from the defaults and Wintex's `gbSmartComIP`/`lbAccountRef` forms, not the firmware | located; defaults from Wintex (2026-12-13) |
 | 0x72C4 | 16 | Module PINs | **secret** |
 
-**Reporting codes** have no keypad screen (Wintex only). Their layout comes from the firmware's
-"default the reporting tables" code (0xB74EE), which copies each table's factory values from flash:
+**Reporting codes** have no keypad screen (Wintex only). Each zone type and each other event holds
+an **index** into one of two code tables, not the code itself. Placed from Wintex's report-code
+editor (its form setup at 0x67CD23 for panel type 0x13; its "Report Codes.txt" export at
+0x67ED80), and checked against Wintex's Elite 64 V6 default image (2026-12-13): every zone type's
+codes, and 106 of the first 109 events', decode to the defaults Wintex itself lists for them.
 
 | Address | Size | What |
 | --- | --- | --- |
-| 0x1D50, then 0x5D1D | 2 × 141, then 2 × 3 | Contact ID event code per report event, as hex digits with A for 0 (`01 1A` = 110, Fire) |
-| 0x1E6C, then 0x5D81 | 2 × 128, then 2 × 12 | SIA code per report event, two letters (`FA`, `BA`...) |
+| 0x1D50, then 0x5D1D | 2 × 141, then 2 × 3 | Contact ID code table: three digits in two bytes, A for 0 (`01 1A` = 110). Index 0 is 000, not reported |
+| 0x1E6C, then 0x5D81 | 2 × 128, then 2 × 12 | SIA code table, two letters (`FA`, `BA`...). Index 0 is `**`, not reported |
+| 0x1B80 + t | 22 × 1 | Contact ID code (index) per zone type t, sent for alarm and restore (Contact ID's qualifier tells them apart) |
+| 0x1C00 + t | 22 × 1 | Contact ID code per zone type for bypass and unbypass |
+| 0x1C20 + 2t | 22 × 2 | SIA alarm, restore code per zone type |
+| 0x1D20 + 2t | 22 × 2 | SIA bypass, unbypass code per zone type |
+| 0x1B96 + e, then 0x5950 + (e − 103) | 103 + 14 | Contact ID code per event e (Keypad Medical, Keypad Fire... in Wintex's order) |
+| 0x1C4C + 2e, then 0x5982 + 2(e − 103) | 103 × 2 + 14 × 2 | SIA code, restore code per event |
 | 0x0B90, then 0x605E | 1 × 139, then 1 × 12 | Each event's report class 0–7, the Reports bits above (priority alarm ... restores) |
-| 0x1B80, 0x5950; 0x1C00; 0x1C20, 0x5982; 0x1D20 | 125 + 14; 22; 250 + 28; 44 | Lookups from zone types and log events to report events (pairs: alarm, restore) |
 | 0x5FFA | 2 × 12 | More Contact ID codes (`07 51`...) |
 
-Naming each report event (which entry is which) isn't done, so the app doesn't show these.
+Wintex names up to 117 events depending on firmware level (lists of 101, 103, 108, 109 and 117);
+the V6 default image programs 109 (to ACK Received) and leaves the rest of the second tables 0xFF,
+so the map serves 109. Served as `zone_reports` and `event_reports`, read-only (inferred) until read
+back from a panel: a wrong report code sends the alarm receiving centre the wrong alarm. The code
+tables themselves aren't served; the options are their default contents.
 
 The menu's items, from text entry 0x4830, and their editors: Reset Digi?, Start Test Call (0xD3796),
 MSN/Pre-Dial No., Program Digi (0xC7F9E), Connect App (0xD4658, reads the ARC settings to find the

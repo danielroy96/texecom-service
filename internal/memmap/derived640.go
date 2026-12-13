@@ -306,11 +306,11 @@ var family640 = layout{
 		"system_config.open_zones", "system_config.remote_arming", "system_config.battery_replacement",
 		"system_options.speaker_tones",
 	},
-	dropped: []string{
+	dropped: append([]string{
 		"outputs.function", "outputs.group", "outputs.system_type", "outputs.area_type", "outputs.zone_group", "outputs.timer", "outputs.pc_output", "outputs.door", "outputs.areas", "outputs.attributes",
 		"users.doors", "keypads.zone_1", "keypads.zone_2",
 		"messages.pc_output_1", "messages.pc_output_2", "messages.pc_output_3", "messages.pc_output_4",
-	},
+	}, reportCodeFields...),
 	// Each matched to the Elite 64's defaults around it in the 640's default image.
 	protected: [][2]int{
 		{0xA1DC, 0xA1EC},   // the UDL password (0x1668 on the 64)

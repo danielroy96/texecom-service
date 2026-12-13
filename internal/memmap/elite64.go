@@ -101,6 +101,8 @@ var Elite64 = &Map{
 		messages(),
 		comms(),
 		arcs(),
+		zoneReports(),
+		eventReports(),
 	},
 }
 
