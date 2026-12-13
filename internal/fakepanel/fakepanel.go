@@ -102,10 +102,10 @@ type Panel struct {
 	// PCOutputs are the PC control outputs (RAM 0x394E), bit n-1 for PC output n: Connect's
 	// commands 18 and 19.
 	PCOutputs byte
-	// Message is the text Set LCD Display put on the virtual keypad (32 bytes), shown until a key
-	// is pressed or MessageTime passes. How the real panel clears one isn't known.
-	Message     []byte
-	MessageTime time.Duration
+	// Message is the panel message Set LCD Display wrote (RAM 0x101A, 32 bytes). As on the real
+	// panel, the idle screen shows it in place of the banner and time while its first byte isn't
+	// zero, and a code entered at the keypad clears it; it has no timeout.
+	Message []byte
 	// RefuseMessage NAKs Set LCD Display.
 	RefuseMessage bool
 	// NoOmitMenu makes the Omit key do nothing, as if the panel's omit sequence were different.
@@ -128,10 +128,9 @@ type Panel struct {
 	TestsRun []string
 
 	// The virtual keypad's menu: what's been typed, which menu it's in, and the item chosen.
-	typed     []byte
-	menu      string
-	item      int
-	messageAt time.Time
+	typed []byte
+	menu  string
+	item  int
 
 	Received    []int // Connect commands, in order
 	UDLLogins   int
@@ -149,7 +148,7 @@ type Panel struct {
 // New makes a panel with the given UDL password and the standard fixture memory.
 func New(password string) *Panel {
 	p := &Panel{password: []byte(password), Mem: Fixture(password), Live: make([]byte, udl.LiveSize),
-		Open: map[int]bool{}, Omitted: map[int]bool{}, Outputs: map[int]byte{}, MessageTime: 10 * time.Second, Power: []byte{0xb0, 0xae, 0xad, 0x1c, 0x01}, // 13.56 V, 252 mA: mains on
+		Open: map[int]bool{}, Omitted: map[int]bool{}, Outputs: map[int]byte{}, Power: []byte{0xb0, 0xae, 0xad, 0x1c, 0x01}, // 13.56 V, 252 mA: mains on
 		Now: time.Now, Zone: time.UTC, log: slog.With("component", "fake-panel")}
 	p.ricochetLive()
 	p.networkLive()
@@ -338,7 +337,7 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 			ack(false)
 			return
 		}
-		p.Message, p.messageAt = slices.Clone(body), p.Now()
+		p.Message = slices.Clone(body)
 		ack(true)
 	case connect.CmdGetLCDDisplay:
 		if p.NoLCD {
@@ -519,7 +518,6 @@ var userMenu = map[int]string{0: "Exit Menu", 1: "View Event Log", 2: "Change Co
 // back to the idle screen. These are the sequences alarm roadmaps 09 and 16 expect, still to be
 // checked on the real panel.
 func (p *Panel) virtualKey(k byte) {
-	p.Message = nil
 	digit := map[byte]byte{0x01: '1', 0x02: '2', 0x03: '3', 0x04: '4', 0x05: '5', 0x06: '6', 0x07: '7', 0x08: '8', 0x09: '9', 0x0A: '0'}
 	if p.userMenuKey(k, digit[k]) {
 		return
@@ -530,6 +528,9 @@ func (p *Panel) virtualKey(k byte) {
 		p.typed = nil
 	case digit[k] != 0:
 		p.typed = append(p.typed, digit[k])
+		if p.codeTyped() { // a code entered clears the panel message (firmware 0xC08C6)
+			p.Message = nil
+		}
 	case k == 0x0B && p.menu == "" && p.codeTyped() && !p.NoOmitMenu: // Omit
 		p.menu, p.typed = "omit", nil
 	case k == 0x0D && p.menu == "omit": // Yes: toggle the zone
@@ -729,7 +730,7 @@ func (p *Panel) LEDs() byte {
 // Screen is what the keypad shows when idle: the banner, then the time and date as the real
 // panel writes them ("19:58.06 Thu 03 ").
 func (p *Panel) Screen() []byte {
-	if p.Message != nil && p.Now().Sub(p.messageAt) < p.MessageTime {
+	if len(p.Message) == 32 && p.Message[0] != 0 && p.menu == "" {
 		return slices.Clone(p.Message)
 	}
 	if p.menu == "omit" {

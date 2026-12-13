@@ -186,7 +186,10 @@ func (s *Service) PanelIdle(ctx context.Context) (bool, error) {
 }
 
 // Resettable reports whether an area can be reset now: it's unset (not armed, arming, in entry
-// or still in alarm) and the panel wants a reset.
+// or still in alarm) and the panel wants a reset. Reset Required (area flag 36, RAM 0x15B8) is
+// set only by the engineer reset area options (alarms, confirmed, tamper, faults, No ATS and AC
+// fail engineer reset: firmware 0xB86E2, 0xBCECA, 0xE4788, 0xE4D2E and others), and a code at a
+// keypad resets only areas without it (0xC0FD5), so it means an engineer or anti-code reset.
 func Resettable(flags connect.AreaFlags, area int) bool {
 	for _, f := range []int{connect.FlagAlarm, connect.FlagEntry, connect.FlagSecondEntry, connect.FlagExit,
 		connect.FlagArmed, connect.FlagFullArmed, connect.FlagPartArmed, connect.FlagPartArming, connect.FlagForceArmed} {
@@ -198,8 +201,10 @@ func Resettable(flags connect.AreaFlags, area int) bool {
 }
 
 // ResetArea resets an area after an alarm (Connect's reset, as Home Assistant's disarm uses),
-// returning whether the panel accepted it. The panel refuses when the area needs an engineer or
-// anti-code reset. Callers check Resettable first.
+// returning whether the panel ACKed it. Callers check Resettable first. From the firmware, the
+// handler (0xF9278) ACKs any non-empty area mask and calls the reset routine (0xF1306, source 7),
+// which resets those areas that aren't armed and clears their Reset Required, logging the reset.
+// Nothing checks for an engineer or anti-code reset, so this resets an area waiting for one.
 func (s *Service) ResetArea(ctx context.Context, area int) (bool, error) {
 	l := s.Link()
 	if l == nil {
@@ -239,8 +244,8 @@ func (s *Service) ArmArea(ctx context.Context, area int, mode, by string) (bool,
 		})
 }
 
-// DisarmArea disarms one area for the gateway (after a reset, if the panel wants one first), as
-// Home Assistant's disarm does. The caller has checked the user's code.
+// DisarmArea disarms one area for the gateway (after a reset, if the area is in alarm or flags
+// Reset Required), as Home Assistant's disarm does. That reset also clears an engineer reset. The caller has checked the user's code.
 func (s *Service) DisarmArea(ctx context.Context, area int, by string) (bool, error) {
 	return s.control(ctx, area, by, "disarm", func(l *link.Link, mask []byte) (bool, error) {
 		s.mu.Lock()

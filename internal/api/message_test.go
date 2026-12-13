@@ -31,11 +31,29 @@ func TestKeypadMessage(t *testing.T) {
 	if code, out := send("Back in 10 mins: door's on latch"); code != 200 || out["sent"].([]any)[1] != " door's on latch" {
 		t.Errorf("wrapped: %d %v", code, out)
 	}
-	// A keypress clears it on the simulator.
+	line := func() any { _, scr := r.get(t, "/v1/display"); return scr["lines"].([]any)[0] }
+	// It stays through other keys (the firmware has no timeout) until a code is entered.
 	r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no"}, token)
-	_, scr := r.get(t, "/v1/display")
-	if scr["lines"].([]any)[0] != "Fake Panel      " {
-		t.Errorf("after a key: %v", scr["lines"])
+	if l := line(); l != "Back in 10 mins:" {
+		t.Errorf("after No: %q", l)
+	}
+	for _, k := range "5678" {
+		r.call(t, "POST", "/v1/keypad", map[string]any{"key": string(k)}, token)
+	}
+	if l := line(); l != "Fake Panel      " {
+		t.Errorf("after a code: %q", l)
+	}
+	r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no"}, token)
+	// Clearing sends zeros, and works while set too.
+	send("Hello")
+	if code, out := r.call(t, "POST", "/v1/keypad/message", map[string]any{"clear": true, "text": "x"}, token); code != 400 {
+		t.Errorf("clear with text: %d %v", code, out)
+	}
+	if code, out := r.call(t, "POST", "/v1/keypad/message", map[string]any{"clear": true}, token); code != 200 || out["sent"] != nil {
+		t.Errorf("clear: %d %v", code, out)
+	}
+	if l := line(); l != "Fake Panel      " {
+		t.Errorf("after clearing: %q", l)
 	}
 	r.panel.Lock(func(p *fakepanel.Panel) { p.RefuseMessage = true })
 	if code, out := send("Hello"); code != 409 || out["code"] != "refused" {
@@ -46,6 +64,9 @@ func TestKeypadMessage(t *testing.T) {
 	testutil.Eventually(t, 5*time.Second, "armed", func() bool { return areaState(t, r) == "armed_away" })
 	if code, _ := send("Hello"); code != 423 {
 		t.Errorf("while set: %d", code)
+	}
+	if code, _ := r.call(t, "POST", "/v1/keypad/message", map[string]any{"clear": true}, token); code != 200 {
+		t.Errorf("clear while set: %d", code)
 	}
 }
 

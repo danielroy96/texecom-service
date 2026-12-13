@@ -293,7 +293,8 @@ func (s *Service) runCommand(ctx context.Context, l *link.Link, cmd Command) err
 	if cmd.Action == "arm_away" {
 		ok, err = l.Acked(ctx, link.High, connect.CmdArmAreas, append([]byte{connect.ArmFull}, mask...))
 	} else {
-		// After an alarm the panel wants a reset before it will disarm.
+		// After an alarm, a reset before the disarm. The firmware's disarm (command 8) doesn't
+		// ask for one, and this reset also clears an engineer reset (see ResetArea).
 		if needsReset {
 			if r, err := l.Acked(ctx, link.High, connect.CmdResetAreas, mask); err != nil {
 				return err

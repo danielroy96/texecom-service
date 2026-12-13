@@ -1294,8 +1294,7 @@ func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if !ok {
-		return httpError{http.StatusConflict, "the panel refused the reset: this area may need an engineer or anti-code reset",
-			map[string]any{"code": CodeRefused}}
+		return httpError{http.StatusConflict, "the panel refused the reset", map[string]any{"code": CodeRefused}}
 	}
 	s.log.Info("area reset", "area", n)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "area": n})

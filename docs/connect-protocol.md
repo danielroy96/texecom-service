@@ -47,12 +47,12 @@ The service-name column gives the constant in `internal/connect`, where there is
 | 6 | Arm areas | 8 | mode (0 full, 1–3 part sets), area mask | ACK | `CmdArmAreas` |
 | 7 | Protocol version? | 6 | none | always `01 02` | not yet |
 | 8 | Disarm areas | 7 | area mask | ACK | `CmdDisarmAreas` |
-| 9 | Reset areas | 7 | area mask | ACK | `CmdResetAreas` |
+| 9 | Reset areas | 7 | area mask | ACK for any non-empty mask; resets the areas, **engineer reset included** (below) | `CmdResetAreas` |
 | 10 | System flags | 6 | none | 8 bytes (RAM 0x16AE–0x16B5): 64 flags, flag n in byte n/8, bit n%8, named as the system output types (`connect.SystemFlags`) | `CmdGetSystemFlags`: `/v1/alerts` |
 | 11 | Area flags | 8 | first flag, count; first + count ≤ 73 | one byte a flag: a bit per area | `CmdGetAreaFlags` |
 | 12 | Key press | 7 | key code (1–23) | ACK | `CmdKeyPress` |
 | 13 | LCD display | 6 | none | 32 bytes of the keypad screen (RAM 0x0C0A) | `CmdGetLCDDisplay` |
-| 14 | Set LCD display | 38 | **exactly 32 bytes of text** | ACK | `CmdSetLCDDisplay` |
+| 14 | Set LCD display | 38 | **exactly 32 bytes of text** (32 zero bytes clear it) | ACK; the panel message, RAM 0x101A (below) | `CmdSetLCDDisplay` |
 | 15 | Log pointer | 6 | none | 2 bytes, the event log's next slot (RAM 0x1064) | `CmdGetLogPointer`: system log |
 | 16 | **Log entries** | 9 | log slot (2 bytes, little-endian, ≤ the last slot), count (≤ 10) | 8 bytes an entry, raw, from slot onwards (event log at config 0x2000) | `CmdGetLogEvents`: system log |
 | 17 | **Log entry as text** | 8 | log slot (2 bytes) | the entry as the panel's text (length set by the panel) | not yet |
@@ -98,7 +98,16 @@ Any other number is NAKed.
   - It sets bit 5 of the zone state and logs the omit: a log entry whose code is the zone's type and whose group is 7 (8 for reinstating), with the zone as the parameter.
   - The handler doesn't check that the areas are unset. The service's `/v1/zones/{n}/omit` checks that (and the user's code) before sending command 4.
   - It ACKs whether or not it omitted the zone, so read the zone state back.
-- **14 (set LCD text):** takes exactly 32 bytes, confirmed (roadmap task 14 guessed this).
+- **9 (reset), from the handler (0xF9278) and the reset routine (0xF1306):**
+  - It reads one byte of area mask, NAKs it if it's zero, and otherwise calls the reset routine with source 7 and ACKs. The ACK doesn't say whether anything was reset.
+  - The routine leaves out armed areas (area flag 21), unless the panel is in one of its engineer states (RAM 0x3830 = 0x1F, 0x20, 0x22 or 0x27). It then clears the areas' alarm flags (0–20), logs the reset, and clears Reset Required (area flag 36, RAM 0x15B8).
+  - Reset Required is set only by the engineer reset area options (alarms, confirmed, tamper, faults, No ATS and AC fail engineer reset). A code at a keypad resets only the user's areas without it (0xC0FD5).
+  - So **Connect's reset doesn't honour engineer or anti-code reset**: it resets an area waiting for one, as a remote reset. The service sends it from `POST /v1/areas/{n}/reset` (only when Reset Required is set, behind `gateway.reset`) and before a disarm from Home Assistant or the app when the area is in alarm or flags Reset Required.
+  - Disarm (8) disarms only areas with the *Remote disarm* area option (0x0DE0) and doesn't check for a reset.
+- **14 (set LCD text):**
+  - It takes exactly 32 bytes and copies them to the panel message, RAM 0x101A (handler 0xF9484). Wintex's message (the UDL handler at 0xF7D07) and an SMS (0xD5CA2) write the same buffer, and the panel stores its address in config 0x1FFC at start-up, beside the virtual keypad's (0x0C08 at 0x1FF6).
+  - Each keypad's idle screen (0xCB69E) shows its 32 characters in place of the banner, time and date while its first byte isn't zero and the keypad's areas are unset or fully set. Part set shows the part arm banner instead.
+  - There's no timeout. Entering a code at a keypad clears it (0xC08C6 zeroes its first byte), as does another message whose first byte is zero.
 - **16 (log entries):** returns the same 8-byte records the service already decodes from UDL, so the event log could be read over Connect without a UDL login.
 - **20 and 21 (output groups):**
   - Groups 0–9 are RAM bytes 0x394F, 0x3950, 0x168C, 0x168D, 0x3951–0x3955 and 0x3958, and 10–16 are another table.
