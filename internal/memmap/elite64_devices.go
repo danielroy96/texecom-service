@@ -184,7 +184,10 @@ func outputFunction(b []byte) any {
 	case 2:
 		return "Area: " + name(areaOutputTypes)
 	}
-	if group == 6 { // the editor stores PC output n as n-1 (firmware 0xD0B32), its bit in RAM 0x394E
+	switch group { // the type is the bit, n-1 (the output evaluator 0xE6667: RAM 0x394D and 0x394E)
+	case 5:
+		return "Control timer " + strconv.Itoa(t+1)
+	case 6:
 		return "PC control " + strconv.Itoa(t+1)
 	}
 	for _, g := range outputGroups {

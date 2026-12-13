@@ -70,8 +70,11 @@ var Elite64 = &Map{
 	LiveProtected: [][2]int{{0x0C9F, 0x0CA7}},
 	// 9 bytes a zone from 0x54D0, so device 1 (zone 9) is at 0x5518 (firmware 0x0DE2BD).
 	WirelessDiagnostics: Table{Base: 0x5518, Stride: 9},
-	Network:             NetworkLive{Base: 0x0F00, KeypadOutputs: 0x168E, ExpanderOutputs: 0x1696, Confirmed: 0x1FCA},
-	Ricochet:            RicochetLive{Devices: Table{Base: 0x2224, Stride: 7}, Messages: Table{Base: 0x261C, Stride: 11}, Slots: 128},
+	// Firmware: the timer engine 0xF07CC, the keypad's timer toggles 0xD25C0, UDL's live write
+	// reporting a change at 0xEBB28 (2026-12-13).
+	TimerControl: 0x394D,
+	Network:      NetworkLive{Base: 0x0F00, KeypadOutputs: 0x168E, ExpanderOutputs: 0x1696, Confirmed: 0x1FCA},
+	Ricochet:     RicochetLive{Devices: Table{Base: 0x2224, Stride: 7}, Messages: Table{Base: 0x261C, Stride: 11}, Slots: 128},
 	Resources: []Resource{
 		zones(),
 		areasResource(),

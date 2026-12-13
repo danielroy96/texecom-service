@@ -335,6 +335,34 @@ func (m *Memory) Invalidate() {
 	m.fetched = [udl.ConfigSize / block]time.Time{}
 }
 
+// LiveWritable are the only live (RAM) addresses the service writes, with their length: control
+// timers' state at 0x394D (memmap.Map.TimerControl), as Wintex's remote control writes it. UDL's
+// live write puts any bytes anywhere in the panel's RAM (firmware 0xEBB1C), so nothing else is
+// ever written there.
+var LiveWritable = map[int]int{0x394D: 1}
+
+// ErrLiveWrite is a live write LiveWritable doesn't allow; nothing is sent.
+var ErrLiveWrite = errors.New("live write refused")
+
+// WriteLive writes live memory, only where LiveWritable allows.
+func (m *Memory) WriteLive(ctx context.Context, addr int, data []byte) error {
+	if n, ok := LiveWritable[addr]; !ok || len(data) != n {
+		return fmt.Errorf("%w: %d bytes at %#06x", ErrLiveWrite, len(data), addr)
+	}
+	l, err := m.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	reply, err := l.UDL(ctx, link.High, udl.WriteRequest(udl.Live, addr, data), 0)
+	if err != nil {
+		return err
+	}
+	if len(reply) != 1 || reply[0] != udl.ACK {
+		return fmt.Errorf("%w at %#06x: % x", ErrNotAcked, addr, reply[:min(4, len(reply))])
+	}
+	return nil
+}
+
 // Write writes config memory. Callers check what's there first (see package api).
 func (m *Memory) Write(ctx context.Context, addr int, data []byte) error {
 	defer m.Invalidate()

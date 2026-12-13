@@ -109,6 +109,8 @@ type Panel struct {
 	NoOmitMenu bool
 	// RefuseWrites NAKs UDL writes to config memory.
 	RefuseWrites bool
+	// LiveWrites are the UDL live writes received, as address and data.
+	LiveWrites []LiveWrite
 	// IgnoreBypass ACKs Bypass Zone and Unbypass Zone without doing anything, as the real panel
 	// does when it won't (the firmware ACKs either way).
 	IgnoreBypass bool
@@ -765,6 +767,16 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 			data[i] = mem[(addr+i)%len(mem)]
 		}
 		reply(append(append([]byte{letter}, rest...), data...)...)
+	case cmd == 'W' && len(rest) >= 4:
+		addr, n := int(rest[0])<<16|int(rest[1])<<8|int(rest[2]), int(rest[3])
+		data := rest[4:]
+		if len(data) != n || addr+n > len(p.Live) {
+			reply(connect.NAK)
+			return
+		}
+		copy(p.Live[addr:], data)
+		p.LiveWrites = append(p.LiveWrites, LiveWrite{addr, bytes.Clone(data)})
+		reply(udl.ACK)
 	case cmd == 'I' && len(rest) >= 4:
 		addr, n := int(rest[0])<<16|int(rest[1])<<8|int(rest[2]), int(rest[3])
 		data := rest[4:]
@@ -894,6 +906,12 @@ func Fixture(password string) []byte {
 	m[alarmLogPointer] = 1
 	m[0x1FCA], m[0x1FCC] = 1, 1 // Confirm Devices: keypad 1 and expander 1
 	return m
+}
+
+// LiveWrite is one UDL write to live memory.
+type LiveWrite struct {
+	Addr int
+	Data []byte
 }
 
 // networkLive fills the wired devices' live status (memmap.NetworkLive, from live 0x0F00) as the

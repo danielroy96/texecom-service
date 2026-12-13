@@ -187,6 +187,9 @@ type Map struct {
 	Ricochet RicochetLive
 	// Network is where live memory holds the wired keypads' and expanders' status (network.go).
 	Network NetworkLive
+	// TimerControl is the live byte holding control timers 1-4's state (bit n-1 = timer n), as
+	// the timer engine sets it and the keypad's timer menu and Wintex toggle it. 0: not known.
+	TimerControl int
 }
 
 // OutputBit is where an output's state arrives: a Connect output location, and its bit there.

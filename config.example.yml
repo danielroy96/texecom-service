@@ -60,8 +60,8 @@ gateway:
   # only while every area is unset. Also gives Home Assistant a Set panel clock button.
   clock: false
   # Lets texecom-dashboard set and unset areas (full and part arms), and omit and reinstate zones
-  # (at the virtual keypad), and switch PC control outputs. Unsetting and omitting need one of
-  # the panel's own user codes, which the service checks and never sends out.
+  # (at the virtual keypad), and switch PC control outputs and control timers. Unsetting and
+  # omitting need one of the panel's own user codes, which the service checks and never sends out.
   control: false
   # Lets texecom-dashboard turn chime on and off per area, by pressing the virtual keypad's Chime
   # key (no code), only while every area is unset. Does nothing until the memory map knows where

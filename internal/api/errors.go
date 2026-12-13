@@ -21,6 +21,7 @@ const (
 	CodeNotOmitted     = "not_omitted"
 	CodeNotConfirmed   = "not_confirmed" // the panel took the command but didn't show the change
 	CodeNotMapped      = "not_mapped"    // where the panel keeps it isn't known yet
+	CodeTimeArming     = "time_arming"   // the control timer arms or disarms areas; "arms" and "disarms" list them
 	CodeChangedSince   = "changed_since" // the panel changed since that write, so it isn't undone
 	CodeSecret         = "secret"        // a code change can't be undone
 	CodeNotSent        = "not_sent"      // that write didn't reach the panel, so there's nothing to undo

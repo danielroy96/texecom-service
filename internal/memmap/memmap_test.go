@@ -840,3 +840,11 @@ func TestPCControlOutputType(t *testing.T) {
 		t.Errorf("type 1, group 6: %v", got)
 	}
 }
+
+// Control timer outputs store timer n as type n-1, like PC control.
+func TestControlTimerOutputType(t *testing.T) {
+	res, _ := memmap.Elite64.Resource("outputs")
+	if got := res.Fields[0].DecodeFn([]byte{3, 5}); got != "Control timer 4" {
+		t.Errorf("type 3, group 5: %v", got)
+	}
+}

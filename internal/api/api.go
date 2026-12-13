@@ -220,6 +220,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/areas/{n}/chime", auth(s.setChime))
 	mux.HandleFunc("GET /v1/outputs", auth(s.getOutputs))
 	mux.HandleFunc("POST /v1/outputs/pc/{n}", auth(s.setPCOutput))
+	mux.HandleFunc("POST /v1/timers/{n}", auth(s.setTimer))
 	mux.HandleFunc("POST /v1/keypad/message", auth(s.keypadMessage))
 	mux.HandleFunc("GET /v1/diagnostics/devices", auth(s.diagDevices))
 	mux.HandleFunc("GET /v1/diagnostics/zones", auth(s.diagZones))

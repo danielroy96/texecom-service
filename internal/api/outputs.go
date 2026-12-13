@@ -65,7 +65,8 @@ func (s *Server) getOutputs(w http.ResponseWriter, r *http.Request) error {
 	}
 	slices.SortFunc(locations, func(a, b outputLocation) int { return a.Location - b.Location })
 	out := map[string]any{"locations": locations, "outputs": []outputRow{}, "config_error": nil,
-		"bits_mapped": false, "pc_control": s.gw.Control, "pc_outputs": []pcOutput{}, "pc_error": nil}
+		"bits_mapped": false, "pc_control": s.gw.Control, "pc_outputs": []pcOutput{}, "pc_error": nil,
+		"control_timers": []controlTimer{}, "timers_error": nil}
 	pcs := make([]pcOutput, connect.PCOutputs)
 	for i := range pcs {
 		pcs[i] = pcOutput{Number: i + 1, Name: "PC output " + strconv.Itoa(i+1), Outputs: []int{}}
@@ -128,6 +129,16 @@ func (s *Server) getOutputs(w http.ResponseWriter, r *http.Request) error {
 	}
 	out["outputs"] = rows
 	out["pc_outputs"] = pcs
+	timers, cfgErr, err := s.controlTimers(r.Context(), m, items) // items may be nil: then no outputs listed
+	if err == nil {
+		err = cfgErr
+	}
+	if timers != nil {
+		out["control_timers"] = timers
+	}
+	if err != nil {
+		out["timers_error"] = errText(err)
+	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
 }

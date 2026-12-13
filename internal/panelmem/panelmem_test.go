@@ -12,6 +12,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
 	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/panel"
 	"github.com/danielroy96/texecom-service/internal/panelmem"
 	"github.com/danielroy96/texecom-service/internal/testutil"
@@ -143,5 +144,29 @@ func TestRefusedLoginsPause(t *testing.T) {
 	}
 	if m.PausedUntil().IsZero() {
 		t.Error("PausedUntil isn't set")
+	}
+}
+
+// Live memory is written only where LiveWritable allows (the control timers' byte): UDL's live
+// write would put bytes anywhere in the panel's RAM.
+func TestLiveWritesOnlyTimerControl(t *testing.T) {
+	p, m := rig(t, fast, "udl123")
+	ctx := context.Background()
+	for _, w := range []struct {
+		addr int
+		data []byte
+	}{{0x394E, []byte{1}}, {0x394C, []byte{1}}, {0x394D, []byte{1, 2}}, {0x394D, nil}, {0x0C0A, []byte("hello")}} {
+		if err := m.WriteLive(ctx, w.addr, w.data); !errors.Is(err, panelmem.ErrLiveWrite) {
+			t.Errorf("% x at %#x: %v", w.data, w.addr, err)
+		}
+	}
+	if err := m.WriteLive(ctx, memmap.Elite64.TimerControl, []byte{0x05}); err != nil {
+		t.Fatal(err)
+	}
+	var writes []fakepanel.LiveWrite
+	var held byte
+	p.Lock(func(p *fakepanel.Panel) { writes, held = p.LiveWrites, p.Live[0x394D] })
+	if len(writes) != 1 || held != 0x05 {
+		t.Errorf("live writes %v, 0x394D %02x", writes, held)
 	}
 }

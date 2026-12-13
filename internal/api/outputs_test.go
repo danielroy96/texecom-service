@@ -124,3 +124,59 @@ func TestPCOutputsNeedControl(t *testing.T) {
 		t.Errorf("reading still works: %v %v", out["pc_control"], out["pc_outputs"])
 	}
 }
+
+// Control timers: their state from live 0x394D, what each drives, and switching one by hand
+// with a UDL write to that byte alone, refused for a timer that arms an area.
+func TestControlTimers(t *testing.T) {
+	r := start(t, false, "  control: true")
+	r.panel.Lock(func(p *fakepanel.Panel) {
+		p.Live[0x394D] = 0b0010            // timer 2 on
+		copy(p.Mem[0x11E0:], []byte{0, 5}) // digi output 5 follows control timer 1
+		p.Mem[0x43EA] = 0b0001             // user 2 is locked by timer 1
+		p.Mem[0x0E28] = 0b1000             // timer 4 arms area A
+	})
+	timers := func() []any {
+		_, out := r.get(t, "/v1/outputs")
+		if out["timers_error"] != nil {
+			t.Fatalf("timers_error %v", out["timers_error"])
+		}
+		return out["control_timers"].([]any)
+	}
+	list := timers()
+	t1, t2, t4 := list[0].(map[string]any), list[1].(map[string]any), list[3].(map[string]any)
+	if len(list) != 4 || t1["on"] != false || t2["on"] != true || fmt.Sprint(t1["outputs"]) != "[7]" ||
+		len(t1["locks_out"].([]any)) != 1 || t1["locks_out"].([]any)[0].(map[string]any)["number"] != 2.0 ||
+		fmt.Sprint(t4["arms"]) != "[1]" {
+		t.Fatalf("timers %v", list)
+	}
+	set := func(n string, body map[string]any) (int, map[string]any) {
+		return r.call(t, "POST", "/v1/timers/"+n, body, token)
+	}
+	if code, out := set("1", map[string]any{"on": true, "by": "Dan"}); code != 200 || out["on"] != true {
+		t.Fatalf("turn timer 1 on: %d %v", code, out)
+	}
+	if code, out := set("4", map[string]any{"on": true}); code != 409 || out["code"] != "time_arming" {
+		t.Errorf("timer 4 arms area A: %d %v", code, out)
+	}
+	if code, _ := set("2", map[string]any{"on": true}); code != 200 { // already on: nothing written
+		t.Errorf("timer 2 again: %d", code)
+	}
+	if code, _ := set("5", map[string]any{"on": true}); code != 404 {
+		t.Errorf("timer 5: %d", code)
+	}
+	var writes []fakepanel.LiveWrite
+	r.panel.Lock(func(p *fakepanel.Panel) { writes = p.LiveWrites })
+	if len(writes) != 1 || writes[0].Addr != 0x394D || fmt.Sprintf("% x", writes[0].Data) != "03" {
+		t.Errorf("live writes %v", writes)
+	}
+	if l := timers(); l[0].(map[string]any)["on"] != true {
+		t.Errorf("after turning timer 1 on: %v", l[0])
+	}
+}
+
+func TestControlTimersNeedControl(t *testing.T) {
+	r := start(t, false)
+	if code, _ := r.call(t, "POST", "/v1/timers/1", map[string]any{"on": true}, token); code != 403 {
+		t.Errorf("with gateway.control off: %d", code)
+	}
+}
