@@ -424,7 +424,7 @@ same in all five, which is how the layout was checked.
 | 0x5300 | 32 | GPRS password | **secret** (protected since 2026-12-11) |
 | 0x5CF4 | 32 | Encryption key (Setup Modules, Encryption Key?, 0xD41FC). Also taken for the Unique ID and radio keys | **secret** |
 | 0x5D14 | 1 | Encrypted ports: com ports 1–3 (bits 0–2) | firmware |
-| 0x7090–0x7537 | | ComIP / ComWiFi / 4G and DualCom: an IP address and port, APNs, account | located |
+| 0x7090–0x7537 | | ComIP / ComWiFi / 4G and DualCom: an IP address and port, APNs, account. Wintex's PE64_V6 default image lays out: 0x7090 a destination `IP:port` (default `172.16.10.10:9000`, ~20 bytes, byte 0x33 at 0x70AE); 0x7240 an APN (`apn5.com`); 0x72C4/0x72CC the Module PINs below (defaults `999999`, `4321`); 0x74B8 a second APN (`apn6.com`); then a CSL DualCom block — 0x74F8 host (`csldual.com`), 0x7518 GPRS user/APN (`dualcomgprs19`), 0x7528 account/chip (`QO680677`). Field widths unconfirmed; the names are from the defaults and Wintex's `gbSmartComIP`/`lbAccountRef` forms, not the firmware | located; defaults from Wintex (2026-12-13) |
 | 0x72C4 | 16 | Module PINs | **secret** |
 
 **Reporting codes** have no keypad screen (Wintex only). Their layout comes from the firmware's
@@ -476,7 +476,7 @@ Pri./Sec., Modem Setup Stg., Modem Speed, Pad Serial No., Pad NUA, from text 0x5
 | Activation counts | Not in the panel's memory as far as the firmware shows; the service counts zone activity from live events | — |
 | PC control outputs | Live 0x394E, bit n−1 = PC output n (1–8); an output of type PC control n follows it. Switched with Connect's 18 and 19, the keypad's PC output menu (firmware 0xD04B8) and SMS commands (docs/connect-protocol.md) | firmware, read live (2026-12-13: `00`); `GET /v1/outputs`, `POST /v1/outputs/pc/{n}` |
 | Control timers' state | Live 0x394D, bit n−1 = control timer n (1–4). The timer engine (firmware 0xF07CC) sets a bit at the timer's on time and clears it at the off time, raising rising and falling edges (0x3833, 0x3834) against its last copy (0x3832), so a change made from outside counts too. Outputs of type Control timer n follow it (output evaluator 0xE6667), users locked by timer n can't use their code while it's on (0xC1201, config 0x43E8), and Time Arm Areas (0x0E28, 0x0E38) arm and disarm on its edges. The keypad's timer menu (0xD25C0) toggles the bits; a UDL live write to 0x394D is reported as a timer change (0xEBB28), which is how Wintex switches them. Read 2026-12-13: `0b` (timers 1, 2 and 4 on), with no schedules set | firmware, read live; `GET /v1/outputs`, `POST /v1/timers/{n}` (the only live write the service makes) |
-| Keypad LEDs | UDL `R` 0x0C2B, one byte. The virtual keypad's frame is 0x0C08–0x0C2C: its screen at 0x0C0A, then the speaker's sound mask (0x0C2A, a copy of 0x392D), the lights (0x0C2B) and the key Connect last pressed (0x0C2C, command 12). The keypad routine (firmware 0xE6F76) builds each wired keypad's lights from its areas and writes them to 0x0C2B too, so with one keypad fitted they're that keypad's. Bit 0 mains off (RAM 0x38D7: mains low for about a second; the keypad's own copy carries its output, 0x168E, instead); bit 1 armed (area flag 21; with RAM 0x17FE bit 7 a copy of bit 0); bit 2 ready (area flag 16), flashing while an area can only be force armed (flag 25); bit 4 attention: on for reset required (flag 36), flashing for service required or confirm devices (system flags 8 and 7) or a failed soak test (area flag 43); bit 5 zones omitted (flag 34, or RAM 0x1610). Flashing follows the seconds counter (RAM 0x380A bit 0). While RAM 0x3831 is zero only bit 0 is kept (and bit 1 with 0x1058 bit 2 and 0x17FE bit 7): the panel hiding its indications, not fully decoded | firmware (2026-12-13), not yet read on the panel; `GET /v1/display` (`leds`) |
+| Keypad LEDs | UDL `R` 0x0C2B, one byte. The virtual keypad's frame is 0x0C08–0x0C2C: its screen at 0x0C0A, then the speaker's sound mask (0x0C2A, a copy of 0x392D), the lights (0x0C2B) and the key Connect last pressed (0x0C2C, command 12). The keypad routine (firmware 0xE6F76) builds each wired keypad's lights from its areas and writes them to 0x0C2B too, so with one keypad fitted they're that keypad's. Bit 0 mains off (RAM 0x38D7: mains low for about a second; the keypad's own copy carries its output, 0x168E, instead); bit 1 armed (area flag 21; with RAM 0x17FE bit 7 a copy of bit 0); bit 2 ready (area flag 16), flashing while an area can only be force armed (flag 25); bit 4 attention: on for reset required (flag 36), flashing for service required or confirm devices (system flags 8 and 7) or a failed soak test (area flag 43); bit 5 zones omitted (flag 34, or RAM 0x1610). Flashing follows the seconds counter (RAM 0x380A bit 0). While RAM 0x3831 is zero only bit 0 is kept (and bit 1 with 0x1058 bit 2 and 0x17FE bit 7): the panel hiding its indications until a code is entered, probably (what sets 0x3831 isn't decoded). Seen on the panel (2026-12-13): unset, every zone clear, the byte had ready off and the hall keypad's ready light was off too | firmware (2026-12-13), read on the panel; `GET /v1/display` (`leds`) |
 | Panel message | RAM 0x101A, 32 bytes: the message Connect 14, Wintex and SMS write. The keypads' idle screens show it while its first byte isn't zero and their areas are unset or fully set; a code at a keypad zeroes it. No timeout | firmware (2026-12-13); `POST /v1/keypad/message` |
 | Reset Required | RAM 0x15B8 (area flag 36): set only by the engineer reset area options, so an engineer or anti-code reset is due. Connect's reset (9) clears it all the same, so the service never sends one while it's set | firmware (2026-12-13) |
 
@@ -490,6 +490,20 @@ addresses), **not encrypted**, covering 0x010000–0x0FFFFF with the bootloader.
 table at 0xFFFDC and a reset vector of 0x010000 make it a Renesas **M16C/60-series** CPU. Looked
 at read-only on 2026-12-07 (V6.06.03 LS1, one patch on from this panel's V6.06.02 LS1); no firmware
 is kept in this repo.
+
+**Wintex defaults.** Texecom's Wintex (8.2.1.15, from texe.com's public download/media API;
+`innoextract` unpacks the Inno Setup installer) ships 929 `.def` panel-default files under
+`app/Defaults/`. Each is a **0x24-byte header then a 0x8000 image of the panel's config/NVM** — the
+same address space as this table, so **panel address = file offset − 0x24** (verified: the raw UDL
+snapshots the service stores carry the image at offset 0 with no header, and both put "Evening Arm"
+at 0x1800, "Call Engineer…" at 0x1100). It is config space only, not the firmware ROM: the com-port
+module-name text table at firmware 0x5398 is all-FF here. The Elite 64 files are `PE64_V4/V5/V6_ENG.def`
+(V6 matches this panel's V6.06.x); the V5→V6 default delta is only cosmetic — blank ARC client IDs
+at 0x0D58 and the second SIA-code block at 0x5D8D. Its defaults confirm several verified rows (user
+names 0x4000 `Engineer`/`Master`, part-arm text 0x1800, Radio-Pad ARC numbers 0x19D0) and, because
+the alignment is exact, the service can diff a live NVM read against the default image to flag every
+non-default setting — a quick way to pin an unknown field by seeing which default bytes a known
+keypad change moves. No `.def` is kept in this repo.
 
 What it gave so far:
 
