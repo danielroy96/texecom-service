@@ -40,6 +40,8 @@ type Screen struct {
 	Raw    string    `json:"raw"`    // the 32 bytes in hex, for characters the text can't show
 	Source string    `json:"source"` // "connect" or "udl"
 	At     time.Time `json:"at"`
+	// LEDs are the keypad's lights, when they've been read lately (see LEDReader).
+	LEDs *LEDs `json:"leds,omitempty"`
 }
 
 // ScreenReader reads one keypad's screen.
@@ -51,6 +53,7 @@ type ScreenReader interface {
 type MemoryReader struct {
 	Mem  *panelmem.Memory
 	Addr int
+	LEDs *LEDReader // the keypad's lights, or nil
 }
 
 func (r MemoryReader) Read(ctx context.Context) (Screen, error) {
@@ -58,7 +61,9 @@ func (r MemoryReader) Read(ctx context.Context) (Screen, error) {
 	if err != nil {
 		return Screen{}, err
 	}
-	return decode(data, "udl"), nil
+	s := decode(data, "udl")
+	s.LEDs = r.LEDs.Latest()
+	return s, nil
 }
 
 // Linker is the panel service: the link to the panel while a session is up.
@@ -72,6 +77,8 @@ type Reader struct {
 	mem  *panelmem.Memory
 	addr func() int // the screen buffer in live memory, or 0 when the memory map has none
 	log  *slog.Logger
+	// LEDs reads the keypad's lights alongside the screen, or nil.
+	LEDs *LEDReader
 
 	mu        sync.Mutex
 	connectOK *bool // nil until tried
@@ -81,8 +88,16 @@ func NewReader(src Linker, mem *panelmem.Memory, addr func() int) *Reader {
 	return &Reader{src: src, mem: mem, addr: addr, log: slog.With("component", "display")}
 }
 
-// Read reads the screen once.
+// Read reads the screen once, with the keypad's lights when they've been read lately.
 func (r *Reader) Read(ctx context.Context) (Screen, error) {
+	s, err := r.read(ctx)
+	if err == nil {
+		s.LEDs = r.LEDs.Latest()
+	}
+	return s, err
+}
+
+func (r *Reader) read(ctx context.Context) (Screen, error) {
 	l := r.src.Link()
 	if l == nil {
 		return Screen{}, ErrNoSession
@@ -295,7 +310,8 @@ func (h *Hub) poll(ctx context.Context) {
 func (h *Hub) publish(u Update) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	same := (u.Screen != nil && h.last.Screen != nil && u.Screen.Raw == h.last.Screen.Raw) ||
+	same := (u.Screen != nil && h.last.Screen != nil && u.Screen.Raw == h.last.Screen.Raw &&
+		sameLEDs(u.Screen.LEDs, h.last.Screen.LEDs)) ||
 		(u.Error != "" && u.Error == h.last.Error)
 	if same {
 		return
@@ -307,4 +323,8 @@ func (h *Hub) publish(u Update) {
 		default: // a slow watcher misses an update, not the panel link
 		}
 	}
+}
+
+func sameLEDs(a, b *LEDs) bool {
+	return (a == nil) == (b == nil) && (a == nil || a.Raw == b.Raw)
 }

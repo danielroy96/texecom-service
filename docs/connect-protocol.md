@@ -48,7 +48,7 @@ The service-name column gives the constant in `internal/connect`, where there is
 | 7 | Protocol version? | 6 | none | always `01 02` | not yet |
 | 8 | Disarm areas | 7 | area mask | ACK | `CmdDisarmAreas` |
 | 9 | Reset areas | 7 | area mask | ACK | `CmdResetAreas` |
-| 10 | System flags | 6 | none | 8 bytes (RAM 0x16AE–0x16B5) | `CmdGetSystemFlags` |
+| 10 | System flags | 6 | none | 8 bytes (RAM 0x16AE–0x16B5): 64 flags, flag n in byte n/8, bit n%8, named as the system output types (`connect.SystemFlags`) | `CmdGetSystemFlags`: `/v1/alerts` |
 | 11 | Area flags | 8 | first flag, count; first + count ≤ 73 | one byte a flag: a bit per area | `CmdGetAreaFlags` |
 | 12 | Key press | 7 | key code (1–23) | ACK | `CmdKeyPress` |
 | 13 | LCD display | 6 | none | 32 bytes of the keypad screen (RAM 0x0C0A) | `CmdGetLCDDisplay` |
@@ -116,6 +116,8 @@ Any other number is NAKed.
 ## Unsolicited messages (`M`)
 
 The service already handles these (`MsgZone` … `MsgLog`, turned on with command 37). From the firmware's log routine (0x0F02C2): a log message carries type 5, length 8, then the same 8-byte log entry that command 16 returns.
+
+Type 6 (`MsgSystem`) is a system flag changing: 0xFB5F0 sends the flag's number then 1 (on) or 0 (off), on each port whose event messages have bit 6 set (the send routine, 0xFA3F4, checks bit n of the port's flags for type n, 0–7). The service doesn't ask for it yet, so `/v1/alerts` reads command 10 instead.
 
 ## Commands never to send
 

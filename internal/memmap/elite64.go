@@ -50,7 +50,13 @@ var Elite64 = &Map{
 	// keypad was in the engineer menu (2026-12-04, the lab's one wired keypad). Where a second
 	// wired keypad's screen goes isn't known.
 	WiredKeypads: []int{0x0EAF},
-	OutputBits:   outputBits(),
+	// The keypad's lights: the virtual keypad's frame is 0x0C08-0x0C2C (its screen at 0x0C0A, then
+	// the speaker's sound mask at 0x0C2A, the lights at 0x0C2B and the key Connect pressed at
+	// 0x0C2C). The keypad routine (firmware 0xE6F76, read in Ghidra 2026-12-13) writes the lights
+	// there each time it serves a wired keypad, so with one keypad fitted they're that keypad's.
+	// Not yet read on the panel.
+	KeypadLEDs: 0x0C2B,
+	OutputBits: outputBits(),
 	Protected: [][2]int{
 		// The UDL password: 16 bytes (UDL Options' editor, firmware 0xC78A4, copies 16; Connect's login
 		// takes 4-16 characters). The UDL options and com port modules after it aren't secret.

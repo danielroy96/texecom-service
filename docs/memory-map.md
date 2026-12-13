@@ -466,6 +466,7 @@ Pri./Sec., Modem Setup Stg., Modem Speed, Pad Serial No., Pad NUA, from text 0x5
 | What | Source | Status |
 | --- | --- | --- |
 | Area state, zone state, alarms, tampers, faults, power, panel model and firmware | Connect | shown in the dashboard and HA |
+| System flags | Connect 10: RAM 0x16AE–0x16B5, 64 flags, flag n in byte n/8, bit n%8, in the order of the system output types (`connect.SystemFlags`; Firmware, below) | firmware (2026-12-13); the lab's quiet reading (2026-12-05) decodes as System Open, UDL Call Active and Com 1 Power On; `GET /v1/alerts` (`system`) |
 | Virtual keypad screen (what Connect's Get LCD Display returns; UDL `K` and Connect keypresses drive it) | UDL `R` 0x0C0A, a copy at 0x0CA7 after 8 code-entry slots at 0x0C9F (`-` = empty) | checked on the Elite 64, 2026-12-04 |
 | Wired keypad screen (the lab's one keypad) | UDL `R` 0x0EAF | checked on the Elite 64, 2026-12-04: showed "Alarm Engineer / Working On Site." while the virtual keypad was in the engineer menu |
 | Clock | Connect Get/Set Date Time (23, 24: day, month, year − 2000, hour, minute, second), used by `/v1/clock`. Wintex writes it over UDL at 0x3069 on the Elite 24 | both work on the lab's Elite 64 (2026-12-05): 23's layout matches, and 24 set the clock from 32 s slow to on time; the panel logs "Date Changed" and "Time Changed" |
@@ -475,7 +476,7 @@ Pri./Sec., Modem Setup Stg., Modem Speed, Pad Serial No., Pad NUA, from text 0x5
 | Activation counts | Not in the panel's memory as far as the firmware shows; the service counts zone activity from live events | — |
 | PC control outputs | Live 0x394E, bit n−1 = PC output n (1–8); an output of type PC control n follows it. Switched with Connect's 18 and 19, the keypad's PC output menu (firmware 0xD04B8) and SMS commands (docs/connect-protocol.md) | firmware, read live (2026-12-13: `00`); `GET /v1/outputs`, `POST /v1/outputs/pc/{n}` |
 | Control timers' state | Live 0x394D, bit n−1 = control timer n (1–4). The timer engine (firmware 0xF07CC) sets a bit at the timer's on time and clears it at the off time, raising rising and falling edges (0x3833, 0x3834) against its last copy (0x3832), so a change made from outside counts too. Outputs of type Control timer n follow it (output evaluator 0xE6667), users locked by timer n can't use their code while it's on (0xC1201, config 0x43E8), and Time Arm Areas (0x0E28, 0x0E38) arm and disarm on its edges. The keypad's timer menu (0xD25C0) toggles the bits; a UDL live write to 0x394D is reported as a timer change (0xEBB28), which is how Wintex switches them. Read 2026-12-13: `0b` (timers 1, 2 and 4 on), with no schedules set | firmware, read live; `GET /v1/outputs`, `POST /v1/timers/{n}` (the only live write the service makes) |
-| Keypad LEDs | UDL `R`/`W` at the Elite 24 addresses (0x3207) | not checked on the Elite 64 |
+| Keypad LEDs | UDL `R` 0x0C2B, one byte. The virtual keypad's frame is 0x0C08–0x0C2C: its screen at 0x0C0A, then the speaker's sound mask (0x0C2A, a copy of 0x392D), the lights (0x0C2B) and the key Connect last pressed (0x0C2C, command 12). The keypad routine (firmware 0xE6F76) builds each wired keypad's lights from its areas and writes them to 0x0C2B too, so with one keypad fitted they're that keypad's. Bit 0 mains off (RAM 0x38D7: mains low for about a second; the keypad's own copy carries its output, 0x168E, instead); bit 1 armed (area flag 21; with RAM 0x17FE bit 7 a copy of bit 0); bit 2 ready (area flag 16), flashing while an area can only be force armed (flag 25); bit 4 attention: on for reset required (flag 36), flashing for service required or confirm devices (system flags 8 and 7) or a failed soak test (area flag 43); bit 5 zones omitted (flag 34, or RAM 0x1610). Flashing follows the seconds counter (RAM 0x380A bit 0). While RAM 0x3831 is zero only bit 0 is kept (and bit 1 with 0x1058 bit 2 and 0x17FE bit 7): the panel hiding its indications, not fully decoded | firmware (2026-12-13), not yet read on the panel; `GET /v1/display` (`leds`) |
 
 ## Firmware
 
@@ -625,6 +626,19 @@ calls in the listing. What it showed:
   - *Not the speaker.* TA4 and the D/A converter (interrupt 0xB76D6) are the dialler. They make
     DTMF from a 4 × 4 table of 8-bit waveforms at 0x8210E, mixed at 6944 samples a second, and
     FSK tones.
+
+- **System flags (2026-12-13).** Connect's command 10 returns RAM 0x16AE–0x16B5: 64 panel-wide
+  flags, a bit each (flag n in byte n/8, bit n%8). They're the system output types, in the
+  manual's order (`connect.SystemFlags`): every change of one goes through 0xFB5F0 with the
+  flag's number, which queues a Connect message of type 6 (the flag, then 1 or 0) for ports whose
+  event messages include bit 6. Checked against the code that sets them: the mains check (0xF333E)
+  logs AC Fail (47) and sets flag 1, Mains Power Off; the battery check (0xF4C49) logs Low Battery
+  (48) and sets 10, Battery Fault; 13 System Open while no area is armed (area flag 21 clear,
+  0xF4A03); 19 UDL Call Active while RAM 0x38B1 is set; 44 Coms Fault while any com port reports
+  one (each logs Communication Port, 88); the custom output stages (RAM 0x3953–0x3955) set 22–37
+  in order. 8 Service Required is the "service due" the keypad shows. The lab's quiet reading,
+  `00 20 08 00 00 00 80 00`, is 13 System Open, 19 UDL Call Active (the service's session) and 55
+  Com 1 Power On.
 
 What's set on this panel but not in the app (2026-12-07; every config byte that isn't blank, isn't in
 a resource and isn't a secret, sorted by what the firmware does with it):

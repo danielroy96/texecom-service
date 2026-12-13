@@ -170,6 +170,9 @@ type Map struct {
 	// WiredKeypads are the wired keypads' own screens in live memory (UDL R), 32 bytes each, in
 	// keypad order. Only ones checked on a panel are listed.
 	WiredKeypads []int
+	// KeypadLEDs is where live memory holds the keypad's lights (one byte; display.LEDs). 0 when
+	// not known.
+	KeypadLEDs int
 	// Protected are secrets outside any resource (the UDL password, the Unique ID): never read
 	// out or written, like secret fields.
 	Protected [][2]int

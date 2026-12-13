@@ -571,6 +571,37 @@ func TestDisplay(t *testing.T) {
 	}
 }
 
+// The keypad's lights come with the screen once they've been read (live memory, in the
+// background): armed, ready, attention and omitted as the panel's keypad routine sets them.
+func TestDisplayLEDs(t *testing.T) {
+	r := start(t, false)
+	leds := func() map[string]any {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			code, s := r.get(t, "/v1/display")
+			if l, ok := s["leds"].(map[string]any); code == 200 && ok {
+				return l
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no lights with the screen: %d %v", code, s)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	if l := leds(); l["raw"] != 4.0 || l["ready"] != true || l["armed"] != false || l["mains_off"] != false {
+		t.Errorf("quiet panel's lights %v", l)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed, p.SystemFlags = true, []int{connect.SysMainsOff} })
+	deadline := time.Now().Add(5 * time.Second)
+	for l := leds(); l["raw"] != 3.0; l = leds() {
+		if time.Now().After(deadline) {
+			t.Fatalf("set, on battery: %v", l)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 func TestDisplayFallsBackToLiveMemory(t *testing.T) {
 	r := start(t, false)
 	r.panel.Lock(func(p *fakepanel.Panel) { p.NoLCD = true })

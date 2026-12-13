@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/danielroy96/texecom-service/internal/connect"
 )
 
 // Expanders, wireless devices and outputs on the Elite 64, decoded from this panel's memory
@@ -241,20 +243,9 @@ func outputFunction(b []byte) any {
 	return fmt.Sprintf("Group %d, type %d", group, t)
 }
 
-// The manual's output types (INS176 5.6), numbered as on the keypad.
-var systemOutputTypes = []string{
-	"ATS Path Fault", "Mains Power Off", "Aux Fuse Blown", "Bell Tamper", "Auxiliary Tamper", "Panel Lid Tamper",
-	"Engineer Working", "Confirm Devices", "Service Required", "Bell Fuse Blown", "Battery Fault", "Battery Test On",
-	"Courtesy Light", "System Open", "Fully Arm", "Digi Failed", "Digi Successful", "Digi Active", "UDL Lockout",
-	"UDL Call Active", "UDL Enabled", "Confirmed Alarm", "Custom1 Stage A", "Custom1 Stage B", "Custom1 Stage AB",
-	"Custom2 Stage A", "Custom2 Stage B", "Custom2 Stage AB", "Radio-Pad Failed", "Radio Successful", "No Radio Signal",
-	"Radio-Pad Lost", "Custom3 Stage A", "Custom3 Stage B", "Custom3 Stage AB", "Custom4 Stage A", "Custom4 Stage B",
-	"Custom4 Stage AB", "Com 1 Fault", "Com 2 Fault", "Com 3 Fault", "Com 1 No Signal", "Com 2 No Signal",
-	"Com 3 No Signal", "Coms Fault", "Radio Jamming", "Radio RX Tamper", "Detector Test", "ATS Remote Test",
-	"No ATS Available", "CIE Fault", "PSU Fuse Blown", "PSU Battery Flt", "WD Test Active", "PSU Mains Fault",
-	"Com 1 Power On", "Com 2 Power On", "Com 3 Power On", "IP Path Fault", "Low Fob Battery", "PS Failure",
-	"Charger Fault", "ComGSM Tamper", "Aux Fault",
-}
+// The manual's output types (INS176 5.6), numbered as on the keypad. The system types are the
+// panel's system flags, in the same order (connect.SystemFlags).
+var systemOutputTypes = connect.SystemFlags[:]
 
 var areaOutputTypes = []string{
 	"Alarm", "Guard Alarm", "Guard Access Alarm", "Entry Alarm", "Confirmed Intruder", "24Hr Audible", "24Hr Silent",

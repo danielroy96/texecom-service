@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 	_ "time/tzdata"
 
@@ -30,6 +32,7 @@ func main() {
 	drift := flag.Duration("clock-drift", 0, "start with the panel's clock this far ahead (negative: behind)")
 	afterAlarm := flag.Bool("after-alarm", false, "start as after an alarm on zone 9: area A waits for a reset")
 	exitDelay := flag.Duration("exit-delay", 30*time.Second, "how long arming takes (0: at once)")
+	systemFlags := flag.String("system-flags", "", "system flags to start with set, by number, comma-separated (1 mains off, 8 service due: connect.SystemFlags)")
 	flag.Parse()
 
 	p := fakepanel.New(*password)
@@ -50,6 +53,17 @@ func main() {
 			os.Exit(1)
 		}
 		copy(p.Mem, data[:udl.ConfigSize])
+	}
+	for _, f := range strings.Split(*systemFlags, ",") {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		n, err := strconv.Atoi(f)
+		if err != nil || n < 0 || n >= len(connect.SystemFlags) {
+			slog.Error("bad -system-flags: want numbers 0-63", "flag", f)
+			os.Exit(1)
+		}
+		p.SystemFlags = append(p.SystemFlags, n)
 	}
 	if *afterAlarm {
 		p.ResetRequired = true

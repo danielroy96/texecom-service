@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -15,9 +16,20 @@ func TestAlertsAndReset(t *testing.T) {
 	if area := a["areas"].([]any)[0].(map[string]any); area["reset_required"] != false || len(a["alarms"].([]any)) != 0 {
 		t.Fatalf("quiet panel %v", a)
 	}
-	if a["system_flags"] != "0000000000000000" {
+	// Unset: System Open (13) is the only system flag; it's a status, not a fault.
+	if a["system_flags"] != "0020000000000000" {
 		t.Errorf("system flags %v", a["system_flags"])
 	}
+	if sys, _ := json.Marshal(a["system"]); string(sys) != `[{"flag":13,"kind":"status","name":"System Open"}]` {
+		t.Errorf("system %s", sys)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.SystemFlags = []int{connect.SysMainsOff, connect.SysServiceRequired} })
+	_, a = r.get(t, "/v1/alerts")
+	if sys, _ := json.Marshal(a["system"]); string(sys) != `[{"flag":1,"kind":"fault","name":"Mains Power Off"},`+
+		`{"flag":8,"kind":"attention","name":"Service Required"},{"flag":13,"kind":"status","name":"System Open"}]` {
+		t.Errorf("mains off, service due: %s", sys)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.SystemFlags = nil })
 	// An earlier alarm, reset; then a new one on zone 9.
 	r.panel.Log(45, 5, 0, 1)
 	r.panel.Lock(func(p *fakepanel.Panel) { p.ResetRequired = true })

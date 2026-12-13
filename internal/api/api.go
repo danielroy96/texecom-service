@@ -115,6 +115,7 @@ type Server struct {
 	udlRetryAt time.Time    // keypresses: no UDL login attempt before then (guarded by keyMu)
 	display    *display.Hub // the virtual keypad; nil when the panel can't be read (tests with a stub panel)
 	wiredMu    sync.Mutex
+	leds       *display.LEDReader   // the keypad's lights, read alongside the screens
 	wired      map[int]*display.Hub // the wired keypads' screens, by live memory address
 	testMu     sync.Mutex
 	testRun    *testRun  // the test running now, if any (guarded by testMu)
@@ -148,7 +149,17 @@ func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server
 			}
 			return 0
 		}
-		s.display = display.NewHub(display.NewReader(l, mem, addr), time.Second)
+		s.leds = display.NewLEDReader(mem, func() int {
+			if info, ok := p.Info(); ok {
+				if m := memmap.For(info.Model); m != nil {
+					return m.KeypadLEDs
+				}
+			}
+			return 0
+		})
+		reader := display.NewReader(l, mem, addr)
+		reader.LEDs = s.leds
+		s.display = display.NewHub(reader, time.Second)
 	}
 	return s
 }
@@ -728,7 +739,7 @@ func (s *Server) screenHub(r *http.Request) (*display.Hub, error) {
 			defer s.wiredMu.Unlock()
 			h := s.wired[sc.addr]
 			if h == nil {
-				h = display.NewHub(display.MemoryReader{Mem: s.mem, Addr: sc.addr}, time.Second)
+				h = display.NewHub(display.MemoryReader{Mem: s.mem, Addr: sc.addr, LEDs: s.leds}, time.Second)
 				s.wired[sc.addr] = h
 			}
 			return h, nil
@@ -1156,14 +1167,19 @@ func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
 		needed = needed || alarm || rr
 	}
 	out := map[string]any{"areas": areas, "conditions": snap["conditions"], "alarms": []map[string]any{},
-		"alarms_error": nil, "last_reset": nil, "arm_failed": nil, "system_flags": nil, "reset": s.gw.Reset,
+		"alarms_error": nil, "last_reset": nil, "arm_failed": nil, "system_flags": nil, "system": nil, "reset": s.gw.Reset,
 		"area_flags": hex.EncodeToString(flags.Data)} // all 72 flags, raw: for mapping ones we don't decode (chime?)
 
-	// Raw for now: no source decodes them. Comparing them with the keypad's "View Act. Faults"
-	// on a real fault is how to learn what they cover.
+	// The panel-wide conditions (connect.SystemFlags, from the firmware): those set, each with
+	// what it means for whoever looks after the alarm. "system" stays null when they can't be read.
 	if l := s.link(); l != nil {
 		if data, err := l.Request(ctx, link.Normal, connect.CmdGetSystemFlags, nil); err == nil && len(data) > 1 {
 			out["system_flags"] = hex.EncodeToString(data)
+			system := []map[string]any{}
+			for _, n := range connect.SystemFlagsSet(data) {
+				system = append(system, map[string]any{"flag": n, "name": connect.SystemFlags[n], "kind": connect.SystemFlagKind(n)})
+			}
+			out["system"] = system
 		}
 	}
 

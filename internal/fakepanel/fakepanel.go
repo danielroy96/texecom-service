@@ -83,6 +83,9 @@ type Panel struct {
 	Chime byte
 	// EngineerReset makes Connect resets fail, as when an area needs an engineer or anti-code reset.
 	EngineerReset bool
+	// SystemFlags are system flags set on top of System Open or Fully Arm, which follow Armed
+	// (connect.SystemFlags: 1 Mains Power Off, 8 Service Required...).
+	SystemFlags []int
 	// Zone is the time zone the panel's clock runs in; ClockOffset is how far it's drifted.
 	Zone        *time.Location
 	ClockOffset time.Duration
@@ -263,7 +266,7 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		}
 		ack(true)
 	case connect.CmdGetSystemFlags:
-		reply(make([]byte, 8)...)
+		reply(p.systemFlags()...)
 	case connect.CmdGetDateTime:
 		reply(connect.DateTimeBody(p.Clock())...)
 	case connect.CmdSetDateTime:
@@ -680,6 +683,49 @@ const (
 	WiredScreenAddr = 0x0EAF
 )
 
+// LEDAddr is where live memory holds the keypad's lights, as on the Elite 64 (memmap's
+// KeypadLEDs: the byte after the virtual keypad's screen and sound).
+const LEDAddr = 0x0C2B
+
+func (p *Panel) systemFlags() []byte {
+	on := slices.Clone(p.SystemFlags)
+	if p.Armed && !p.Part {
+		on = append(on, connect.SysFullyArm)
+	}
+	if !p.Armed {
+		on = append(on, connect.SysSystemOpen)
+	}
+	return connect.SystemFlagsBody(on...)
+}
+
+// LEDs is the keypad's lights as the real panel sets them (firmware 0xE6F76): bit 0 mains off,
+// 1 armed, 2 ready, 4 attention (reset required, service, confirm devices), 5 zones omitted.
+func (p *Panel) LEDs() byte {
+	var b byte
+	if slices.Contains(p.SystemFlags, connect.SysMainsOff) {
+		b |= 1
+	}
+	if p.Armed {
+		b |= 2
+	}
+	open := false
+	for _, o := range p.Open {
+		open = open || o
+	}
+	if !p.Armed && !open {
+		b |= 4
+	}
+	if p.ResetRequired || slices.Contains(p.SystemFlags, connect.SysServiceRequired) {
+		b |= 0x10
+	}
+	for _, o := range p.Omitted {
+		if o {
+			b |= 0x20
+		}
+	}
+	return b
+}
+
 // Screen is what the keypad shows when idle: the banner, then the time and date as the real
 // panel writes them ("19:58.06 Thu 03 ").
 func (p *Panel) Screen() []byte {
@@ -752,6 +798,7 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 		if cmd == 'R' {
 			mem, letter = p.Live, 'W'
 			copy(p.Live[ScreenAddr:], p.Screen())
+			p.Live[LEDAddr] = p.LEDs()
 			wired := p.WiredScreen
 			if wired == nil {
 				wired = p.Screen()
