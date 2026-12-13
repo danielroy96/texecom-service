@@ -88,9 +88,17 @@ also confirms the Elite 64's hand-built counts (4 areas, 50 users, 4 keypads):
 | Elite 168 | 168 | 16 | 16 | 200 | 2000 | 16 | 16 | 8 | 5 |
 | Elite 640 | 640 | 64 | 64 | 500 | 5000 | 64 | 64 | 64 | 5 |
 
-PE24 and PE48 maps are built (derived from the Elite 64 with these counts). PE88/PE168/PE640 still
-need address derivation: they move tables, and the positions shift by capacity × stride, so these
-counts are a prerequisite for placing their non-text fields.
+PE24, PE48 and PE88 maps are built (derived from the Elite 64 with these counts). The PE88 addresses
+come from the Wintex V6 `.def` images: Wintex has no static address table — each model+version has
+its own `PanelMemory_Elite_*` unit that computes addresses from capacities — so the `.def` files
+(the physical config images) are the ground truth. The 64 KB family grows the per-zone attribute
+tables from 80-slot to 168-slot spacing and keeps everything above them; the 88's 8 areas fit the
+Elite 64's area bitmasks, so its field widths carry over.
+
+PE168 and PE640 still need derivation. The 168 widens the byte-wide area bitmasks (zone/keypad/output
+area assignment) to two bytes for its 16 areas, which moves the tables after them; the 640 relocates
+whole blocks. Both change field widths and strides, not just base addresses, so a plain address
+transform isn't safe for writable fields — they need their own verified derivation from the `.def`.
 
 ## 23 — Finish the remaining settings
 

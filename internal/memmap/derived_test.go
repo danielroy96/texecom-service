@@ -15,6 +15,7 @@ func TestDerivedModelsResolve(t *testing.T) {
 	}{
 		{"Elite 24", 24, 2, 2, 25, 4, 2},
 		{"Elite 48", 48, 4, 4, 50, 4, 4},
+		{"Elite 88", 88, 8, 8, 100, 8, 8},
 	} {
 		m, q := memmap.Resolve(tc.model, "V6.06.02LS1")
 		if q != memmap.MatchExact || m == nil {
@@ -73,6 +74,52 @@ func TestDerivedFieldStatus(t *testing.T) {
 	}
 	if dDev.Writable() {
 		t.Error("an inferred field should stay read-only on a derived map")
+	}
+}
+
+func TestElite88Layout(t *testing.T) {
+	m, q := memmap.Resolve("Elite 88", "V6.06.02")
+	if q != memmap.MatchExact || m == nil {
+		t.Fatalf("Elite 88 should resolve exact, got %v %v", m, q)
+	}
+	zones, _ := m.Resource("zones")
+
+	// Zone attribute tables scale from the Elite 64's 80-slot (0x50) spacing to the 64 KB family's
+	// 168-slot (0xA8) spacing; tables above the zone block (zone text at 0x6090) keep their address.
+	for _, tc := range []struct {
+		field string
+		base  int
+	}{
+		{"type", 0x000}, {"chime", 0x0A8}, {"areas", 0x150}, {"wiring", 0x1F8},
+		{"attributes_1", 0x2A0}, {"attributes_2", 0x2A1}, {"group", 0x3F0}, {"name", 0x6090},
+	} {
+		f, ok := zones.Field(tc.field)
+		if !ok {
+			t.Errorf("Elite 88 zones has no %s field", tc.field)
+			continue
+		}
+		if f.Base != tc.base {
+			t.Errorf("Elite 88 zone %s Base = %#x, want %#x", tc.field, f.Base, tc.base)
+		}
+	}
+
+	// A field above the zone block keeps the Elite 64's address (users at 0x4000).
+	users, _ := m.Resource("users")
+	if un, _ := users.Field("name"); un.Base != 0x4000 {
+		t.Errorf("Elite 88 user name Base = %#x, want 0x4000", un.Base)
+	}
+
+	// The 8 areas widen the zone area-assignment option list from the base map's 4.
+	za, _ := zones.Field("areas")
+	if len(za.Options) != 8 {
+		t.Errorf("Elite 88 zone areas options = %d, want 8", len(za.Options))
+	}
+
+	// The base map is 32 KB; derived zone fields must stay inside the 88's 64 KB space.
+	for _, f := range zones.Fields {
+		if f.Base >= 0x10000 {
+			t.Errorf("Elite 88 zone %s Base %#x outside 64 KB", f.Key, f.Base)
+		}
 	}
 }
 
