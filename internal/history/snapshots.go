@@ -64,8 +64,10 @@ func (s *Snapshots) file(id int) string { return filepath.Join(s.dir, fmt.Sprint
 // Add stores data (already masked) unless it's the same as the latest snapshot. It returns the
 // snapshot that now holds these settings, and whether it's a new one.
 func (s *Snapshots) Add(data []byte, reason, panel, firmware string) (Snapshot, bool, error) {
-	if len(data) != udl.ConfigSize {
-		return Snapshot{}, false, fmt.Errorf("a snapshot is %d bytes, not %d", udl.ConfigSize, len(data))
+	// A snapshot is the model's whole config memory (memmap.Map.ConfigBytes): 32 KB on most
+	// panels, up to 256 KB on the Elite 640.
+	if len(data) == 0 || len(data) > udl.MaxConfigSize {
+		return Snapshot{}, false, fmt.Errorf("a snapshot is 1 to %d bytes, not %d", udl.MaxConfigSize, len(data))
 	}
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
@@ -160,6 +162,9 @@ type Diff struct {
 // ignore (secrets, logs) never count.
 func Compare(m *memmap.Map, ignore [][2]int, a, b []byte) Diff {
 	d := Diff{Changes: []FieldChange{}, Unmapped: []RawChange{}}
+	if len(b) < len(a) {
+		a = a[:len(b)] // snapshots of one model are the same size; never read past the shorter
+	}
 	covered := make([]bool, len(a))
 	for _, r := range ignore {
 		for x := max(r[0], 0); x < min(r[1], len(a)); x++ {

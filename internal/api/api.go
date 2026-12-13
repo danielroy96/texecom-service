@@ -337,7 +337,7 @@ func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
 		"writes":      s.gw.Writes,
 		"controls":    map[string]bool{"keypad": s.gw.Keypad, "reset": s.gw.Reset, "clock": s.gw.Clock, "control": s.gw.Control, "chime": s.gw.Chime, "tests": s.gw.Tests, "codes": s.gw.Codes},
 		"history":     s.History != nil,
-		"config_size": udl.ConfigSize, "live_size": udl.LiveSize,
+		"config_size": s.configSize(), "live_size": udl.LiveSize,
 	}
 	if until := s.mem.BusyUntil(); !until.IsZero() {
 		out["udl"].(map[string]any)["busy_until"] = until.UTC()
@@ -1418,6 +1418,17 @@ func (s *Server) liveProtected() [][2]int {
 	return nil
 }
 
+// configSize is the connected model's config memory in bytes: its map's, or the Elite 64's 32 KB
+// while the model isn't known or has no map.
+func (s *Server) configSize() int {
+	if info, ok := s.panel.Info(); ok {
+		if m := memmap.For(info.Model, info.Firmware); m != nil {
+			return m.ConfigBytes()
+		}
+	}
+	return udl.ConfigSize
+}
+
 func (s *Server) rawRead(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
 		Region  udl.Region `json:"region"`
@@ -1434,6 +1445,9 @@ func (s *Server) rawRead(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusBadRequest, "region must be config or live", nil}
 	}
 	size := body.Region.Size()
+	if body.Region == udl.Config {
+		size = s.configSize()
+	}
 	if body.Address == nil || body.Length == nil || *body.Address < 0 || *body.Length < 1 || *body.Address+*body.Length > size {
 		return httpError{http.StatusBadRequest, fmt.Sprintf("address and length must fit in the region (%d bytes)", size), nil}
 	}

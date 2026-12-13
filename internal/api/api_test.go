@@ -49,7 +49,16 @@ func start(t *testing.T, writes bool, gatewayYAML ...string) *rig {
 // isn't nil.
 func startWith(t *testing.T, hist *history.Timing, writes bool, gatewayYAML ...string) *rig {
 	t.Helper()
+	return startPanel(t, nil, hist, writes, gatewayYAML...)
+}
+
+// startPanel is startWith, with setup changing the fake panel (another model, its memory) first.
+func startPanel(t *testing.T, setup func(*fakepanel.Panel), hist *history.Timing, writes bool, gatewayYAML ...string) *rig {
+	t.Helper()
 	p := fakepanel.New("udl123")
+	if setup != nil {
+		setup(p)
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

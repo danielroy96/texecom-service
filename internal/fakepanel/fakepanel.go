@@ -54,10 +54,12 @@ type Write struct {
 }
 
 type Panel struct {
-	mu         sync.Mutex
-	password   []byte
-	Mem        []byte // config memory (udl.ConfigSize)
-	Live       []byte // live state (udl.LiveSize)
+	mu       sync.Mutex
+	password []byte
+	Mem      []byte // config memory: udl.ConfigSize for the Elite 64; a test may give a bigger model's
+	Live     []byte // live state (udl.LiveSize)
+	// Identity is what Connect's panel identification answers; empty: Ident (the Elite 64).
+	Identity   string
 	Armed      bool
 	Part       bool // armed with a part arm (with Armed)
 	Exiting    bool // in the exit delay
@@ -251,7 +253,11 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 	case connect.CmdLogin:
 		ack(bytes.Equal(body, p.password))
 	case connect.CmdGetPanelIdentification:
-		reply([]byte(Ident)...)
+		if p.Identity != "" {
+			reply([]byte(p.Identity)...)
+		} else {
+			reply([]byte(Ident)...)
+		}
 	case connect.CmdSetEventMessages:
 		ack(true)
 	case connect.CmdResetAreas:

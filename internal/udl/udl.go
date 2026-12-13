@@ -17,7 +17,8 @@
 //	K keypad key       press a key on a virtual keypad (not used yet)
 //	H                  hang up: reply ACK 06
 //
-// Addresses are big-endian. Config memory is 32 KB on the Elite 64 and repeats above 0x8000.
+// Addresses are big-endian, three bytes. Config memory is 32 KB on the Elite 64 (repeating above
+// 0x8000) and up to 256 KB on the Elite 640: memmap.Map.ConfigBytes gives a model's.
 // UDL and Connect share the line: see package link.
 //
 // The frame format and command letters follow pialarm (github.com/RoganDawes/pialarm) and
@@ -37,9 +38,10 @@ const (
 	Heartbeat = 'P'
 	Hangup    = 'H'
 
-	MaxChunk   = 240 // bytes per read or write. The panel took 248; Wintex uses 64
-	ConfigSize = 0x8000
-	LiveSize   = 0x10000
+	MaxChunk      = 240     // bytes per read or write. The panel took 248; Wintex uses 64
+	ConfigSize    = 0x8000  // the Elite 64's config memory, when the model isn't known
+	MaxConfigSize = 0x40000 // the largest model's (Elite 640): the most any read may cover
+	LiveSize      = 0x10000
 )
 
 var HeartbeatReply = []byte{'P', 0xFF, 0xFF}

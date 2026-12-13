@@ -179,6 +179,10 @@ type Map struct {
 	// KeypadLEDs is where live memory holds the keypad's lights (one byte; display.LEDs). 0 when
 	// not known.
 	KeypadLEDs int
+	// ConfigSize is how many bytes of config memory (UDL O/I) the model has: 32 KB on the Elite
+	// 24/48/64, 64 KB on the 88/168, 256 KB on the 640 (the Wintex V6 default images' sizes).
+	// 0 means DefaultConfigSize. Read it with ConfigBytes.
+	ConfigSize int
 	// Protected are secrets outside any resource (the UDL password, the Unique ID): never read
 	// out or written, like secret fields.
 	Protected [][2]int
@@ -228,6 +232,17 @@ func (m *Map) Resource(key string) (Resource, bool) {
 		}
 	}
 	return Resource{}, false
+}
+
+// DefaultConfigSize is the Elite 64's config memory: 32 KB.
+const DefaultConfigSize = 0x8000
+
+// ConfigBytes is the size of the model's config memory: what a full read (a snapshot) covers.
+func (m *Map) ConfigBytes() int {
+	if m == nil || m.ConfigSize <= 0 {
+		return DefaultConfigSize
+	}
+	return m.ConfigSize
 }
 
 // SecretRanges are the [start, end) addresses of every secret field.

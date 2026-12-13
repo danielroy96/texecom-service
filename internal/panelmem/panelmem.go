@@ -67,8 +67,8 @@ type Memory struct {
 	logins      int
 
 	cacheMu sync.Mutex
-	cache   [udl.ConfigSize]byte
-	fetched [udl.ConfigSize / block]time.Time
+	cache   []byte      // config memory, grown on demand up to udl.MaxConfigSize
+	fetched []time.Time // per block of cache
 }
 
 func New(src Source, password string, timing Timing) *Memory {
@@ -285,8 +285,11 @@ func (m *Memory) ReadRaw(ctx context.Context, p link.Priority, r udl.Region, add
 
 // Read reads config memory, using cached blocks younger than maxAge (0: always fresh).
 func (m *Memory) Read(ctx context.Context, p link.Priority, addr, length int, maxAge time.Duration) ([]byte, error) {
-	if addr < 0 || length < 0 || addr+length > udl.ConfigSize {
+	if addr < 0 || length < 0 || addr+length > udl.MaxConfigSize {
 		return nil, fmt.Errorf("read %#x+%d is outside config memory", addr, length)
+	}
+	if length == 0 {
+		return []byte{}, nil
 	}
 	first, last := addr/block, (addr+length-1)/block
 	for b := first; b <= last; {
@@ -314,13 +317,22 @@ func (m *Memory) fresh(b int, maxAge time.Duration) bool {
 	}
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
-	return !m.fetched[b].IsZero() && time.Since(m.fetched[b]) < maxAge
+	return b < len(m.fetched) && !m.fetched[b].IsZero() && time.Since(m.fetched[b]) < maxAge
 }
 
 // store caches data read at addr. Only whole blocks count as fetched.
 func (m *Memory) store(addr int, data []byte) {
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
+	if addr < 0 || addr+len(data) > udl.MaxConfigSize {
+		return
+	}
+	if end := addr + len(data); end > len(m.cache) {
+		// Grow to whole blocks, so a model's cache is its config size (32 KB for most panels).
+		n := (end + block - 1) / block
+		m.cache = append(m.cache, make([]byte, n*block-len(m.cache))...)
+		m.fetched = append(m.fetched, make([]time.Time, n-len(m.fetched))...)
+	}
 	copy(m.cache[addr:], data)
 	now := time.Now()
 	for b := (addr + block - 1) / block; (b+1)*block <= addr+len(data); b++ {
@@ -332,7 +344,7 @@ func (m *Memory) store(addr int, data []byte) {
 func (m *Memory) Invalidate() {
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
-	m.fetched = [udl.ConfigSize / block]time.Time{}
+	clear(m.fetched)
 }
 
 // LiveWritable are the only live (RAM) addresses the service writes, with their length: control

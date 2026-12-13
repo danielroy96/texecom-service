@@ -13,7 +13,6 @@ import (
 	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/panel"
 	"github.com/danielroy96/texecom-service/internal/panelmem"
-	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
 // Panel is what the keeper needs from the panel service.
@@ -239,7 +238,7 @@ func (k *Keeper) Snapshot(ctx context.Context, reason string) (Snapshot, bool, e
 	}
 	k.work.Lock()
 	defer k.work.Unlock()
-	data, err := k.mem.Read(ctx, link.Low, 0, udl.ConfigSize, 0)
+	data, err := k.mem.Read(ctx, link.Low, 0, m.ConfigBytes(), 0)
 	if err != nil {
 		return Snapshot{}, false, err
 	}

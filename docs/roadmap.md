@@ -116,12 +116,13 @@ records disagree with the 640's default image and follow the defaults instead (t
 0x5A28-0x5A4D block, ARC 1's config bytes, the 0x1077/0xC47 system bytes). Outputs (each output's
 record grows unevenly), door access, the keypads' zone numbers and the PC output texts are dropped.
 
-**Before any 88/168/640 field above 0x8000 can be read,** config memory has to be sized per model:
-`udl.ConfigSize` is a fixed 0x8000, and the panel-memory cache, the config snapshots and the fake
-panel are built on it. The 88/168 put the wireless device IDs at 0xC650 and the communicator block at
-0xF090; on the 640 nearly everything is above 0x8000 (up to 0x3FFFF). The maps carry the right
-addresses, but reads of those fields fail until `Map` states its config size and those users take it
-from the map.
+**Config memory is sized per model.** `memmap.Map.ConfigSize` (read with `ConfigBytes`) is 32 KB
+on the Elite 24/48/64, 64 KB on the 88/168 and 256 KB on the 640, the sizes of Wintex's V6 default
+images. The panel-memory cache grows to what's read (up to `udl.MaxConfigSize`, 256 KB),
+snapshots cover the model's whole config memory, and the raw reader and `GET /v1/panel`'s
+`config_size` follow the connected model. A fake Elite 640 test reads users, zone text, raw
+memory and a snapshot above 32 KB. Whether the bigger panels' UDL really serves config memory as
+one flat 3-byte address space, as the default images suggest, is still to be checked on one.
 
 ## 23 — Finish the remaining settings
 

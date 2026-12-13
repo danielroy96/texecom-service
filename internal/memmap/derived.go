@@ -52,6 +52,8 @@ type layout struct {
 	// relocatesAll says the model moves every block (the Elite 640), so no field keeps the Elite
 	// 64's address: each stored field must be in moved or dropped.
 	relocatesAll bool
+	// configSize is the model's config memory in bytes.
+	configSize int
 	// liveKnown says whether the base map's live-memory (RAM) addresses — the keypad-lights byte,
 	// the timer-control byte, the wired-device and Ricochet status tables — also hold on this
 	// model. Those follow the firmware build, not the Wintex config layout, so when liveKnown is
@@ -90,8 +92,9 @@ var family32k = layout{
 	dropped:  olderDropped,
 	// The second code table (0x5E49 on the Elite 64) is at 0x630B here: Wintex relocates
 	// 0x7A0-0x9BF to 0x630B.
-	protected: [][2]int{{0x630B, 0x652B}},
-	liveKnown: true,
+	protected:  [][2]int{{0x630B, 0x652B}},
+	configSize: 0x8000,
+	liveKnown:  true,
 }
 
 // family64k is the Elite 88 and 168: 168-slot zone tables, zone text at 0x2000, zone groups at
@@ -113,8 +116,9 @@ func family64k(zoneAreaBytes int) layout {
 			"users.tag":          {base: 0x4FA0},
 			"wireless.device_id": {base: 0xC650},
 		},
-		inferred: olderInferred,
-		dropped:  olderDropped,
+		inferred:   olderInferred,
+		dropped:    olderDropped,
+		configSize: 0x10000,
 		protected: [][2]int{
 			{0x4898, 0x4960}, // the second code table (0x5E49 on the Elite 64)
 			{0xF2C4, 0xF2D4}, // comms module PINs: the communicator block sits 0x8000 higher in the .def
@@ -154,6 +158,9 @@ func derive(base *Map, model, firmware string, c Caps, fam layout) *Map {
 	m := *base // copy the struct; the slices not rebuilt below are shared read-only
 	m.Panel = model
 	m.Firmware = firmware
+	if fam.configSize > 0 {
+		m.ConfigSize = fam.configSize
+	}
 	m.Resources = make([]Resource, 0, len(base.Resources))
 	for _, r := range base.Resources {
 		fields := make([]Field, 0, len(r.Fields))

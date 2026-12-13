@@ -26,6 +26,7 @@ package memmap
 // on.
 var family640 = layout{
 	relocatesAll: true,
+	configSize:   0x40000,
 	moved: map[string]place{
 		"zones.name":                          {base: 0x2080},
 		"zones.type":                          {base: 0x0},

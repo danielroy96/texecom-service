@@ -34,6 +34,8 @@ import (
 var Elite64 = &Map{
 	Panel:    "Elite 64",
 	Firmware: "V6.06.02",
+	// 32 KB; the panel repeats it above 0x8000.
+	ConfigSize: 0x8000,
 	Logs: []Log{
 		{Key: "system", Label: "System log", Pointer: 0x1FFE, Base: 0x2000, Entries: 500, RecordSize: 8, Connect: true},
 		{Key: "mandatory", Label: "Mandatory log", Pointer: 0x1FC8, Base: 0x2FA0, Entries: 500, RecordSize: 8},

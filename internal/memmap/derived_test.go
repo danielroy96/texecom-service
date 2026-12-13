@@ -166,6 +166,9 @@ func TestDerivedFieldsDontCollide(t *testing.T) {
 		size  int
 	}{{"Elite 24", 0x8000}, {"Elite 48", 0x8000}, {"Elite 88", 0x10000}, {"Elite 168", 0x10000}, {"Elite 640", 0x40000}} {
 		m, _ := memmap.Resolve(tc.model, "V6.06.02")
+		if m.ConfigBytes() != tc.size {
+			t.Errorf("%s ConfigBytes = %#x, want %#x", tc.model, m.ConfigBytes(), tc.size)
+		}
 		owner := map[int][]string{}
 		for _, r := range m.Resources {
 			for _, f := range r.Fields {
