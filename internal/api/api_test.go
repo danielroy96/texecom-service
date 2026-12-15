@@ -203,7 +203,7 @@ func TestSchema(t *testing.T) {
 		fm := f.(map[string]any)
 		writable[fm["key"].(string)] = fm["writable"].(bool)
 	}
-	if !writable["name"] || !writable["type"] || !writable["chime"] || writable["device_mode"] {
+	if !writable["name"] || !writable["type"] || !writable["chime"] || !writable["device_mode"] || writable["seismic"] {
 		t.Errorf("writable %v", writable)
 	}
 }
@@ -404,7 +404,7 @@ func TestWriteFlow(t *testing.T) {
 		{"/v1/config/zones/9", map[string]any{"type": 99}, 400},
 		{"/v1/config/zones/9", map[string]any{"name": "far too long for the keypad, even across both lines"}, 400},
 		{"/v1/config/zones/9", map[string]any{"nope": 1}, 400},
-		{"/v1/config/zones/9", map[string]any{"device_mode": 1}, 403},
+		{"/v1/config/zones/9", map[string]any{"seismic": []int{5}}, 403},
 		{"/v1/config/users/2", map[string]any{"code": "1234"}, 403},
 		{"/v1/config/zones/9", map[string]any{}, 400},
 	} {
@@ -421,6 +421,38 @@ func TestWriteFlow(t *testing.T) {
 	code, out = patch("/v1/config/areas/1", map[string]any{"values": map[string]any{"exit_time": 45}})
 	if code != 200 || out["values"].(map[string]any)["exit_time"].(float64) != 45 {
 		t.Errorf("exit time: %d %v", code, out)
+	}
+}
+
+func TestRiskySettingsNeedConfirming(t *testing.T) {
+	r := start(t, true)
+	patch := func(body map[string]any) (int, map[string]any) {
+		return r.call(t, "PATCH", "/v1/config/system_config/1", body, token)
+	}
+	var before byte
+	r.panel.Lock(func(p *fakepanel.Panel) { before = p.Mem[0x1071] })
+	want := 1 - int(before>>2&1) // engineer access: option 10, byte 0x1071 bit 2
+	code, out := patch(map[string]any{"values": map[string]any{"engineer_access": want}})
+	risks, _ := out["risks"].(map[string]any)
+	if code != 428 || out["code"] != "confirm_risk" || risks["engineer_access"] == nil {
+		t.Fatalf("unconfirmed: %d %v", code, out)
+	}
+	var mem byte
+	r.panel.Lock(func(p *fakepanel.Panel) { mem = p.Mem[0x1071] })
+	if mem != before {
+		t.Fatal("written without confirming")
+	}
+	// A risky field that isn't changing needs no confirming, alongside one that isn't risky.
+	if code, out := patch(map[string]any{"values": map[string]any{"engineer_access": int(before >> 2 & 1), "clock": 1}}); code != 200 {
+		t.Errorf("unchanged risky field: %d %v", code, out)
+	}
+	code, out = patch(map[string]any{"values": map[string]any{"engineer_access": want}, "confirm_risk": true})
+	if code != 200 || out["values"].(map[string]any)["engineer_access"].(float64) != float64(want) {
+		t.Fatalf("confirmed: %d %v", code, out)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { mem = p.Mem[0x1071] })
+	if mem != before^0x04 {
+		t.Errorf("byte %02x, want %02x", mem, before^0x04)
 	}
 }
 

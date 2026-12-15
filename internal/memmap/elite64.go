@@ -146,10 +146,12 @@ func zones() Resource {
 			Options: []Option{{0, "Normally closed"}, {1, "Normally open"}, {2, "Double pole / EOL"},
 				{3, "Triple EOL"}, {4, "1K/1K (3K)"}, {5, "4K7/6K8 (12K)"}, {6, "2K2/4K7 (6K8)"},
 				{7, "4K7/4K7"}, {8, "WD monitor"}}},
-		{Key: "device_mode", Label: "Ricochet device mode", Kind: Enum, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x0F, Status: Inferred,
-			Section: "Device", When: &Condition{"wireless", true},
-			Options: []Option{{0, "Always awake"}, {1, "Hybrid"}, {2, "Auto"}},
-			Help:    "How the wireless device reports. Always awake (contacts) and Auto (motion sensors) are confirmed; Hybrid isn't yet."},
+		// Zone Setup's "Mode:" page lists 18 modes; the firmware's names (from 0x88777) are in value
+		// order. On zone 12 (2026-12-14) Hybrid wrote 0x00FB 82 -> 81 and Exp O/P 8 91, so the mode
+		// takes five bits; Auto set back 82. Bit 7 is the wireless flag.
+		{Key: "device_mode", Label: "Ricochet device mode", Kind: Enum, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x1F, Status: Verified,
+			Section: "Device", When: &Condition{"wireless", true}, Options: ricochetModes(),
+			Help: "How the wireless device reports: Always awake (contacts), Auto (motion sensors) or Hybrid. The Exp O/P modes and Device specific are for Ricochet devices with outputs."},
 		// Custom Alarm zones (type 19) have an attributes screen of their own, " I B M C W" (V6.06.03
 		// firmware, Zone Setup at 0xCF1C3, read in Ghidra 2026-12-11): flag n is bit n+2 of the chime
 		// byte, above chime (bits 0-1) and remote test (bit 2).
@@ -207,16 +209,19 @@ func areasResource() Resource {
 			"When part armed: the wait between an intruder alarm and the external bell, while the internal sounders warn.")),
 		// Area Programming 7, Time Arm Areas (firmware 0xCDE10, read in Ghidra 2026-12-11): " Area @ Armed
 		// by / timer % 12345678", a byte per area from 0x0E28 (room for 16 areas), bit n-1 = control
-		// timer n; toggling to " and Disarm @ by" edits the byte 0x10 on. 00 for A-D here.
-		{Key: "time_arm", Label: "Armed by control timers", Kind: Bitmask, Base: 0x0E28, Stride: 1, Size: 1, Status: Inferred,
+		// timer n; toggling to " and Disarm @ by" edits the byte 0x10 on. 00 for A-D here. Checked at
+		// the keypad 2026-12-14 on area D: arm by timer 3 wrote 0x0E2B 04, disarm by timer 4 0x0E3B 08,
+		// both set back to 00.
+		{Key: "time_arm", Label: "Armed by control timers", Kind: Bitmask, Base: 0x0E28, Stride: 1, Size: 1, Status: Verified,
 			Section: "Time arming", Options: controlTimerOptions(),
 			Help: "The control timers that arm this area when they turn on."},
-		{Key: "time_disarm", Label: "Disarmed by control timers", Kind: Bitmask, Base: 0x0E38, Stride: 1, Size: 1, Status: Inferred,
+		{Key: "time_disarm", Label: "Disarmed by control timers", Kind: Bitmask, Base: 0x0E38, Stride: 1, Size: 1, Status: Verified,
 			Section: "Time arming", Options: controlTimerOptions(),
 			Help: "The control timers that disarm this area when they turn off."},
 		// UDL/Digi Options 7, Area Accounts (firmware 0xC7E90): " Area @ Account:", 6 characters at
 		// 0x15A0 + 8 x area (room for 16). 0x0D58, once taken for these, is the ARCs' client IDs.
-		{Key: "account", Label: "Account number", Kind: Text, Base: 0x15A0, Stride: 8, Size: 6, Status: Inferred,
+		// "1" typed for areas A and B wrote 0x15A0 and 0x15A8, then blanked (2026-12-14).
+		{Key: "account", Label: "Account number", Kind: Text, Base: 0x15A0, Stride: 8, Size: 6, Status: Verified,
 			Section: "Reporting", Ref: "Area accounts",
 			Help: "The account number the alarm receiving centre knows this area by, when an ARC uses area accounts."},
 	}}
@@ -241,7 +246,9 @@ func suites() Resource {
 		{Key: "arming_mode", Label: "Suite arm mode", Kind: Enum, Base: 0x0DC8, Stride: 1, Size: 1, Status: Verified,
 			Section: "Suite", Options: []Option{{0, "Entry/Exit"}, {1, "Exit terminator"}, {2, "Timed exit"}, {3, "Instant"}, {4, "Deferred"}},
 			Help: "How the suite arms: once the entry/exit door closes (Entry/Exit), once the exit button is also pressed (Exit terminator), when the exit delay runs out (Timed exit), straight away (Instant), or like timed exit but restarted by activity off the exit route (Deferred)."},
-		{Key: "areas", Label: "Suite areas", Kind: Bitmask, Base: 0x0D38, Stride: 2, Size: 2, Status: Inferred,
+		// Checked at the keypad 2026-12-14: suite 1 with area A wrote 0x0D38 01 00, and was cleared
+		// again. (Only area A was seen to toggle: 2 and 4 showed no change on the editor's screen.)
+		{Key: "areas", Label: "Suite areas", Kind: Bitmask, Base: 0x0D38, Stride: 2, Size: 2, Status: Verified,
 			Section: "Suite", Options: areas(4),
 			Help: "The areas the suite arms together. None: the suite isn't set up."},
 	}}
@@ -343,8 +350,10 @@ func users() Resource {
 		// The user record includes 2 bytes at 0x18B0 + 2 × user (restored and copied with it). The
 		// firmware's door code (0xFA7EA, read in Ghidra 2026-12-11) takes the door from the keypad or
 		// expander a code was entered at, (network - 1) × 8 + (device - 1), and opens it only if that
-		// bit is set here. All 00 on this panel (no door strikes).
-		{Key: "doors", Label: "Door control", Kind: Bitmask, Base: 0x18B0, Stride: 2, Size: 2, Status: Inferred,
+		// bit is set here. All 00 on this panel (no door strikes). Checked at the keypad 2026-12-14: the
+		// "Door Ctl" page (after the name) only shows once the user has Door strike; on user 5, door 1
+		// wrote 0x18BA 01, and was cleared again.
+		{Key: "doors", Label: "Door control", Kind: Bitmask, Base: 0x18B0, Stride: 2, Size: 2, Status: Verified,
 			Section: "Options", Options: doorOptions(),
 			Help: "For users with Door strike: the doors their code opens, named by the keypad or expander the code is entered at."},
 		// Seen on 2026-12-05: saving Standard on user 5 at the keypad wrote 0x5AE9 00 -> 03. Read-only: it
@@ -563,6 +572,18 @@ func Ranges(rs [][2]int) [][2]int {
 		} else {
 			out = append(out, r)
 		}
+	}
+	return out
+}
+
+// ricochetModes are Zone Setup's Ricochet device modes, in the firmware's (value) order.
+func ricochetModes() []Option {
+	names := []string{"Always awake", "Hybrid", "Auto", "Exp O/P 1-2", "Exp O/P 3-4", "Exp O/P 5-6", "Exp O/P 7-8",
+		"Exp O/P 1-3", "Exp O/P 4-6", "Device specific", "Exp O/P 1", "Exp O/P 2", "Exp O/P 3", "Exp O/P 4",
+		"Exp O/P 5", "Exp O/P 6", "Exp O/P 7", "Exp O/P 8"}
+	out := make([]Option, len(names))
+	for i, n := range names {
+		out[i] = Option{i, n}
 	}
 	return out
 }

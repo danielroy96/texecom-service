@@ -211,8 +211,9 @@ func TestSystemTimersMatchTheKeypad(t *testing.T) {
 		if u, ok := units[f.Key]; ok && f.Unit != u {
 			t.Errorf("%s in %q, the keypad says %q", f.Key, f.Unit, u)
 		}
-		if f.Writable() == skipped[f.Key] {
-			t.Errorf("%s writable: %v", f.Key, f.Writable())
+		// The four not changed at the keypad are writable since 2026-12-13, behind a risk to confirm.
+		if !f.Writable() || (f.Risk != "") != skipped[f.Key] {
+			t.Errorf("%s writable %v, risk %q", f.Key, f.Writable(), f.Risk)
 		}
 	}
 	mem := fakepanel.Fixture("udl123")
@@ -235,7 +236,7 @@ func TestExpandersTextAndOutputsMatchTheKeypad(t *testing.T) {
 		{"expanders", "name", 0x0E50, true},
 		{"expanders", "volume", 0x0F90, true},
 		{"expanders", "sounder", 0x0F80, true},
-		{"expanders", "aux_input", 0x0F70, false},
+		{"expanders", "aux_input", 0x0F70, true}, // with a risk to confirm, since 2026-12-13
 		{"messages", "printer_header", 0x11A0, true},
 		{"messages", "custom_output_1", 0x1F80, true},
 		{"messages", "custom_output_2", 0x1F90, true},
@@ -277,17 +278,23 @@ func TestSystemConfigMatchesTheKeypad(t *testing.T) {
 			w++
 		}
 	}
-	// All 59 read at the keypad; the 29 flipped there are the only ones the app may change.
-	if v != 59 || w != 29 {
-		t.Errorf("%d system config options verified and %d writable, want 59 and 29", v, w)
+	// All 59 read at the keypad and writable; the 30 not flipped there carry a risk to confirm.
+	risky := 0
+	for _, f := range r.Fields {
+		if f.Risk != "" {
+			risky++
+		}
+	}
+	if v != 59 || w != 59 || risky != 30 {
+		t.Errorf("%d system config options verified, %d writable and %d risky, want 59, 59 and 30", v, w, risky)
 	}
 	_, tones := field(t, "system_options", "speaker_tones")
 	if tones.Addr(0) != 0x0C47 || !tones.Writable() {
 		t.Errorf("speaker tones at %#x, writable %v", tones.Addr(0), tones.Writable())
 	}
-	for key, w := range map[string]bool{"advisory_volume": true, "quick_count": true, "clock_adjust": false, "modem_level": false} {
-		if _, f := field(t, "system_options", key); f.Writable() != w {
-			t.Errorf("%s writable %v", key, f.Writable())
+	for key, risky := range map[string]bool{"advisory_volume": false, "quick_count": false, "clock_adjust": true, "modem_level": true} {
+		if _, f := field(t, "system_options", key); !f.Writable() || (f.Risk != "") != risky {
+			t.Errorf("%s writable %v, risk %q", key, f.Writable(), f.Risk)
 		}
 	}
 }
@@ -341,8 +348,8 @@ func TestAreaOptionsMatchTheKeypad(t *testing.T) {
 		if f.Addr(0) != 0x0DD8+2*n {
 			t.Errorf("%s (%02d) at %#x", f.Key, n, f.Addr(0))
 		}
-		if f.Writable() == held[f.Key] {
-			t.Errorf("%s writable: %v", f.Key, f.Writable())
+		if !f.Writable() || (f.Risk != "") != held[f.Key] {
+			t.Errorf("%s writable %v, risk %q", f.Key, f.Writable(), f.Risk)
 		}
 		if f.Status == memmap.Verified {
 			verified++
@@ -506,9 +513,9 @@ func TestEncodeValidates(t *testing.T) {
 func TestOnlyVerifiedFieldsAreWritable(t *testing.T) {
 	_, code := field(t, "users", "code")
 	_, chime := field(t, "zones", "chime")
-	_, mode := field(t, "zones", "device_mode")
+	_, seismic := field(t, "zones", "seismic") // inferred
 	_, name := field(t, "zones", "name")
-	if code.Writable() || mode.Writable() || !chime.Writable() || !name.Writable() {
+	if code.Writable() || seismic.Writable() || !chime.Writable() || !name.Writable() {
 		t.Error("writability")
 	}
 }
@@ -678,11 +685,17 @@ func TestSettingsFromTheFirmware(t *testing.T) {
 	if attrs.Addr(31) != 0x1519 || attrs.Addr(39) != 0x1481 || attrs.Addr(101) != 0x1B47 {
 		t.Errorf("attributes at %#x %#x %#x", attrs.Addr(31), attrs.Addr(39), attrs.Addr(101))
 	}
-	// None of it can be written until it's checked at the keypad.
-	for _, k := range [][2]string{{"suites", "areas"}, {"areas", "time_arm"}, {"system_options", "monitor_hardware"},
-		{"zones", "custom_attributes"}, {"zones", "seismic"}, {"users", "doors"}} {
+	// What hasn't been changed at the keypad can't be written. Time arming, monitor hardware, door
+	// control, device modes and suite areas were, on 2026-12-14 (alarm roadmap 23).
+	for _, k := range [][2]string{{"zones", "custom_attributes"}, {"zones", "seismic"}} {
 		if _, f := field(t, k[0], k[1]); f.Writable() {
 			t.Errorf("%s.%s is writable", k[0], k[1])
+		}
+	}
+	for _, k := range [][2]string{{"areas", "time_arm"}, {"areas", "time_disarm"}, {"system_options", "monitor_hardware"},
+		{"users", "doors"}, {"zones", "device_mode"}, {"suites", "areas"}} {
+		if _, f := field(t, k[0], k[1]); !f.Writable() || f.Risk != "" {
+			t.Errorf("%s.%s: writable %v, risk %q", k[0], k[1], f.Writable(), f.Risk)
 		}
 	}
 }
@@ -787,14 +800,27 @@ func TestCommsFromTheFirmware(t *testing.T) {
 			}
 		}
 	}
-	// Nothing in comms or the ARCs can be written: none of it was changed at the keypad.
-	for _, key := range []string{"comms", "arcs"} {
-		r, _ := memmap.Elite64.Resource(key)
-		for _, f := range r.Fields {
-			if f.Writable() {
-				t.Errorf("%s.%s is writable", key, f.Key)
-			}
+	// The ARCs weren't changed at the keypad (it shows nothing but the protocol while that's
+	// Disabled), nor the com ports or encrypted ports (only read, all 00), so none of those can be
+	// written. The rest of comms was changed and set back on 2026-12-14; digi and UDL options carry a
+	// risk.
+	held := map[string]bool{"encrypted_ports": true, "com_port_1": true, "com_port_2": true, "com_port_3": true,
+		"onboard_digicom": true, "expansion_port": true}
+	risky := map[string]bool{"digi_options": true, "udl_options": true}
+	r, _ = memmap.Elite64.Resource("arcs")
+	for _, f := range r.Fields {
+		if f.Writable() {
+			t.Errorf("arcs.%s is writable", f.Key)
 		}
+	}
+	r, _ = memmap.Elite64.Resource("comms")
+	for _, f := range r.Fields {
+		if f.Writable() == held[f.Key] || (f.Risk != "") != risky[f.Key] {
+			t.Errorf("comms.%s: writable %v, risk %q", f.Key, f.Writable(), f.Risk)
+		}
+	}
+	if _, f := field(t, "comms", "modem_speed"); len(f.Options) != 5 || f.Options[4].Label != "38400" {
+		t.Errorf("modem speeds %v", f.Options)
 	}
 }
 
@@ -877,5 +903,23 @@ func TestOutputTypePickers(t *testing.T) {
 	}
 	if o := byKey["area_type"].Options[21]; o.Value != 21 || o.Label != "Armed" {
 		t.Errorf("area type 21: %v", o)
+	}
+}
+
+// The Ricochet device mode takes five bits under the wireless flag: zone 12 at the keypad
+// (2026-12-14) read 82 for Auto, 81 for Hybrid and 91 for Exp O/P 8.
+func TestRicochetDeviceMode(t *testing.T) {
+	_, f := field(t, "zones", "device_mode")
+	for b, want := range map[byte]float64{0x82: 2, 0x81: 1, 0x91: 17, 0x80: 0} {
+		if got := f.Decode([]byte{b}); fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%02x decodes to %v, want %v", b, got, want)
+		}
+	}
+	b, err := f.Encode([]byte{0x82}, 17.0)
+	if err != nil || b[0] != 0x91 {
+		t.Errorf("Exp O/P 8 on a wireless Auto zone: % x %v", b, err)
+	}
+	if len(f.Options) != 18 || f.Options[17].Label != "Exp O/P 8" {
+		t.Errorf("modes %v", f.Options)
 	}
 }

@@ -134,6 +134,17 @@ Additive, and built in the version-aware shape from 22 so it isn't re-pinned. Pr
   modelled.
 - The smaller holdouts the dashboard still can't edit.
 
+**Progress, 2026-12-13/14.** The no-touch settings (area options, system timers, system config,
+clock adjustment, modem level, the expander's aux input) are writable, but only when the write
+confirms their risk: a field's `risk`, the PATCH's `confirm_risk` (428 `confirm_risk` without it),
+a tick box in the dashboard. Checked at the keypad by change and set-back: the UDL/Digi Options
+menu outside the ARCs (digi options, MSN, call-backs, rings and attempts, area accounts, SMS
+centres, modem setup and speed, Radio-Pad, AV module, GPRS), time arm areas, suite areas, door
+control, monitor hardware and the Ricochet device mode (five bits, 18 modes). Still read-only: the
+ARCs (changing the protocol was ruled out), the com ports and encrypted ports (only read, all 00),
+Custom alarm and seismic attributes (testing needs a Custom alarm zone), the keyfob (none learned)
+and reporting codes (a separate branch, `reporting-codes`).
+
 ## 24 — Config backup / restore / defaults
 
 Staged by risk, because restore writes a whole live alarm panel:

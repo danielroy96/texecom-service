@@ -29,7 +29,8 @@ const (
 	CodeInUse          = "in_use"        // the new code clashes with another user's
 	CodeProtectedUser  = "protected_user"
 	CodeQuietHours     = "quiet_hours"
-	CodeRunning        = "running"     // a test is already running
-	CodeNotRunning     = "not_running" // no test is running
-	CodeNotStarted     = "not_started" // the test didn't start; "run" has the screens it saw
+	CodeRunning        = "running"      // a test is already running
+	CodeNotRunning     = "not_running"  // no test is running
+	CodeNotStarted     = "not_started"  // the test didn't start; "run" has the screens it saw
+	CodeConfirmRisk    = "confirm_risk" // a risky setting would change; "risks" names them. Send again with confirm_risk
 )

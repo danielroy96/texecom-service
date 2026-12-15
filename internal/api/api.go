@@ -529,6 +529,8 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 		Values map[string]any `json:"values"`
 		Expect map[string]any `json:"expect"`
 		By     string         `json:"by"` // who asked, for the write journal
+		// ConfirmRisk accepts the risk of changing fields that carry one (memmap.Field.Risk).
+		ConfirmRisk bool `json:"confirm_risk"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
@@ -574,6 +576,18 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 	for key, want := range body.Expect {
 		if !memmap.Equal(values[key], want) {
 			return httpError{http.StatusConflict, "the panel no longer holds the expected values", map[string]any{"current": current}}
+		}
+	}
+	if !body.ConfirmRisk {
+		risks := map[string]string{}
+		for key, v := range body.Values {
+			if f := fields[key]; f.Risk != "" && !memmap.Equal(values[key], v) {
+				risks[key] = f.Risk
+			}
+		}
+		if len(risks) > 0 {
+			return httpError{http.StatusPreconditionRequired, "a risky setting would change: confirm it (confirm_risk)",
+				map[string]any{"code": CodeConfirmRisk, "risks": risks}}
 		}
 	}
 	// Encode onto a working copy per address: fields can share a byte (wiring and wireless).

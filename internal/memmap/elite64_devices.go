@@ -19,7 +19,8 @@ func expanders() Resource {
 			Section: "Expander", Help: "Where the expander is in the building."},
 		{Key: "areas", Label: "Expander areas", Kind: Bitmask, Base: 0x0F50, Stride: 2, Size: 2, Options: areas(4), Status: Verified,
 			Section: "Expander", Help: "The areas the expander's speaker sounds for, and raises a tamper for when its cover is removed."},
-		{Key: "aux_input", Label: "Expander auxiliary input", Kind: Enum, Base: 0x0F70, Stride: 1, Size: 1, Status: Verified, ReadOnly: true, // read ("Not Used"), not changed: it could raise a tamper
+		{Key: "aux_input", Label: "Expander auxiliary input", Kind: Enum, Base: 0x0F70, Stride: 1, Size: 1, Status: Verified, // read ("Not Used"), not changed
+			Risk:    "With nothing wired to the input, choosing a tamper or line fault type can raise one at once.",
 			Section: "Expander",
 			Options: []Option{{0, "Not used"}, {1, "Auxiliary tamper"}, {2, "Bell tamper"}, {3, "Remote reset"},
 				{4, "Line fault +ve"}, {5, "Line fault -ve"}, {6, "Silence sounders"}, {7, "Global omit key"},

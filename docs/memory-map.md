@@ -12,7 +12,8 @@ it over Connect. See the end of this page.
 | Mark | Meaning |
 | --- | --- |
 | **verified** | Checked on this panel: changed at the keypad and diffed, or matched against Connect. Can be written (when `gateway.writes` is on). |
-| **verified, read-only** | Read at the keypad and matched, in a layout that neighbouring changed fields prove, but deliberately not changed (no-touch settings such as the bell type or engineer access), or changed but held back from the app (users' permissions; outputs until 2026-12-13). The app can't write them (`ReadOnly`). |
+| **verified, risky** | Verified, but a change could do something hard to see or undo (cut remote access, lock the engineer out, raise a tamper, start dialling). Once the no-touch settings, held read-only; since 2026-12-13 (Dan's call) they're writable only when the write confirms the risk (the field's `Risk`, the API's `confirm_risk`, a tick box in the app). Most were read at the keypad and matched rather than changed. |
+| **verified, read-only** | Verified but not something to set: the type last chosen at the keypad (0x5AE4), the output type text (the type's parts are written instead) and the Ricochet device type. The app can't write them (`ReadOnly`). |
 | **decoded** | Address and layout certain, and the values decode consistently with the manual (INS176) and this panel's settings, without a change to prove it. Shown read-only in the dashboard. |
 | **firmware** | Read from the code that edits it in the panel firmware (its keypad menu), and consistent with this panel's bytes, but not changed at the keypad to prove it. Shown read-only in the dashboard. |
 | **located** | We know which menu the bytes belong to, but not each field. Not in the dashboard. |
@@ -32,7 +33,7 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | 0x000 | 1 × 64 | Zone type | verified |
 | 0x050 | 1 × 64 | Chime (off, chime 1–3) in bits 0–1; bit 2 Remote test; bits 3–7 a Custom Alarm zone's attributes (" I B M C W": internal, bell/strobe, monitor 24 hr, enable comms, warning required) | verified (remote test 2026-12-06); custom attributes firmware (2026-12-11) |
 | 0x0A0 | 1 × 64 | Areas (bitmask A–D) | verified |
-| 0x0F0 | 1 × 64 | Wiring (low nibble), bit 7 = Ricochet; on wireless zones the low nibble is the device mode | verified (Hybrid mode decoded) |
+| 0x0F0 | 1 × 64 | Wiring (low nibble), bit 7 = Ricochet; on wireless zones the low five bits are the device mode | verified (device mode 2026-12-14) |
 | 0x140 | 2 × 64 | Attributes 1 and 2 | verified |
 | 0x6090 | 32 × 64 | Zone text (two 16-character lines) | verified |
 | 0x1E0 | 1 × 80 | Zone group (0 none, 1–4) | verified (2026-12-06) |
@@ -52,8 +53,8 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | 0x0D08 | 2 × 16 | Comms delay (s) | verified (2026-12-05) |
 | 0x0D28 | 1 × 16 | Arming mode, 0-based in the manual's order: 0 = Entry/Exit (four set, the rest FF) | verified (2026-12-05) |
 | 0x1830 | 2 × 16 | Part arm bell delay (s; four set, the rest FF) | verified (2026-12-05) |
-| 0x0D38 | 2 × 4 | Arm suite areas: an area mask per suite (all 00, as the keypad shows). Once taken for an area Confirm PA timer, which doesn't exist: it's System timers 34 | firmware (2026-12-11) |
-| 0x0E28, 0x0E38 | 1 × 16 each | Time Arm Areas: the control timers (bit n − 1 = timer n) that arm (0x0E28) and disarm (0x0E38) each area. 00 for A–D, FF beyond | firmware (2026-12-11) |
+| 0x0D38 | 2 × 4 | Arm suite areas: an area mask per suite (all 00, as the keypad shows). Once taken for an area Confirm PA timer, which doesn't exist: it's System timers 34. Suite 1 with area A wrote `01 00` | verified 2026-12-14 |
+| 0x0E28, 0x0E38 | 1 × 16 each | Time Arm Areas: the control timers (bit n − 1 = timer n) that arm (0x0E28) and disarm (0x0E38) each area. 00 for A–D, FF beyond. Area D: arm by timer 3 wrote 0x0E2B `04`, disarm by timer 4 0x0E3B `08` | verified 2026-12-14 |
 | 0x0DD8 | 2 × 42 | Area options 00–39 (and two more): an area mask each, area A = bit 0. Remote arm/disarm, panel speaker and bell output for every area; panel, bell and aux tampers for A | verified (2026-12-05), except 00, 03–07, 22, 26, 34. The firmware's Connect arm and disarm commands use 03 (0x0DDE) and 04 (0x0DE0) as the areas they may act on |
 | 0x05E8 | 16 × 4 | Arm suite text (blank) | verified (2026-12-06) |
 | 0x0DC8 | 1 × 4 | Suite arm modes, the areas' arming mode order (all 2, Timed Exit) | verified (2026-12-06) |
@@ -102,7 +103,7 @@ arm suites resource until they're found. The keypad lists the area timers Exit, 
 | 0x4352 | 2 × 50 | Options 1 (A D O R a d Y F) and Options 2 (U E D V S R C O) | verified (2026-12-05), read-only |
 | 0x43B6 | 1 × 50 | User config (C Z T S U E A N) | verified (2026-12-05), read-only |
 | 0x43E8 | 1 × 50 | Locked by timer: control timers 1–4 (bits 0–3), then T and C (by the manual's order). User 4 has C | verified (2026-12-06), read-only |
-| 0x18B0 | 2 × 50 | Door control: the doors the user's code opens, bit (network − 1) × 8 + (device − 1) for the keypad or expander the code is entered at (the door code at 0xFA7EA checks it). All 00. Part of the user record (restored and copied with it) | firmware (2026-12-11) |
+| 0x18B0 | 2 × 50 | Door control: the doors the user's code opens, bit (network − 1) × 8 + (device − 1) for the keypad or expander the code is entered at (the door code at 0xFA7EA checks it). All 00. Part of the user record (restored and copied with it). The keypad's "Door Ctl" page shows only once the user has Door strike; door 1 on user 5 wrote 0x18BA `01` | verified 2026-12-14 |
 | 0x5E49 | 3 × 8 | A second code table, all unprogrammed (`FF EE DD`): probably the banned-code list. Read from 0x5E4A each entry shows as `EE DD FF`, so the entries start a byte earlier than first thought; the protected range now starts at 0x5E49 | located, **secret** |
 | 0x5AE4 | 1 × 50 | The user type last chosen at the keypad: `FF` for users 0 and 1, `02` Manager, `03` Standard, `00` never chosen (user 4, set up as Standard). Saving a type writes it along with that type's options and config | verified, read-only (2026-12-05; `type_chosen`) |
 
@@ -173,7 +174,7 @@ because the devices sit on zones 9–12.
 | 0x54D0 | 9 × 64 | What the receiver last reported about each device, by **zone − 1** (so zone 9 is 0x5518; zones 1–8 unused). Byte 0 = how many bytes follow (4 here), then the bytes. Written only by the receiver's report (0x0DE2BD), which raises byte 0 if a longer report comes; nothing in the panel reads them back, so their meaning is the receiver's. They change on their own (`Volatile`). This panel: byte 1 is 0x14–0x18 and steady per device (room temperature in °C?), byte 2 is 0xA1–0xA4 (battery?), bytes 3–4 vary. Served raw by `/v1/diagnostics/wireless` | located; bytes not decoded |
 | 0x5710 | 9 × 64 | A second per-zone table of the same shape, cleared with the first; blank here and nothing else in the firmware uses it | unknown |
 | 0x54C8 | 1 × 8 | A byte per wireless expander, sent to it when it starts (`17` for this one). Probably the "Configure Radio" setting | located |
-| 0x0F0 | 1 × 64 | Zone wiring: bit 7 = Ricochet, low nibble = device mode. The firmware's mode names, in order: Always Awake, Hybrid, Auto, then output options for Ricochet output modules (Exp O/P 1-2, 3-4, 5-6, 7-8, 1-3, 4-6, Device Specific, Exp O/P 1…8) | mode names from the firmware; 0–2 checked |
+| 0x0F0 | 1 × 64 | Zone wiring: bit 7 = Ricochet, low five bits = device mode (Exp O/P 8 is 17, `91` on zone 12). The firmware's mode names, in order: Always Awake, Hybrid, Auto, then output options for Ricochet output modules (Exp O/P 1-2, 3-4, 5-6, 7-8, 1-3, 4-6, Device Specific, Exp O/P 1…8) | verified 2026-12-14 (0, 1, 2 and 17 saved at the keypad; the rest by the firmware's order) |
 
 ### Live memory (RAM)
 
@@ -223,7 +224,7 @@ service refuses a group change that leaves the type outside the new group's list
 types index the manual's lists (verified); zone group n, control timer n, PC control n and door
 control are stored as n − 1 (the output editor 0xD0B32, the output evaluator 0xE6667, the door
 bits of 0x18B0: network n device d is (n − 1) × 8 + d − 1), from the firmware, so check one at the
-keypad the first time it's used. User code entered (group 4) has no picker: its numbering isn't
+keypad the first time it's used (0x18B0's door 1 is bit 0, checked 2026-12-14). User code entered (group 4) has no picker: its numbering isn't
 known.
 
 | Address | Size | What | Status |
@@ -269,13 +270,15 @@ everything set back (the snapshot after logging off matched the one before):
   Remote Test Off, Mode: Always Awake) all matched; the area accounts (UDL/Digi Options 6, which
   opens on "Monitor Mode", not the manual's "Reset Digi") all blank, as decoded. The fields that
   were walked but left alone on 2026-12-05 (9 area options, 4 system timers, 30 system config
-  options, clock adjustment, modem level) are now **verified, read-only**.
+  options, clock adjustment, modem level) are now **verified, read-only** (since 2026-12-13,
+  **verified, risky**: writable once the risk is confirmed).
 - **Not done**: Area Arm Suites (Area Programming 2) shows "Suite01 ArmArea" and areas, but its
   editing (">*...<", where a digit didn't toggle an area) wasn't worked out; Menu left it unsaved.
   Suites stay unmapped (roadmap 17). Ricochet Hybrid device mode, wireless device IDs (only shown in
   the learn and delete menu), the SMS numbers, the area Confirm PA timer (no keypad screen) and the
   user type (derived) stay as they were. (2026-12-11: suite areas came from the firmware, at
-  0x0D38, which also showed the area Confirm PA timer doesn't exist.)
+  0x0D38, which also showed the area Confirm PA timer doesn't exist. 2026-12-14: suite areas and
+  the device modes checked at the keypad, under Communications.)
 
 **System Config and System Options, checked at the keypad, 2026-12-05** (alarm roadmap 11).
 Global Options → System Config (item 1) shows "Configuration NN" and the current choice in words;
@@ -354,7 +357,7 @@ as the one before (38 and 46).
 | 0x1F80 | 16 × 4 | Custom output text | verified (2026-12-06: 1 and 2 changed) |
 | 0x1080 | 16 × 4 | Control timers: a on, a off (hhmm as a 16-bit number), a on days, a off days, b on, b off, b on days, b off days (bit 0 Sunday … bit 6 Saturday, bit 7 Holidays), 4 bytes not seen to change. 0x10C0–0x10FF zero: room for 8 | verified (2026-12-06) |
 | 0x17F0, 0x5A2E | 2 × 8, 2 × 16 | Holiday dates 1–8 and 9–24: (year − 2000) << 9 \| month << 5 \| day, little-endian; 0 unset | verified (2026-12-06) |
-| 0x1A71 | 1 | Monitor Hardware (Global Options 4, editor 0xC49DC): bits 0–6 = " P A O B A L B", ATS path faults, power failure, power outputs/charger, bell tamper, aux tamper/fault, panel lid tamper, battery faults; `7f`, all monitored. On the no-touch list, so not changed | firmware (2026-12-11) |
+| 0x1A71 | 1 | Monitor Hardware (Global Options 4, editor 0xC49DC): bits 0–6 = " P A O B A L B", ATS path faults, power failure, power outputs/charger, bell tamper, aux tamper/fault, panel lid tamper, battery faults; `7f`, all monitored. ATS path faults off wrote `7e` | verified 2026-12-14 |
 | 0x1698 | 4 | All FF | unknown |
 | | | Language and country code | not found yet |
 
@@ -376,8 +379,11 @@ steps of 8 ms (shown "x8mSec").
 
 ## Communications
 
-Mapped from the UDL/Digi Options menu's editors in the firmware (2026-12-11). Status "firmware" means
-read from the code that edits it; none of it was changed at the keypad, so the app shows it read-only.
+Mapped from the UDL/Digi Options menu's editors in the firmware (2026-12-11), then checked at the
+keypad on 2026-12-14 (alarm roadmap 23, below the table): everything outside the ARCs was changed
+and set back except the UDL options, com ports and encrypted ports, which were only read (the app's
+own UDL login and the bridge depend on them). Status "firmware" means read from the code that edits
+it and not yet changed at the keypad; the app shows it read-only.
 The lab panel isn't monitored: every ARC holds the factory values (protocol Disabled, 3 attempts,
 reporting and restoring all of channels 1–8, open/close on channel 4, areas A–D, reports `77`), the
 same in all five, which is how the layout was checked.
@@ -403,27 +409,27 @@ same in all five, which is how the layout was checked.
 
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
-| 0x1580 | 1 | Digi Options, " E P 3 B U A": digi enabled, pulse dialling, pulse after 3, blind dialling, use MSN/pre-dial, dial all numbers. `21` here | firmware |
-| 0x1680 | 24 | MSN/Pre-Dial No. | firmware |
-| 0x15A0 | 6 × 16 (stride 8) | Area Accounts (" Area @ Account:"), `areas.account`. 0x0D58, once taken for these, is the ARCs' client IDs | firmware |
-| 0x1620 | 24 × 3 | UDL call-back numbers ("Call Back No. $:") | firmware |
+| 0x1580 | 1 | Digi Options, " E P 3 B U A": digi enabled, pulse dialling, pulse after 3, blind dialling, use MSN/pre-dial, dial all numbers. `21` here. Blind dialling on wrote `29` | verified, risky (starts dialling once an ARC is set up) |
+| 0x1680 | 24 | MSN/Pre-Dial No. | verified |
+| 0x15A0 | 6 × 16 (stride 8) | Area Accounts (" Area @ Account:"), `areas.account`. 0x0D58, once taken for these, is the ARCs' client IDs | verified (areas A and B) |
+| 0x1620 | 24 × 3 | UDL call-back numbers ("Call Back No. $:") | verified |
 | 0x1668 | 16 | UDL password. The protected range was 0x1668–0x167F until 2026-12-11; the firmware's editor copies 16 bytes, so it's now 0x1668–0x1677 and the UDL options and com port modules after it are shown | **secret** |
-| 0x1678 | 1 | UDL Options, " A M D L A K": DL attended, manual call-back, call defeat on, armed DL limited, any area armed, online RKP = off | firmware |
-| 0x1679, 0x167A | 1 each | Rings required, UDL dial attempts | firmware |
-| 0x167B, 0x167C, 0x167D, 0x5A4E, 0x167E | 1 each | Com Port Setup: what's fitted to the onboard digicom, com ports 1, 2 and 3, and the expansion port. Ports: the list at text 0x5398 (0 Nothing fitted, 1 Com300, 2 Com2400, 3 ComISDN, 4 ComIP, 5 Modem unit, 6 Radio-Pad, 7 GSM, 8 Crestron, 9 SIP, 10 RadioPlus, 11 Inovonics, 12 Emizon/WebWayOne, 13 X-10, 14 IRIS IP, 15 SmartCom, 16 Texecom SPT; the onboard digicom offers the first 5). Expansion port: 0 Nothing fitted, AV module, iD module, X10 module, Premier OP8, Memory module | firmware |
+| 0x1678 | 1 | UDL Options, " A M D L A K": DL attended, manual call-back, call defeat on, armed DL limited, any area armed, online RKP = off. The keypad's " * M D * * *" matched `06`; not changed | verified, risky (can stop UDL answering) |
+| 0x1679, 0x167A | 1 each | Rings required (5), UDL dial attempts (3) | verified |
+| 0x167B, 0x167C, 0x167D, 0x5A4E, 0x167E | 1 each | Com Port Setup: what's fitted to the onboard digicom, com ports 1, 2 and 3, and the expansion port. Ports: the list at text 0x5398 (0 Nothing fitted, 1 Com300, 2 Com2400, 3 ComISDN, 4 ComIP, 5 Modem unit, 6 Radio-Pad, 7 GSM, 8 Crestron, 9 SIP, 10 RadioPlus, 11 Inovonics, 12 Emizon/WebWayOne, 13 X-10, 14 IRIS IP, 15 SmartCom, 16 Texecom SPT; the onboard digicom offers the first 5). Expansion port: 0 Nothing fitted, AV module, iD module, X10 module, Premier OP8, Memory module. All five read "Nothing Fitted" = `00` (2026-12-14); not changed | firmware |
 | 0x0A60/0x0A70, 0x5A4F/0x5A6F, 0x5A5F/0x5A7F | 16 each | Two strings per com port 1, 2, 3, blanked when its module changes. 0x0A90 and 0x5A8F, 0x5A97 hold `10001` (a ComIP port) | located |
 | 0x159E | 1 | DualCom Inside setting (the screen talks to the module live) | located |
-| 0x1A30, 0x1A40 | 16 each | SMS Centre Pri. and Sec.: the text message service centre, not where texts go (once taken for "SMS numbers") | firmware |
-| 0x1A50 | 16 | Modem setup string | firmware |
-| 0x1591 | 1 | Modem speed: one of 4 (names not found) | firmware |
-| 0x19D0 + 32n, 0x19E0 + 32n, 0x1A61 + 2n | 16, 16, 2 | Radio-Pad ARC 1–3 primary and secondary numbers and prefix (Setup Radio-Pad, 0xC92C8; table at 0xA02D6) | firmware |
-| 0x1A60 | 1 | Radio-Pad attempts | firmware |
-| 0x1AD0 + 24n | 24 × 3 | AV module numbers 1–3 (Setup AV Module, 0xC909E) | firmware |
-| 0x1B18, 0x1B19 | 1, 2 | AV dial attempts (3) and re-dial delay (30) | firmware |
-| 0x52C0, 0x52E0 | 32 each | GPRS access point name and user name (Setup GPRS Data, 0xC97FC) | firmware |
+| 0x1A30, 0x1A40 | 16 each | SMS Centre Pri. and Sec.: the text message service centre, not where texts go (once taken for "SMS numbers") | verified |
+| 0x1A50 | 16 | Modem setup string | verified |
+| 0x1591 | 1 | Modem speed: 0 2400, 1 4800, 2 9600, 3 19200, 4 38400 (the keypad's list) | verified |
+| 0x19D0 + 32n, 0x19E0 + 32n, 0x1A61 + 2n | 16, 16, 2 | Radio-Pad ARC 1–3 primary and secondary numbers and prefix (Setup Radio-Pad, 0xC92C8; table at 0xA02D6) | verified |
+| 0x1A60 | 1 | Radio-Pad attempts | verified |
+| 0x1AD0 + 24n | 24 × 3 | AV module numbers 1–3 (Setup AV Module, 0xC909E) | verified |
+| 0x1B18, 0x1B19 | 1, 2 | AV dial attempts (3) and re-dial delay (30 minutes, two bytes low first) | verified |
+| 0x52C0, 0x52E0 | 32 each | GPRS access point name and user name (Setup GPRS Data, 0xC97FC) | verified |
 | 0x5300 | 32 | GPRS password | **secret** (protected since 2026-12-11) |
 | 0x5CF4 | 32 | Encryption key (Setup Modules, Encryption Key?, 0xD41FC). Also taken for the Unique ID and radio keys | **secret** |
-| 0x5D14 | 1 | Encrypted ports: com ports 1–3 (bits 0–2) | firmware |
+| 0x5D14 | 1 | Encrypted ports: com ports 1–3 (bits 0–2). The keypad names flag 1 "Com Port 1"; `00`, none encrypted (2026-12-14); not changed | firmware |
 | 0x7090–0x7537 | | ComIP / ComWiFi / 4G and DualCom: an IP address and port, APNs, account. Wintex's PE64_V6 default image lays out: 0x7090 a destination `IP:port` (default `172.16.10.10:9000`, ~20 bytes, byte 0x33 at 0x70AE); 0x7240 an APN (`apn5.com`); 0x72C4/0x72CC the Module PINs below (defaults `999999`, `4321`); 0x74B8 a second APN (`apn6.com`); then a CSL DualCom block — 0x74F8 host (`csldual.com`), 0x7518 GPRS user/APN (`dualcomgprs19`), 0x7528 account/chip (`QO680677`). Field widths unconfirmed; the names are from the defaults and Wintex's `gbSmartComIP`/`lbAccountRef` forms, not the firmware | located; defaults from Wintex (2026-12-13) |
 | 0x72C4 | 16 | Module PINs | **secret** |
 
@@ -446,6 +452,27 @@ Connect one), Digi Options (0xC8FC4), UDL Options (0xC78A4), Area Accounts (0xC7
 (0xC993C: Setup Radio-Pad, AV Module, IP Data, GPRS Data, Encrypted Ports, Encryption Key, SMS Centre
 Pri./Sec., Modem Setup Stg., Modem Speed, Pad Serial No., Pad NUA, from text 0x519A), Com Port Setup
 (0xC64E0), DualCom Inside (0xC5D88), Monitor Mode.
+
+**Checked at the keypad, 2026-12-14** (alarm roadmap 23), every area unset, each change set back
+and read back over UDL (the scratch evidence is in the session notes):
+
+- Text fields: "1" typed and blanked again on call-back numbers 1–3, MSN/pre-dial, area accounts A
+  and B (0x15A0, 0x15A8: stride 8), Radio-Pad ARC 1–3 primary, secondary and prefix, AV numbers
+  1–3, GPRS access point name and user name, and the modem setup string ("." in its ABC mode). The
+  SMS centres hold factory numbers: their first digit went 0 → 1 → 0. The GPRS editor's first key
+  after No only shows the mode (123 → CLR → ABC), so "1" there takes two presses.
+- Numbers: rings 5 → 56 → 5, UDL dial attempts 3 → 4 → 3, Radio-Pad and AV attempts 3 → 4 → 3, AV
+  re-dial delay 30 → 300 → 30 (`2c 01`; the keypad says "Minute(s)").
+- Digi options: blind dialling on, `21` → `29` → `21`. Modem speed: 4800 saved `01`, 2400 `00`.
+- Only read, never changed (the app's UDL login and the bridge depend on them): UDL options
+  (" * M D * * *" = `06`), encrypted ports (`00`), and the com ports (all "Nothing Fitted" = `00`).
+  All-zero bytes don't tell the values apart, so the com and encrypted ports stay "firmware".
+- Elsewhere: Time Arm Areas, Monitor Hardware, Door Ctl, Area Arm Suites and the Ricochet device
+  mode, each with its row above. In Area Arm Suites only area A was seen to toggle (2 and 4 showed
+  no change on the editor's screen); why isn't known.
+- Not done: the ARCs (the keypad shows only the protocol while it's Disabled, and changing the
+  protocol was ruled out), Custom alarm and seismic attributes (they need a zone set to Custom
+  alarm, which can raise one).
 
 ## Logs and housekeeping
 

@@ -9,7 +9,8 @@
 //   - inferred: from the Elite 24 V4 layout in pialarm's Wintex captures, or from a pattern in
 //     the dump that fits. Shown read-only until checked.
 //
-// Verified and derived fields can be written; inferred fields are read-only. Derived fields let the
+// Verified and derived fields can be written; inferred fields are read-only. A field with a Risk
+// (the settings once kept no-touch) is written only when the change confirms it. Derived fields let the
 // community exercise a model we can't test here, flagged in the schema as unverified.
 //
 // The schema is served at /v1/schema, so the dashboard builds its forms from it.
@@ -86,6 +87,10 @@ type Field struct {
 	// ReadOnly keeps a verified field from being written: for settings whose change needs a
 	// decision first (what users' codes can do: alarm roadmap 18).
 	ReadOnly bool `json:"-"`
+	// Risk says what a change could do that's hard to see or undo (cut remote access, lock out the
+	// engineer, raise a tamper, start dialling). A write that changes a field with a Risk must
+	// confirm it (the API's confirm_risk), so the app asks first and no script does it unasked.
+	Risk string `json:"risk,omitempty"`
 }
 
 type Condition struct {

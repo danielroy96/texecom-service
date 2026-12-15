@@ -61,15 +61,24 @@ func areaOptions() Resource {
 	}
 	// Each was changed at the keypad (area D toggled) and read back on 2026-12-05 (docs/memory-map.md),
 	// except these, left alone because they could cut remote access, raise a tamper, arm an area by
-	// themselves, or drive a smoke detector's power.
-	notChecked := map[string]bool{"remote_arm": true, "remote_disarm": true, "udl_keypad": true, "panel_tamper": true,
-		"bell_tamper": true, "aux_tamper": true, "auto_arm": true, "auto_part_arm": true, "two_wire_smoke": true}
+	// themselves, or drive a smoke detector's power. They were read at the keypad (all 40 matched) on
+	// a page whose layout the others prove, so they're verified; since 2026-12-13 they can be changed,
+	// once the change confirms its risk.
+	risk := map[string]string{
+		"remote_arm":     "Taking an area out stops the app, Home Assistant and Wintex arming it.",
+		"remote_disarm":  "Taking an area out stops the app, Home Assistant and Wintex disarming it.",
+		"udl_keypad":     "Taking an area out can stop the app's keypad working in that area.",
+		"panel_tamper":   "Adding an area makes opening the panel's lid a tamper alarm there; taking one out stops the lid being watched.",
+		"bell_tamper":    "Adding an area makes a bell tamper an alarm there, at once if the loop is open; taking one out stops the bell being watched.",
+		"aux_tamper":     "Adding an area makes an auxiliary tamper an alarm there, at once if the loop is open; taking one out stops it being watched.",
+		"auto_arm":       "The area will arm itself after disarming, once nothing has moved for the auto arm delay.",
+		"auto_part_arm":  "Changes whether arming becomes a full set or part set 1, depending on whether an entry/exit zone opens.",
+		"two_wire_smoke": "Changes how 2-wire smoke detectors raise alarms: a change can set off a fire alarm.",
+	}
 	fields := make([]Field, 0, len(opts))
 	for _, o := range opts {
-		// The ones left alone were read at the keypad (all 40 matched) on a page whose layout the
-		// others prove: verified, but the app can't change them.
 		fields = append(fields, Field{Key: o.key, Label: o.label, Kind: Bitmask, Base: 0x0DD8 + 2*o.n, Size: 2,
-			Options: areas(4), Status: Verified, ReadOnly: notChecked[o.key], Section: o.sec, Help: o.help,
+			Options: areas(4), Status: Verified, Risk: risk[o.key], Section: o.sec, Help: o.help,
 			Ref: fmt.Sprintf("Area options %02d", o.n)})
 	}
 	return Resource{Key: "area_options", Label: "Area options", Count: 1, First: 1, Fields: fields}
@@ -120,7 +129,14 @@ func systemTimers() Resource {
 		{36, "seismic_2", "Seismic timer 2", "s", "Zones", "For custom zones with seismic attributes."},
 		{37, "seismic_3", "Seismic timer 3", "s", "Zones", "For custom zones with seismic attributes."},
 	}
-	notChecked := map[string]bool{"ats_fault": true, "service_interval": true, "test_call": true, "poll_ip": true}
+	// The four left alone were read at the keypad (their values matched): verified, and changeable
+	// since 2026-12-13 once the change confirms its risk.
+	risk := map[string]string{
+		"ats_fault":        "Changes how soon a communications fault shows: 0 hides them.",
+		"service_interval": "Sets when the panel next asks for a service; a service due fault can stop arming.",
+		"test_call":        "Changes how often the panel dials the alarm receiving centre.",
+		"poll_ip":          "Changes how often a ComIP polls the alarm receiving centre.",
+	}
 	fields := make([]Field, 0, len(timers))
 	for _, t := range timers {
 		addr := 0x1020 + 2*t.n
@@ -129,9 +145,8 @@ func systemTimers() Resource {
 		}
 		// Every timer was changed at the keypad and read back on 2026-12-05 (docs/memory-map.md), except
 		// the four left alone for safety (communications and the service interval).
-		// The four left alone were read at the keypad (their values matched): verified, read-only.
 		fields = append(fields, Field{Key: t.key, Label: t.label, Kind: Int, Base: addr, Size: 2, Min: 0, Max: 999,
-			Unit: t.unit, Status: Verified, ReadOnly: notChecked[t.key], Section: t.sec, Help: t.help,
+			Unit: t.unit, Status: Verified, Risk: risk[t.key], Section: t.sec, Help: t.help,
 			Ref: fmt.Sprintf("System timers %02d", t.n)})
 	}
 	return Resource{Key: "system_timers", Label: "System timers", Count: 1, First: 1, Fields: fields}
@@ -207,19 +222,48 @@ func systemConfig() Resource {
 		{23, "user_code_output", "User code outputs", "Other", "Pulse for the door strike time", "Toggle on and off", ""},
 		{30, "av_output", "AV module outputs", "Other", "On automatically", "On manually", "Whether choosing a microphone remotely turns its output on."},
 	}
-	// Checked at the keypad on 2026-12-05 (docs/memory-map.md): each flipped there, with the keypad's
-	// text for both states, so first = the bit clear. The rest were only read (their labels follow
-	// the state the keypad showed) and left alone for safety.
-	checked := map[int]bool{}
-	for _, n := range []int{0, 2, 4, 5, 6, 7, 11, 12, 13, 14, 15, 18, 20, 26, 27, 29, 32, 33, 35, 36, 39, 43, 45, 46, 47, 50, 51, 55, 56} {
-		checked[n] = true
+	// Checked at the keypad on 2026-12-05 (docs/memory-map.md): 29 flipped there, with the keypad's
+	// text for both states, so first = the bit clear. The other 30 were only read (their labels follow
+	// the state the keypad showed, in bytes the flipped ones prove) and left alone for safety. Wintex's
+	// own captions for the set bits agree (Bell is an SCB, Manual BST/GMT, NVM is LOCKED!, User +
+	// Engineer...; checked 2026-12-13). Since then they can be changed, once the change confirms the
+	// risk below.
+	risk := map[int]string{
+		1:  "The wrong bell type can sound the external bell, or stop it sounding in an alarm.",
+		3:  "The clock moves an hour at the next change of BST.",
+		8:  "Changes when alarms are reported to the alarm receiving centre.",
+		9:  "Locked: a lost engineer code can't be got round with the factory restart. Unlocking it again needs the engineer menu.",
+		10: "Needs a user: the engineer can only get into programming once a user has entered their code.",
+		16: "Enabled: 24 wrong key presses at a keypad raise a code tamper.",
+		17: "Changes what a code tamper does: a tamper alarm, or locking the keypad.",
+		19: "Changes which zones and tampers are switched off while the engineer is in the programming menu.",
+		21: "Changes whether a shorted zone is an alarm or a tamper.",
+		22: "Changes what the R/R (remote reset) input does.",
+		23: "Changes how user code outputs (door strikes) behave.",
+		24: "Changes when test calls are sent to the alarm receiving centre.",
+		25: "Changes when the battery is tested: a test on every disarm loads the battery.",
+		28: "Changes when confirmed alarms are reported to the alarm receiving centre.",
+		30: "Changes whether choosing a microphone remotely turns its output on.",
+		31: "The wrong clock source makes the panel's clock drift.",
+		34: "Changes what the keypads show before a code, and whether the bell sounds for an alarm during entry.",
+		37: "Grade 3 needs codes of 5 or 6 digits: 4-digit codes may stop working. It also turns on other grade 3 options.",
+		38: "Changes whether pressing a keyfob's buttons 1 and 2 together raises a panic alarm.",
+		40: "Changes whether a keyfob panic alarm sounds.",
+		41: "Not monitored: faults on a PSU200XP's battery go unreported.",
+		42: "Changes whether a lost expander's zones raise alarms.",
+		44: "Changes whether a low keyfob battery stops arming until it's confirmed.",
+		48: "Two steps: keyfobs arm only after a second confirmation.",
+		49: "Changes how a two-step keyfob arming is confirmed.",
+		52: "Changes whether wrong codes lock the keypad.",
+		53: "Turns PD 6662:2010 rules on or off, which change how alarms are confirmed and reset.",
+		54: "Changes whether the panel's aux input raises a tamper or a fault.",
+		57: "Changes whether the master user can put the panel in battery replacement mode.",
+		58: "Instant: arming from the app or Home Assistant sets at once, with no exit delay.",
 	}
 	fields := make([]Field, 0, len(opts))
 	for _, o := range opts {
-		// The rest were read at the keypad (the state shown matched, in bytes the flipped ones prove):
-		// verified, read-only.
 		fields = append(fields, Field{Key: o.key, Label: o.label, Kind: Enum, Base: 0x1070 + o.n/8, Size: 1,
-			Mask: 1 << (o.n % 8), Options: []Option{{0, o.first}, {1, o.second}}, Status: Verified, ReadOnly: !checked[o.n],
+			Mask: 1 << (o.n % 8), Options: []Option{{0, o.first}, {1, o.second}}, Status: Verified, Risk: risk[o.n],
 			Section: o.sec, Help: o.hlp, Ref: fmt.Sprintf("System config %02d", o.n)})
 	}
 	return Resource{Key: "system_config", Label: "System config", Count: 1, First: 1, Fields: fields}
@@ -236,7 +280,8 @@ func systemOptions() Resource {
 	chime.Offset, chime.Min, chime.Max, chime.Status = 1, 1, 8, Verified
 	clock := opt(5, "clock_adjust", "Clock adjustment", "Clock", "Corrects the clock by this many seconds every midnight.")
 	clock.Offset, clock.Min, clock.Max, clock.Unit = -50, -50, 50, "s a day"
-	clock.Status, clock.ReadOnly = Verified, true // read at the keypad ("Adjust Clock By 50"), not changed
+	// Read at the keypad ("Adjust Clock By 50"), not changed.
+	clock.Status, clock.Risk = Verified, "The panel's clock is corrected by this much every midnight, and Home Assistant also sets it nightly."
 	// Checked at the keypad on 2026-12-05 (docs/memory-map.md): all but the clock adjustment and the
 	// modem level, left alone. Speaker tones live at 0x0C47 (Global Options 8), not 0x1A71.
 	verified := func(f Field) Field { f.Status = Verified; return f }
@@ -250,13 +295,15 @@ func systemOptions() Resource {
 		verified(opt(4, "multiple_knocks", "Multiple knocks", "Alarms", "How many times a double-knock zone in a Multi knock area must activate before it alarms.")),
 		verified(opt(6, "quick_count", "Quick count", "Alarms", "How many 10 ms pulses within 30 seconds set off a Quick response zone.")),
 		clock,
-		{Key: "modem_level", Label: "Modem level", Kind: Enum, Base: 0x107F, Size: 1, Status: Verified, ReadOnly: true, // read at the keypad (00)
+		{Key: "modem_level", Label: "Modem level", Kind: Enum, Base: 0x107F, Size: 1, Status: Verified, // read at the keypad (00), not changed
+			Risk:    "A wrong modem level can stop a Com2400 reaching the alarm receiving centre.",
 			Options: []Option{{2, "+4 dB"}, {1, "+2 dB"}, {0, "0 dB"}, {7, "-2 dB"}, {6, "-4 dB"}, {5, "-6 dB"}, {4, "-8 dB"}, {3, "-10 dB"}},
 			Section: "Communications", Ref: "System options 7", Help: "The Com2400 modem's level."},
 		// Global Options 4, Monitor Hardware (firmware 0xC49DC, read in Ghidra 2026-12-11): one byte,
 		// 0x1A71, with the screen's seven flags " P A O B A L B" as bits 0-6 (0 toggles them all).
-		// 7F here: everything monitored, the factory default.
-		{Key: "monitor_hardware", Label: "Monitor hardware", Kind: Bitmask, Base: 0x1A71, Size: 1, Status: Inferred,
+		// 7F here: everything monitored, the factory default. Checked at the keypad 2026-12-14: No names
+		// flag 1 "ATS Path Faults"; turning it off wrote 7E, and back 7F.
+		{Key: "monitor_hardware", Label: "Monitor hardware", Kind: Bitmask, Base: 0x1A71, Size: 1, Status: Verified,
 			Section: "Monitor hardware", Ref: "Monitor hardware",
 			Options: []Option{{1, "ATS path faults"}, {2, "Power failure"}, {3, "Power outputs and charger"}, {4, "Bell tamper"},
 				{5, "Aux tamper and fault"}, {6, "Panel lid tamper"}, {7, "Battery faults"}},
@@ -265,14 +312,19 @@ func systemOptions() Resource {
 }
 
 // comms is the UDL/Digi Options menu, mapped from its editors in the firmware (2026-12-11,
-// docs/memory-map.md "Communications"); nothing here was changed at the keypad, so it's read-only.
+// docs/memory-map.md "Communications"). Checked at the keypad on 2026-12-14 (alarm roadmap 23): each
+// text field had "1" typed and blanked again, each number changed and set back, and the bytes read
+// back each time. The com ports and encrypted ports were only read (all 00, "Nothing Fitted" and no
+// port encrypted), which doesn't tell their values apart, so they stay inferred and read-only.
 func comms() Resource {
 	text := func(key, label string, base, size int, section, help string) Field {
-		return Field{Key: key, Label: label, Kind: Text, Base: base, Size: size, Status: Inferred, Section: section, Help: help}
+		return Field{Key: key, Label: label, Kind: Text, Base: base, Size: size, Status: Verified, Section: section, Help: help}
 	}
 	fields := []Field{
-		{Key: "digi_options", Label: "Digi options", Kind: Bitmask, Base: 0x1580, Size: 1, Status: Inferred,
+		// Blind dialling (flag 4) on wrote 21 -> 29, off 21.
+		{Key: "digi_options", Label: "Digi options", Kind: Bitmask, Base: 0x1580, Size: 1, Status: Verified,
 			Section: "Digi", Ref: "Digi Options",
+			Risk: "With Digi enabled and an ARC set up, the panel starts dialling out on its next report.",
 			Options: []Option{{1, "Digi enabled"}, {2, "Pulse dialling"}, {3, "Pulse after 3 attempts"}, {4, "Blind dialling"},
 				{5, "Use MSN/pre-dial number"}, {6, "Dial all numbers"}},
 			Help: "How the panel's own communicator dials (the keypad's \" E P 3 B U A\")."},
@@ -298,15 +350,18 @@ func comms() Resource {
 			Options: []Option{{0, "Nothing fitted"}, {1, "AV module"}, {2, "iD module"}, {3, "X10 module"}, {4, "Premier OP8"}, {5, "Memory module"}},
 			Help:    "What's fitted to the expansion port."},
 		// UDL Options (firmware 0xC78A4): call-back numbers, then the password (0x1668, secret),
-		// then these.
-		{Key: "udl_options", Label: "UDL options", Kind: Bitmask, Base: 0x1678, Size: 1, Status: Inferred,
+		// then these. UDL options weren't changed (the app's own UDL login depends on them); the
+		// keypad's " * M D * * *" matched 06 (2026-12-14).
+		{Key: "udl_options", Label: "UDL options", Kind: Bitmask, Base: 0x1678, Size: 1, Status: Verified,
 			Section: "UDL", Ref: "UDL Options",
+			Risk: "Can stop the panel answering UDL, which this app and Wintex use to reach it.",
 			Options: []Option{{1, "DL attended"}, {2, "Manual call-back"}, {3, "Call defeat on"}, {4, "Armed DL limited"},
 				{5, "Any area armed"}, {6, "Online RKP = off"}},
 			Help: "When and how the panel lets Wintex or an app connect over UDL (the keypad's \" A M D L A K\")."},
-		{Key: "udl_rings", Label: "Rings before answering", Kind: Int, Base: 0x1679, Size: 1, Min: 0, Max: 255, Status: Inferred,
+		// Rings 5 -> 56 -> 5, dial attempts 3 -> 4 -> 3, read back each time.
+		{Key: "udl_rings", Label: "Rings before answering", Kind: Int, Base: 0x1679, Size: 1, Min: 0, Max: 255, Status: Verified,
 			Section: "UDL", Ref: "UDL Options", Help: "How many rings before the panel answers a UDL call."},
-		{Key: "udl_dial_attempts", Label: "UDL dial attempts", Kind: Int, Base: 0x167A, Size: 1, Min: 0, Max: 255, Status: Inferred,
+		{Key: "udl_dial_attempts", Label: "UDL dial attempts", Kind: Int, Base: 0x167A, Size: 1, Min: 0, Max: 255, Status: Verified,
 			Section: "UDL", Ref: "UDL Options", Help: "How many times the panel tries a call-back number."},
 	}
 	for i := range 3 {
@@ -321,19 +376,22 @@ func comms() Resource {
 	}
 	fields = append(fields,
 		text("modem_setup", "Modem setup string", 0x1A50, 16, "Modules", "Sent to a modem unit when it starts."),
-		Field{Key: "modem_speed", Label: "Modem speed", Kind: Int, Base: 0x1591, Size: 1, Min: 0, Max: 3, Status: Inferred,
-			Section: "Modules", Help: "One of four speeds, as a number from 0; the keypad's names for them aren't decoded."})
+		// The keypad lists five speeds; 4800 saved 01, 2400 00.
+		Field{Key: "modem_speed", Label: "Modem speed", Kind: Enum, Base: 0x1591, Size: 1, Status: Verified,
+			Section: "Modules", Options: []Option{{0, "2400"}, {1, "4800"}, {2, "9600"}, {3, "19200"}, {4, "38400"}},
+			Help: "The speed, in baud, the panel talks to a modem unit at."})
 	for i := range 3 {
 		n := strconv.Itoa(i + 1)
 		fields = append(fields, text("av_number_"+n, "AV number "+n, 0x1AD0+24*i, 24, "AV module",
 			"A number the audio verification module calls after an alarm."))
 	}
 	fields = append(fields,
-		Field{Key: "av_dial_attempts", Label: "AV dial attempts", Kind: Int, Base: 0x1B18, Size: 1, Min: 0, Max: 9, Status: Inferred,
+		Field{Key: "av_dial_attempts", Label: "AV dial attempts", Kind: Int, Base: 0x1B18, Size: 1, Min: 0, Max: 9, Status: Verified,
 			Section: "AV module", Help: "How many times the AV module tries each number."},
-		Field{Key: "av_redial_delay", Label: "AV re-dial delay", Kind: Int, Base: 0x1B19, Size: 2, Min: 0, Max: 999, Status: Inferred,
-			Section: "AV module", Help: "The wait between the AV module's attempts (30 here; probably seconds)."},
-		Field{Key: "radiopad_attempts", Label: "Radio-Pad attempts", Kind: Int, Base: 0x1A60, Size: 1, Min: 0, Max: 9, Status: Inferred,
+		// The keypad shows "030 Minute(s)"; 300 saved 2C 01 (two bytes, low first).
+		Field{Key: "av_redial_delay", Label: "AV re-dial delay", Kind: Int, Base: 0x1B19, Size: 2, Min: 0, Max: 999, Unit: "min", Status: Verified,
+			Section: "AV module", Help: "The wait between the AV module's attempts, in minutes."},
+		Field{Key: "radiopad_attempts", Label: "Radio-Pad attempts", Kind: Int, Base: 0x1A60, Size: 1, Min: 0, Max: 9, Status: Verified,
 			Section: "Radio-Pad", Help: "How many times a Radio-Pad tries each number."})
 	for i := range 3 {
 		n := strconv.Itoa(i + 1)
