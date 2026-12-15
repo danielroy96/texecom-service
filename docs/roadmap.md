@@ -163,6 +163,13 @@ Staged by risk, because restore writes a whole live alarm panel:
    first, the existing per-field journal/undo (lab task 12), refusal across mismatched model or
    version, and the alarm unset.
 
+**Progress (2026-12-15).** All three, in Wintex's own formats ([wintex-files.md](wintex-files.md),
+read from Wintex.exe): `internal/wintex` reads and writes `.tdf`/`.def` and `.cif`; the backup is a
+snapshot exported as a Wintex account (no secrets); compare takes a `.def` (the defaults diff), a
+`.tdf`, an account zip or a snapshot; restore puts back the items the user picks, through PATCH's
+checks one item at a time. The dashboard's Backup and restore page drives it. Not yet tried: a
+restore on the live panel, and opening an export in Wintex itself.
+
 ## 25 — Panel firmware awareness (not flashing)
 
 **Scope: report, don't flash.** The Connect commands that touch firmware (`0xE0` reboot, `0xE1`

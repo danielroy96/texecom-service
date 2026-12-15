@@ -22,6 +22,9 @@
 //	GET   /v1/snapshots             config snapshots, newest first (data_dir)
 //	POST  /v1/snapshots             take one now
 //	GET   /v1/snapshots/{a}/diff/{b} what changed between two, decoded through the memory map
+//	GET   /v1/snapshots/{id}/wintex  one as a Wintex account (zip; no secrets)
+//	POST  /v1/backups/compare        a Wintex file (body) or ?snapshot=N against the panel, and the plan to put it back
+//	POST  /v1/backups/restore        {"plan": [...], "confirm_risk": bool}: put back what the compare planned
 //	GET   /v1/alerts                what the keypad's SYSTEM ALERTS would show: alarms, faults, resets
 //	POST  /v1/areas/{n}/reset       reset an area after an alarm, never an engineer reset (gateway.reset)
 //	POST  /v1/areas/{n}/arm         {"mode": "full"|"part1".."part3"}: set an area (gateway.control)
@@ -224,6 +227,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/writes/{id}/undo", auth(s.undoWrite))
 	mux.HandleFunc("POST /v1/snapshots", auth(s.takeSnapshot))
 	mux.HandleFunc("GET /v1/snapshots/{a}/diff/{b}", auth(s.diffSnapshots))
+	mux.HandleFunc("GET /v1/snapshots/{id}/wintex", auth(s.exportWintex))
+	mux.HandleFunc("POST /v1/backups/compare", auth(s.compareBackup))
+	mux.HandleFunc("POST /v1/backups/restore", auth(s.restoreBackup))
 	mux.HandleFunc("GET /v1/alerts", auth(s.getAlerts))
 	mux.HandleFunc("POST /v1/areas/{n}/reset", auth(s.resetArea))
 	mux.HandleFunc("POST /v1/areas/{n}/arm", auth(s.armArea))
@@ -525,42 +531,39 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var body struct {
-		Values map[string]any `json:"values"`
-		Expect map[string]any `json:"expect"`
-		By     string         `json:"by"` // who asked, for the write journal
-		// ConfirmRisk accepts the risk of changing fields that carry one (memmap.Field.Risk).
-		ConfirmRisk bool `json:"confirm_risk"`
-	}
+	var body itemChange
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
-	if !s.gw.Writes {
-		return httpError{http.StatusForbidden, "writes are turned off (gateway.writes in config.yml)", nil}
-	}
-	if len(body.Values) == 0 {
-		return httpError{http.StatusBadRequest, "nothing to change: values is empty", nil}
-	}
-	fields := map[string]memmap.Field{}
-	for key := range body.Values {
-		f, ok := res.Field(key)
-		if !ok {
-			return httpError{http.StatusBadRequest, fmt.Sprintf("%s has no field %q", res.Key, key), nil}
-		}
-		if !f.Writable() || s.overlapsProtected(f.Addr(i), f.Size) {
-			return httpError{http.StatusForbidden, fmt.Sprintf("%s can't be changed (%s)", key, f.Status), nil}
-		}
-		fields[key] = f
-	}
-	for key := range body.Expect {
-		if _, ok := fields[key]; !ok {
-			return httpError{http.StatusBadRequest, fmt.Sprintf("expect has %q, which isn't being changed", key), nil}
-		}
-	}
-
 	s.actionMu.Lock()
 	defer s.actionMu.Unlock()
 	ctx := r.Context()
+	if err := s.checkWritable(ctx); err != nil {
+		return err
+	}
+	item, err := s.applyItem(ctx, res, i, body)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, item)
+	return nil
+}
+
+// itemChange is a change to one item's fields: PATCH /v1/config's body, and one step of a restore.
+type itemChange struct {
+	Values map[string]any `json:"values"`
+	Expect map[string]any `json:"expect"`
+	By     string         `json:"by"` // who asked, for the write journal
+	// ConfirmRisk accepts the risk of changing fields that carry one (memmap.Field.Risk).
+	ConfirmRisk bool `json:"confirm_risk"`
+}
+
+// checkWritable is what every config write needs first: writes on, and no area armed, arming, in
+// entry or in alarm. Hold actionMu.
+func (s *Server) checkWritable(ctx context.Context) error {
+	if !s.gw.Writes {
+		return httpError{http.StatusForbidden, "writes are turned off (gateway.writes in config.yml)", nil}
+	}
 	idle, err := s.panel.PanelIdle(ctx)
 	if err != nil {
 		return err
@@ -568,14 +571,40 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 	if !idle {
 		return httpError{http.StatusLocked, "an area is armed, arming, in entry or in alarm", nil}
 	}
+	return nil
+}
+
+// applyItem changes one item's fields: only writable ones, from the values the caller expects,
+// risky ones only when confirmed, each write journalled first and read back. Hold actionMu, after
+// checkWritable.
+func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body itemChange) (map[string]any, error) {
+	if len(body.Values) == 0 {
+		return nil, httpError{http.StatusBadRequest, "nothing to change: values is empty", nil}
+	}
+	fields := map[string]memmap.Field{}
+	for key := range body.Values {
+		f, ok := res.Field(key)
+		if !ok {
+			return nil, httpError{http.StatusBadRequest, fmt.Sprintf("%s has no field %q", res.Key, key), nil}
+		}
+		if !f.Writable() || s.overlapsProtected(f.Addr(i), f.Size) {
+			return nil, httpError{http.StatusForbidden, fmt.Sprintf("%s can't be changed (%s)", key, f.Status), nil}
+		}
+		fields[key] = f
+	}
+	for key := range body.Expect {
+		if _, ok := fields[key]; !ok {
+			return nil, httpError{http.StatusBadRequest, fmt.Sprintf("expect has %q, which isn't being changed", key), nil}
+		}
+	}
 	current, err := s.readItem(ctx, res, i, 0, link.High) // always fresh before writing
 	if err != nil {
-		return err
+		return nil, err
 	}
 	values := current["values"].(map[string]any)
 	for key, want := range body.Expect {
 		if !memmap.Equal(values[key], want) {
-			return httpError{http.StatusConflict, "the panel no longer holds the expected values", map[string]any{"current": current}}
+			return nil, httpError{http.StatusConflict, "the panel no longer holds the expected values", map[string]any{"current": current}}
 		}
 	}
 	if !body.ConfirmRisk {
@@ -586,7 +615,7 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		if len(risks) > 0 {
-			return httpError{http.StatusPreconditionRequired, "a risky setting would change: confirm it (confirm_risk)",
+			return nil, httpError{http.StatusPreconditionRequired, "a risky setting would change: confirm it (confirm_risk)",
 				map[string]any{"code": CodeConfirmRisk, "risks": risks}}
 		}
 	}
@@ -601,18 +630,18 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 		if !ok {
 			old, err := s.mem.Read(ctx, link.High, addr, f.Size, time.Minute) // read fresh just above
 			if err != nil {
-				return err
+				return nil, err
 			}
 			p = &pending{old, old}
 			work[addr] = p
 			order = append(order, addr)
 		}
 		if len(p.data) != f.Size {
-			return httpError{http.StatusBadRequest, fmt.Sprintf("%s overlaps another field being changed", key), nil}
+			return nil, httpError{http.StatusBadRequest, fmt.Sprintf("%s overlaps another field being changed", key), nil}
 		}
 		data, err := f.Encode(p.data, body.Values[key])
 		if err != nil {
-			return err
+			return nil, err
 		}
 		p.data = data
 	}
@@ -631,10 +660,10 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 		if p, ok := work[f.Addr(i)]; ok && len(p.data) == f.Size {
 			b = p.data
 		} else if b, err = s.mem.Read(ctx, link.High, f.Addr(i), f.Size, time.Minute); err != nil {
-			return err
+			return nil, err
 		}
 		if v, _ := f.Decode(b).(int); !slices.ContainsFunc(f.Options, func(o memmap.Option) bool { return o.Value == v }) {
-			return httpError{http.StatusBadRequest, fmt.Sprintf("pick the %s too", strings.ToLower(f.Label)), map[string]any{"field": f.Key}}
+			return nil, httpError{http.StatusBadRequest, fmt.Sprintf("pick the %s too", strings.ToLower(f.Label)), map[string]any{"field": f.Key}}
 		}
 	}
 	changed := 0
@@ -656,23 +685,22 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 			e, err := s.History.Writes.Add(history.Write{Resource: res.Key, Number: res.First + i, Fields: keys,
 				Address: addr, Old: fmt.Sprintf("%x", p.old), New: fmt.Sprintf("%x", p.data), By: who(body.By)})
 			if err != nil {
-				return httpError{http.StatusInternalServerError, "couldn't record the write, so it wasn't sent: " + err.Error(), nil}
+				return nil, httpError{http.StatusInternalServerError, "couldn't record the write, so it wasn't sent: " + err.Error(), nil}
 			}
 			s.log.Info("write journalled", "id", e.ID)
 			journalID = e.ID
 		}
 		s.log.Info("writing", "resource", res.Key, "number", res.First+i, "address", fmt.Sprintf("%#06x", addr), "bytes", len(p.data))
 		if err := s.sendWrite(ctx, addr, p.data, journalID, fmt.Sprintf("the panel didn't keep the write at %#06x", addr)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	item, err := s.readItem(ctx, res, i, time.Minute, link.High)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	item["changed"] = changed > 0
-	writeJSON(w, http.StatusOK, item)
-	return nil
+	return item, nil
 }
 
 // sendWrite writes data at addr in config memory and reads it back, and records the result
