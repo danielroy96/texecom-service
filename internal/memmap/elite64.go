@@ -156,17 +156,22 @@ func zones() Resource {
 			Help: "How the wireless device reports: Always awake (contacts), Auto (motion sensors) or Hybrid. The Exp O/P modes and Device specific are for Ricochet devices with outputs."},
 		// Custom Alarm zones (type 19) have an attributes screen of their own, " I B M C W" (V6.06.03
 		// firmware, Zone Setup at 0xCF1C3, read in Ghidra 2026-12-11): flag n is bit n+2 of the chime
-		// byte, above chime (bits 0-1) and remote test (bit 2).
+		// byte, above chime (bits 0-1) and remote test (bit 2). Checked at the keypad 2026-12-15 on zone
+		// 12 made Custom: the screen is "Respon1" (INTERNAL, BELL/STROBE, MONITOR 24Hr, ENABLE COMS,
+		// WARNING REQ.); flag 5 wrote 0x005B 80, and was cleared. (Choosing a type at the keypad also
+		// resets attributes 1 and 2 to that type's defaults; a write from the app changes only the type.)
 		{Key: "custom_attributes", Label: "Custom alarm attributes", Kind: Bitmask, Base: 0x050, Stride: 1, Size: 1, Mask: 0xF8,
-			Status: Inferred, Section: "Attributes", When: &Condition{"type", 19},
+			Status: Verified, Section: "Attributes", When: &Condition{"type", 19},
+			Risk:    "Monitor 24 hr makes the zone alarm whenever it's triggered, armed or not.",
 			Options: []Option{{4, "Internal"}, {5, "Bell/strobe"}, {6, "Monitor 24 hr"}, {7, "Enable comms"}, {8, "Warning required"}},
 			Help: "What a Custom alarm zone does. Internal: the internal sounders. Bell/strobe: the external bell and strobe. Monitor 24 hr: even when unarmed. " +
 				"Enable comms: reported to the alarm receiving centre. Warning required: a warning when it's still active after the Warning delay."},
 		// The seismic screen (" S R T D", firmware 0xCF2BF): flags 1-4 are bits 4-7 of 0x5BAC + zone,
 		// for Custom Alarm zones (copying a zone copies the byte only for type 19). The factory
-		// defaults clear it.
+		// defaults clear it. Checked 2026-12-15 on zone 12 ("Respon2": Seismic Zone, Ref., Twin and Deb.
+		// Seismic Att): flag 4 wrote 0x5BB7 80, and was cleared.
 		{Key: "seismic", Label: "Seismic attributes", Kind: Bitmask, Base: 0x5BAC, Stride: 1, Size: 1, Mask: 0xF0,
-			Status: Inferred, Section: "Attributes", When: &Condition{"type", 19},
+			Status: Verified, Section: "Attributes", When: &Condition{"type", 19},
 			Options: []Option{{5, "Seismic zone"}, {6, "Reference seismic"}, {7, "Twin seismic"}, {8, "Deb. seismic"}},
 			Help:    "For seismic (vault and safe) detectors on a Custom alarm zone, timed by Seismic timers 1 to 3. The keypad's names are short: what Deb. stands for isn't known."},
 	}}

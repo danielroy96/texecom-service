@@ -203,7 +203,7 @@ func TestSchema(t *testing.T) {
 		fm := f.(map[string]any)
 		writable[fm["key"].(string)] = fm["writable"].(bool)
 	}
-	if !writable["name"] || !writable["type"] || !writable["chime"] || !writable["device_mode"] || writable["seismic"] {
+	if !writable["name"] || !writable["type"] || !writable["chime"] || !writable["device_mode"] || !writable["seismic"] {
 		t.Errorf("writable %v", writable)
 	}
 }
@@ -404,7 +404,7 @@ func TestWriteFlow(t *testing.T) {
 		{"/v1/config/zones/9", map[string]any{"type": 99}, 400},
 		{"/v1/config/zones/9", map[string]any{"name": "far too long for the keypad, even across both lines"}, 400},
 		{"/v1/config/zones/9", map[string]any{"nope": 1}, 400},
-		{"/v1/config/zones/9", map[string]any{"seismic": []int{5}}, 403},
+		{"/v1/config/wireless/1", map[string]any{"device_type": 1}, 403},
 		{"/v1/config/users/2", map[string]any{"code": "1234"}, 403},
 		{"/v1/config/zones/9", map[string]any{}, 400},
 	} {

@@ -67,13 +67,15 @@ func TestDerivedFieldStatus(t *testing.T) {
 	}
 
 	// A field inferred on the Elite 64 stays inferred (read-only) on the derived map.
-	bDev, _ := bz.Field("seismic")
-	dDev, _ := dz.Field("seismic")
+	bw, _ := base.Resource("wireless")
+	dw, _ := m.Resource("wireless")
+	bDev, _ := bw.Field("device_type")
+	dDev, _ := dw.Field("device_type")
 	if bDev.Status != memmap.Inferred {
-		t.Fatalf("precondition: Elite 64 seismic should be inferred, got %q", bDev.Status)
+		t.Fatalf("precondition: Elite 64 device_type should be inferred, got %q", bDev.Status)
 	}
 	if dDev.Status != memmap.Inferred {
-		t.Errorf("derived seismic status = %q, want inferred", dDev.Status)
+		t.Errorf("derived device_type status = %q, want inferred", dDev.Status)
 	}
 	if dDev.Writable() {
 		t.Error("an inferred field should stay read-only on a derived map")

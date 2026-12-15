@@ -145,9 +145,11 @@ menu outside the ARCs (digi options, MSN, call-backs, rings and attempts, area a
 centres, modem setup and speed, Radio-Pad, AV module, GPRS), time arm areas, suite areas, door
 control, monitor hardware and the Ricochet device mode (five bits, 18 modes). The ARCs followed on
 2026-12-15 (ARC 1 and ARC 4, the protocol set briefly to Fast Format, Contact ID and SIA DC-09);
-their protocol and numbers are risky. Still read-only: the com ports and encrypted ports (only read, all 00),
-Custom alarm and seismic attributes (testing needs a Custom alarm zone), the keyfob (none learned)
-and reporting codes (a separate branch, `reporting-codes`).
+their protocol and numbers are risky. The com ports, encrypted ports and Custom alarm and seismic
+attributes followed the same day (com port 1, the bridge's, by the address rule; every module choice
+risky, since an unfitted module raises a latched com fault). What stays read-only is so by design:
+codes, tags and keyfobs (secret), the user type (derived from the options), the Ricochet device ID
+and type (set by learning) and the output type text.
 
 ## 24 — Config backup / restore / defaults
 

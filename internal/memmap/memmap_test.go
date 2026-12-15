@@ -513,9 +513,9 @@ func TestEncodeValidates(t *testing.T) {
 func TestOnlyVerifiedFieldsAreWritable(t *testing.T) {
 	_, code := field(t, "users", "code")
 	_, chime := field(t, "zones", "chime")
-	_, seismic := field(t, "zones", "seismic") // inferred
+	_, devType := field(t, "wireless", "device_type") // read-only: set when a device is learned
 	_, name := field(t, "zones", "name")
-	if code.Writable() || seismic.Writable() || !chime.Writable() || !name.Writable() {
+	if code.Writable() || devType.Writable() || !chime.Writable() || !name.Writable() {
 		t.Error("writability")
 	}
 }
@@ -685,15 +685,14 @@ func TestSettingsFromTheFirmware(t *testing.T) {
 	if attrs.Addr(31) != 0x1519 || attrs.Addr(39) != 0x1481 || attrs.Addr(101) != 0x1B47 {
 		t.Errorf("attributes at %#x %#x %#x", attrs.Addr(31), attrs.Addr(39), attrs.Addr(101))
 	}
-	// What hasn't been changed at the keypad can't be written. Time arming, monitor hardware, door
-	// control, device modes and suite areas were, on 2026-12-14 (alarm roadmap 23).
-	for _, k := range [][2]string{{"zones", "custom_attributes"}, {"zones", "seismic"}} {
-		if _, f := field(t, k[0], k[1]); f.Writable() {
-			t.Errorf("%s.%s is writable", k[0], k[1])
-		}
+	// All of it has been changed at the keypad since: time arming, monitor hardware, door control,
+	// device modes and suite areas on 2026-12-14, Custom alarm and seismic attributes on 2026-12-15
+	// (alarm roadmap 23). Custom alarm attributes carry a risk (Monitor 24 hr).
+	if _, f := field(t, "zones", "custom_attributes"); !f.Writable() || f.Risk == "" {
+		t.Errorf("custom_attributes: writable %v, risk %q", f.Writable(), f.Risk)
 	}
 	for _, k := range [][2]string{{"areas", "time_arm"}, {"areas", "time_disarm"}, {"system_options", "monitor_hardware"},
-		{"users", "doors"}, {"zones", "device_mode"}, {"suites", "areas"}} {
+		{"users", "doors"}, {"zones", "device_mode"}, {"suites", "areas"}, {"zones", "seismic"}} {
 		if _, f := field(t, k[0], k[1]); !f.Writable() || f.Risk != "" {
 			t.Errorf("%s.%s: writable %v, risk %q", k[0], k[1], f.Writable(), f.Risk)
 		}
@@ -800,12 +799,11 @@ func TestCommsFromTheFirmware(t *testing.T) {
 			}
 		}
 	}
-	// The com ports and encrypted ports weren't changed at the keypad (only read, all 00), so they
-	// can't be written. The rest of comms was changed and set back on 2026-12-14, the ARCs on
-	// 2026-12-15; digi and UDL options, and the ARCs' protocol and numbers, carry a risk.
-	held := map[string]bool{"encrypted_ports": true, "com_port_1": true, "com_port_2": true, "com_port_3": true,
-		"onboard_digicom": true, "expansion_port": true}
-	risky := map[string]bool{"digi_options": true, "udl_options": true}
+	// Comms was changed and set back at the keypad on 2026-12-14, the ARCs, com ports and encrypted
+	// ports on 2026-12-15 (com port 1, the bridge's, by the address rule). Digi and UDL options, the
+	// modules, encrypted ports and the ARCs' protocol and numbers carry a risk.
+	risky := map[string]bool{"digi_options": true, "udl_options": true, "encrypted_ports": true, "com_port_1": true,
+		"com_port_2": true, "com_port_3": true, "onboard_digicom": true, "expansion_port": true}
 	arcRisky := map[string]bool{"protocol": true, "primary_number": true, "secondary_number": true}
 	r, _ = memmap.Elite64.Resource("arcs")
 	for _, f := range r.Fields {
@@ -815,7 +813,7 @@ func TestCommsFromTheFirmware(t *testing.T) {
 	}
 	r, _ = memmap.Elite64.Resource("comms")
 	for _, f := range r.Fields {
-		if f.Writable() == held[f.Key] || (f.Risk != "") != risky[f.Key] {
+		if !f.Writable() || (f.Risk != "") != risky[f.Key] {
 			t.Errorf("comms.%s: writable %v, risk %q", f.Key, f.Writable(), f.Risk)
 		}
 	}

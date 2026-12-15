@@ -330,24 +330,35 @@ func comms() Resource {
 			Help: "How the panel's own communicator dials (the keypad's \" E P 3 B U A\")."},
 		text("msn_number", "MSN/pre-dial number", 0x1680, 24, "Digi",
 			"Dialled before each number when Use MSN/pre-dial number is on (an ISDN MSN, or a prefix such as 9 for an outside line)."),
-		{Key: "encrypted_ports", Label: "Encrypted ports", Kind: Bitmask, Base: 0x5D14, Size: 1, Status: Inferred,
+		// Checked at the keypad 2026-12-15: the cursor names "Com Port 1-3"; COM3 on wrote 04, then 00.
+		// COM1 (the bridge's port) wasn't touched.
+		{Key: "encrypted_ports", Label: "Encrypted ports", Kind: Bitmask, Base: 0x5D14, Size: 1, Status: Verified,
 			Section: "Com ports", Ref: "Setup Modules 5",
+			Risk:    "Encrypting a port whose module (or bridge) doesn't expect it cuts that link: com port 1 is how this app reaches the panel.",
 			Options: []Option{{1, "Com port 1"}, {2, "Com port 2"}, {3, "Com port 3"}},
 			Help:    "The com ports whose module talks to the panel encrypted. The key itself is kept secret."},
-		{Key: "com_port_3", Label: "Com port 3 module", Kind: Enum, Base: 0x5A4E, Size: 1, Status: Inferred,
-			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(),
+		// Com Port Setup (firmware 0xC64E0): item n < 3 at 0x167B + n, com port 3 at 0x5A4E, the
+		// expansion port at 0x167E. Checked at the keypad 2026-12-15, each set back to Nothing fitted:
+		// Crestron on com ports 2 and 3 wrote 0x167D and 0x5A4E 08, Speech module on the expansion
+		// port 0x167E 06, IRIS IP on the onboard digicom 0x167B 05 (its place in that shorter list).
+		// Com port 1 carries the bridge, so it wasn't changed: its address follows from items 0 and 2.
+		// A module that isn't fitted raises faults: the onboard digicom's IRIS raised a telephone line
+		// fault, No ATS Path and a Com 2 fault.
+		{Key: "com_port_3", Label: "Com port 3 module", Kind: Enum, Base: 0x5A4E, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(), Risk: moduleRisk,
 			Help: "What's fitted to com port 3."},
-		// Com Port Setup's other items (firmware 0xC64E0): item n < 3 at 0x167B + n, com port 3 at
-		// 0x5A4E, the expansion port at 0x167E. The onboard digicom offers the list's first 5.
-		{Key: "onboard_digicom", Label: "Onboard digicom", Kind: Enum, Base: 0x167B, Size: 1, Status: Inferred,
-			Section: "Com ports", Ref: "Com Port Setup", Options: comModules()[:5], Help: "What the panel's own communicator is."},
-		{Key: "com_port_1", Label: "Com port 1 module", Kind: Enum, Base: 0x167C, Size: 1, Status: Inferred,
-			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(), Help: "What's fitted to com port 1."},
-		{Key: "com_port_2", Label: "Com port 2 module", Kind: Enum, Base: 0x167D, Size: 1, Status: Inferred,
-			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(), Help: "What's fitted to com port 2."},
-		{Key: "expansion_port", Label: "Expansion port module", Kind: Enum, Base: 0x167E, Size: 1, Status: Inferred,
-			Section: "Com ports", Ref: "Com Port Setup",
-			Options: []Option{{0, "Nothing fitted"}, {1, "AV module"}, {2, "iD module"}, {3, "X10 module"}, {4, "Premier OP8"}, {5, "Memory module"}},
+		{Key: "onboard_digicom", Label: "Onboard digicom", Kind: Enum, Base: 0x167B, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Com Port Setup", Risk: moduleRisk,
+			Options: append(comModules()[:5:5], Option{5, "IRIS IP module"}), Help: "What the panel's own communicator is."},
+		{Key: "com_port_1", Label: "Com port 1 module", Kind: Enum, Base: 0x167C, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(),
+			Risk: "Com port 1 is how this app reaches the panel: anything but Nothing fitted (which speaks UDL and Connect) cuts the app off.",
+			Help: "What's fitted to com port 1."},
+		{Key: "com_port_2", Label: "Com port 2 module", Kind: Enum, Base: 0x167D, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(), Risk: moduleRisk, Help: "What's fitted to com port 2."},
+		{Key: "expansion_port", Label: "Expansion port module", Kind: Enum, Base: 0x167E, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Com Port Setup", Risk: moduleRisk,
+			Options: []Option{{0, "Nothing fitted"}, {1, "AV module"}, {2, "iD module"}, {3, "X10 module"}, {4, "Premier OP8"}, {5, "Memory module"}, {6, "Speech module"}},
 			Help:    "What's fitted to the expansion port."},
 		// UDL Options (firmware 0xC78A4): call-back numbers, then the password (0x1668, secret),
 		// then these. UDL options weren't changed (the app's own UDL login depends on them); the
@@ -406,7 +417,12 @@ func comms() Resource {
 	return Resource{Key: "comms", Label: "Communications", Count: 1, First: 1, Fields: fields}
 }
 
-// comModules are what Com Port Setup offers for com ports 1-3 (firmware text from 0x5398).
+// moduleRisk goes with every module choice but com port 1's (which has its own).
+const moduleRisk = "A module that isn't fitted raises a com fault (on the onboard digicom, a line fault too) that stays until it's set back, and sometimes after."
+
+// comModules are what Com Port Setup offers for com ports 1-3 (firmware text from 0x5398). The lab
+// panel's keypad lists the first 16 and wraps: the firmware adds Texecom SPT only when RAM 0x3830
+// holds 'c'.
 func comModules() []Option {
 	names := []string{"Nothing fitted", "Com300", "Com2400", "ComISDN", "ComIP", "Modem unit", "Radio-Pad (Com2)", "GSM module",
 		"Crestron system", "SIP", "RadioPlus", "Inovonics (Com2)", "Emizon/WebWayOne", "X-10 control", "IRIS IP module", "SmartCom", "Texecom SPT"}

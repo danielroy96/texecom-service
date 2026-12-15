@@ -31,7 +31,7 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
 | 0x000 | 1 × 64 | Zone type | verified |
-| 0x050 | 1 × 64 | Chime (off, chime 1–3) in bits 0–1; bit 2 Remote test; bits 3–7 a Custom Alarm zone's attributes (" I B M C W": internal, bell/strobe, monitor 24 hr, enable comms, warning required) | verified (remote test 2026-12-06); custom attributes firmware (2026-12-11) |
+| 0x050 | 1 × 64 | Chime (off, chime 1–3) in bits 0–1; bit 2 Remote test; bits 3–7 a Custom Alarm zone's attributes (" I B M C W": internal, bell/strobe, monitor 24 hr, enable comms, warning required) | verified (remote test 2026-12-06; custom attributes 2026-12-15, flag 5 = bit 7 on zone 12) |
 | 0x0A0 | 1 × 64 | Areas (bitmask A–D) | verified |
 | 0x0F0 | 1 × 64 | Wiring (low nibble), bit 7 = Ricochet; on wireless zones the low five bits are the device mode | verified (device mode 2026-12-14) |
 | 0x140 | 2 × 64 | Attributes 1 and 2 | verified |
@@ -39,7 +39,7 @@ addresses on the Elite 64; the per-zone tables and zone text don't.
 | 0x1E0 | 1 × 80 | Zone group (0 none, 1–4) | verified (2026-12-06) |
 | 0x230 | 16 × 8 | PC output text (4 used on the 64) | verified (2026-12-06) |
 | 0x2B0–0x5E7 | | All FF: perhaps seismic settings | located |
-| 0x5BAC | 1 × 64 | Seismic attributes of a Custom Alarm zone, bits 4–7 (" S R T D": seismic zone, reference, twin, "Deb."); copied with a zone only when its type is 19 | firmware (2026-12-11; all 00 here) |
+| 0x5BAC | 1 × 64 | Seismic attributes of a Custom Alarm zone, bits 4–7 (" S R T D": seismic zone, reference, twin, "Deb."); copied with a zone only when its type is 19 | verified 2026-12-15 (flag 4 = bit 7 on zone 12; all 00 here) |
 | 0x768 | | Per-zone table, all zeros | located |
 
 ## Areas (4; tables sized for 16)
@@ -418,7 +418,7 @@ protocol and the two numbers are **verified, risky**.
 | 0x1668 | 16 | UDL password. The protected range was 0x1668–0x167F until 2026-12-11; the firmware's editor copies 16 bytes, so it's now 0x1668–0x1677 and the UDL options and com port modules after it are shown | **secret** |
 | 0x1678 | 1 | UDL Options, " A M D L A K": DL attended, manual call-back, call defeat on, armed DL limited, any area armed, online RKP = off. The keypad's " * M D * * *" matched `06`; not changed | verified, risky (can stop UDL answering) |
 | 0x1679, 0x167A | 1 each | Rings required (5), UDL dial attempts (3) | verified |
-| 0x167B, 0x167C, 0x167D, 0x5A4E, 0x167E | 1 each | Com Port Setup: what's fitted to the onboard digicom, com ports 1, 2 and 3, and the expansion port. Ports: the list at text 0x5398 (0 Nothing fitted, 1 Com300, 2 Com2400, 3 ComISDN, 4 ComIP, 5 Modem unit, 6 Radio-Pad, 7 GSM, 8 Crestron, 9 SIP, 10 RadioPlus, 11 Inovonics, 12 Emizon/WebWayOne, 13 X-10, 14 IRIS IP, 15 SmartCom, 16 Texecom SPT; the onboard digicom offers the first 5). Expansion port: 0 Nothing fitted, AV module, iD module, X10 module, Premier OP8, Memory module. All five read "Nothing Fitted" = `00` (2026-12-14); not changed | firmware |
+| 0x167B, 0x167C, 0x167D, 0x5A4E, 0x167E | 1 each | Com Port Setup: what's fitted to the onboard digicom, com ports 1, 2 and 3, and the expansion port. Ports: the list at text 0x5398 (0 Nothing fitted, 1 Com300, 2 Com2400, 3 ComISDN, 4 ComIP, 5 Modem unit, 6 Radio-Pad, 7 GSM, 8 Crestron, 9 SIP, 10 RadioPlus, 11 Inovonics, 12 Emizon/WebWayOne, 13 X-10, 14 IRIS IP, 15 SmartCom, 16 Texecom SPT; the onboard digicom offers the first 5 and then IRIS IP as 5; this panel's list stops at SmartCom, the firmware adding Texecom SPT only when RAM 0x3830 is 'c'). Expansion port: 0 Nothing fitted, AV module, iD module, X10 module, Premier OP8, Memory module, Speech module | verified, risky 2026-12-15 (com port 1, the bridge's, by the address rule) |
 | 0x0A60/0x0A70, 0x5A4F/0x5A6F, 0x5A5F/0x5A7F | 16 each | Two strings per com port 1, 2, 3, blanked when its module changes. 0x0A90 and 0x5A8F, 0x5A97 hold `10001` (a ComIP port) | located |
 | 0x159E | 1 | DualCom Inside setting (the screen talks to the module live) | located |
 | 0x1A30, 0x1A40 | 16 each | SMS Centre Pri. and Sec.: the text message service centre, not where texts go (once taken for "SMS numbers") | verified |
@@ -431,7 +431,7 @@ protocol and the two numbers are **verified, risky**.
 | 0x52C0, 0x52E0 | 32 each | GPRS access point name and user name (Setup GPRS Data, 0xC97FC) | verified |
 | 0x5300 | 32 | GPRS password | **secret** (protected since 2026-12-11) |
 | 0x5CF4 | 32 | Encryption key (Setup Modules, Encryption Key?, 0xD41FC). Also taken for the Unique ID and radio keys | **secret** |
-| 0x5D14 | 1 | Encrypted ports: com ports 1–3 (bits 0–2). The keypad names flag 1 "Com Port 1"; `00`, none encrypted (2026-12-14); not changed | firmware |
+| 0x5D14 | 1 | Encrypted ports: com ports 1–3 (bits 0–2). The keypad names flag 1 "Com Port 1"; `00`, none encrypted. COM3 on wrote `04` (2026-12-15) | verified, risky |
 | 0x7090–0x7537 | | ComIP / ComWiFi / 4G and DualCom: an IP address and port, APNs, account. Wintex's PE64_V6 default image lays out: 0x7090 a destination `IP:port` (default `172.16.10.10:9000`, ~20 bytes, byte 0x33 at 0x70AE); 0x7240 an APN (`apn5.com`); 0x72C4/0x72CC the Module PINs below (defaults `999999`, `4321`); 0x74B8 a second APN (`apn6.com`); then a CSL DualCom block — 0x74F8 host (`csldual.com`), 0x7518 GPRS user/APN (`dualcomgprs19`), 0x7528 account/chip (`QO680677`). Field widths unconfirmed; the names are from the defaults and Wintex's `gbSmartComIP`/`lbAccountRef` forms, not the firmware | located; defaults from Wintex (2026-12-13) |
 | 0x72C4 | 16 | Module PINs | **secret** |
 
@@ -484,7 +484,8 @@ and read back over UDL (the scratch evidence is in the session notes):
 - Digi options: blind dialling on, `21` → `29` → `21`. Modem speed: 4800 saved `01`, 2400 `00`.
 - Only read, never changed (the app's UDL login and the bridge depend on them): UDL options
   (" * M D * * *" = `06`), encrypted ports (`00`), and the com ports (all "Nothing Fitted" = `00`).
-  All-zero bytes don't tell the values apart, so the com and encrypted ports stay "firmware".
+  All-zero bytes don't tell the values apart, so the com and encrypted ports stayed "firmware" until
+  the next day (below).
 - Elsewhere: Time Arm Areas, Monitor Hardware, Door Ctl, Area Arm Suites and the Ricochet device
   mode, each with its row above. In Area Arm Suites only area A was seen to toggle (2 and 4 showed
   no change on the editor's screen); why isn't known.
@@ -508,6 +509,30 @@ Config 2's Log acks (`10`). The keypad's names for every Config 1 and 2 flag mat
 4's client ID is 0x0D6A, so all five share one table at 0x0D58. Each ARC's bytes read back as they
 started, and the snapshot after logging off was identical to #61. Nothing was fitted to dial out
 (the onboard digicom and every com port read "Nothing Fitted"), and no fault was raised.
+
+**Com ports, encrypted ports, Custom alarm and seismic, checked at the keypad, 2026-12-15**
+(alarm roadmap 23), baseline snapshot #63, every area unset. Com port 1 carries the bridge, so it and
+its encryption flag weren't touched.
+
+- Com Port Setup: Crestron on com ports 2 and 3 wrote 0x167D and 0x5A4E `08`, Speech module on the
+  expansion port 0x167E `06`, IRIS IP on the onboard digicom 0x167B `05`; each set back to Nothing
+  fitted. Only the module byte changes (the editor, 0xC64E0, rewrites the port strings only when IRIS
+  is chosen for com ports 1–3).
+- Encrypted Ports: the cursor names "Com Port 1/2/3"; COM3 on wrote 0x5D14 `04`, and off `00`.
+- Zone 12 (the wireless bathroom PIR, secure) made Custom (`13`): its screens become "Respon1"
+  (INTERNAL, BELL/STROBE, MONITOR 24Hr, ENABLE COMS, WARNING REQ.) and "Respon2" (Seismic Zone,
+  Ref., Twin and Deb. Seismic Att). Warning required wrote 0x005B `80`, Deb. seismic 0x5BB7 `80`,
+  both cleared. Monitor 24 hr was never turned on. Choosing a type at the keypad resets attributes 1
+  and 2 to the type's defaults (Custom `00 00`, Guard `01 20`), so after going back to Guard
+  attributes 1 needed flags 3–5 again (`1d`). The app's type write changes only the type byte.
+- The snapshot after logging off (#65) matched #63.
+- **Side effect: two system flags stay on.** With IRIS on the onboard digicom the panel logged a
+  telephone line fault (restored 12 s later), No ATS Path (restored at logoff) and "Communication
+  Port", which set system flag 39, Com 2 Fault; Crestron on com port 3 set flag 57, Com 3 Power On.
+  Both belong to the port's module state machine (0xDA618 counts missed replies and sets Com n
+  Fault after 5, clearing it only on a good reply; 0xD755A switches the port's power flag), which
+  stops once the port is Nothing fitted again, so both stay latched in RAM until the panel restarts.
+  Arming isn't affected (every area stayed ready); the keypad shows "System Alerts!".
 
 ## Logs and housekeeping
 
