@@ -78,7 +78,7 @@ The service-name column gives the constant in `internal/connect`, where there is
 | 37 | Set event messages | 8 | 2 bytes of flags (top bit of the second dropped) | ACK; **stored in config memory** for that port (0x1A67/68 port 0, 0x1A69/6A port 1, 0x1A6B/6C port 2) | `CmdSetEventMessages` |
 | 38 | Comms module status | 7 | status bits | ACK; writes line fault and restore events to the log | **never send** |
 | 39 | Comms module handshake | varies | | | **never send** |
-| 0xE0 | **Reboots the panel** (marks config 0x169F, then a software reset) | any | | none | **never send** |
+| 0xE0 | **Restarts the panel into its firmware loader** (writes `55` to config 0x169F, then a software reset): the alarm stops until a flasher tells the loader to run it | any | | none | **never send** |
 | 0xE1 | Upgrade marker (writes `55` to config 0x169E) | 6 | | ACK | **never send** |
 | 0xE2 | Comms module mode | 7 | mode (0–5); mode 5 turns the 0x169E marker to `AA` | ACK | **never send** |
 | 0xE7 | Recognised, does nothing | | | | |
@@ -130,7 +130,16 @@ Type 6 (`MsgSystem`) is a system flag changing: 0xFB5F0 sends the flag's number 
 
 ## Commands never to send
 
-- **0xE0** reboots the panel straight away, with no length check.
+- **0xE0** restarts the panel into its firmware loader straight away, with no length check. It
+  isn't a plain restart (read in Ghidra 2026-12-15). The handler (0xF9FC9) writes `55` to config
+  0x169F, then sets PM0 bit 3, a software reset. The reset vector runs the loader (0x10426), which
+  reads 0x169F: on `55` it stays in loader mode (0xA88 = 1), serving 't'/'C' flash frames on the
+  com ports, and starts the alarm program only when one of them is loader command 0xF4. Otherwise it
+  starts it after a timeout. The alarm program turns the marker back to `AA` at startup (0xBD6AA),
+  so `55` means "an upgrade is under way". Loader command 0xF2 sets it too, so a flash that fails
+  stays in the loader. The marker is in config memory, so a power cycle doesn't clear it: after
+  0xE0 the panel needs Texecom's flasher on site. The firmware has no other software reset: the
+  only other PM0 bit 3 write is the loader's own command 0xF0 (0x10B9A).
 - **0xE1 and 0xE2** are for firmware upgrades and comms modules.
 - **38 and 39** are comms-module commands. 39 can rewrite the UDL password.
 - **21** drives outputs directly. (19 is sent only for PC control outputs, with its X-10 half zero: see above.)

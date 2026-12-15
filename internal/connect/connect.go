@@ -63,14 +63,15 @@ const (
 const MaxLogEvents = 10
 
 // Forbidden are command numbers the service must never send (docs/connect-protocol.md, read from
-// the panel firmware): 0xE0 reboots the panel, 0xE1/0xE2 are for firmware upgrades, 21 drives
+// the panel firmware): 0xE0 restarts the panel into its firmware loader, where it stays (alarm
+// off, even after a power cycle) until a flasher runs it; 0xE1/0xE2 are for firmware upgrades, 21 drives
 // outputs directly (one frame could sound the bell), 26 and 28 change or delete users and their
 // codes, and 38 and 39 are for Texecom's comms modules (39 can rewrite the UDL password). The
 // link refuses them, so no bug or crafted request can reach the panel with one.
 var Forbidden = map[byte]string{
 	21: "set outputs", 26: "set user", 28: "delete user",
 	38: "comms module status", 39: "comms module handshake",
-	0xE0: "reboot", 0xE1: "upgrade marker", 0xE2: "comms module mode", 0xE7: "comms module",
+	0xE0: "restart into the firmware loader", 0xE1: "upgrade marker", 0xE2: "comms module mode", 0xE7: "comms module",
 }
 
 // Guarded are commands the link sends only with a body their check accepts. Set PC Outputs (19)
