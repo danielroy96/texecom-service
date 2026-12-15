@@ -49,10 +49,11 @@ type sysTest struct {
 	Key   string `json:"key"`
 	Label string `json:"label"`
 	Help  string `json:"help"`
-	// Outside: heard or seen outside the house (bell, strobe). Loud ones only run outside
-	// QuietHours.
+	// Outside: heard or seen outside the house (bell, strobe). Loud: heard (bell, speaker).
 	Outside bool `json:"outside"`
 	Loud    bool `json:"loud"`
+	// QuietHours: refused in the quiet hours. Loud and outside: the bell. The speakers are indoors.
+	QuietHours bool `json:"quiet_hours"`
 	// Default and Max are how long it runs, in seconds.
 	Default int `json:"default_seconds"`
 	Max     int `json:"max_seconds"`
@@ -73,7 +74,7 @@ type sysTest struct {
 
 // SystemTests are the tests the app can run, in the order it lists them.
 var SystemTests = []sysTest{
-	{Key: "bell", Label: "Bell test", Outside: true, Loud: true, Default: 15, Max: 60, Item: "4", Want: "test", Seek: "bell", Flag: -1,
+	{Key: "bell", Label: "Bell test", Outside: true, Loud: true, QuietHours: true, Default: 15, Max: 60, Item: "4", Want: "test", Seek: "bell", Flag: -1,
 		Panel: []byte{udl.TestBell, 0}, PanelFlag: connect.FlagBellSAB, Methods: []string{"keypad", "panel"},
 		Help: "Sounds the external bell. It's loud and heard by the neighbours: only with you there, at a sensible time."},
 	{Key: "strobe", Label: "Strobe test", Outside: true, Default: 30, Max: 120, Item: "4", Want: "test", Seek: "strobe", Flag: -1,
@@ -86,7 +87,7 @@ var SystemTests = []sysTest{
 		Help: "The panel's own walk test: each zone chimes the first time it opens, and the panel logs the start and end. The app's Walk test page does the same without the tones."},
 }
 
-// QuietHours are when loud tests (bell, speaker) are refused, in the panel's time zone: from
+// QuietHours are when tests heard outside (the bell) are refused, in the panel's time zone: from
 // QuietFrom o'clock to QuietTo.
 var (
 	QuietFrom = 21
@@ -172,7 +173,8 @@ func (s *Server) getTests(w http.ResponseWriter, r *http.Request) error {
 		runs = list
 	}
 	soak, err := s.soakStatus(ctx)
-	out := map[string]any{"enabled": s.gw.Tests, "tests": SystemTests, "running": running, "runs": runs,
+	tests := slices.DeleteFunc(slices.Clone(SystemTests), func(t sysTest) bool { return slices.Contains(s.gw.TestsNotFitted, t.Key) })
+	out := map[string]any{"enabled": s.gw.Tests, "tests": tests, "running": running, "runs": runs,
 		"quiet_hours": map[string]int{"from": QuietFrom, "to": QuietTo}, "quiet_now": quiet(time.Now().In(s.Location))}
 	if err != nil {
 		out["soak"] = map[string]any{"error": errText(err)}
@@ -244,6 +246,9 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return httpError{http.StatusNotFound, "no such test", nil}
 	}
+	if slices.Contains(s.gw.TestsNotFitted, def.Key) {
+		return httpError{http.StatusNotFound, strings.ToLower(def.Label) + ": not fitted here (gateway.tests_not_fitted)", nil}
+	}
 	var body struct {
 		Code    string `json:"code"`
 		Seconds int    `json:"seconds"`
@@ -273,7 +278,7 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	if s.display == nil && !panelMethod {
 		return httpError{http.StatusServiceUnavailable, "the keypad's screen can't be read", nil}
 	}
-	if def.Loud && quiet(time.Now().In(s.Location)) {
+	if def.QuietHours && quiet(time.Now().In(s.Location)) {
 		return httpError{http.StatusConflict, fmt.Sprintf("%s isn't run between %02d:00 and %02d:00", strings.ToLower(def.Label), QuietFrom, QuietTo),
 			map[string]any{"code": CodeQuietHours}}
 	}

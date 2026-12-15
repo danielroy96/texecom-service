@@ -91,6 +91,9 @@ type Gateway struct {
 	// from the user menu, with a panel user's code that has System Tests (POST /v1/tests/{test}/start).
 	// The bell test is loud and can be heard outside.
 	Tests bool `yaml:"tests"`
+	// TestsNotFitted are tests of sounders this house doesn't have ("bell", "strobe", "speaker"):
+	// they aren't offered, and asking for one is refused.
+	TestsNotFitted []string `yaml:"tests_not_fitted"`
 	// Codes lets texecom-dashboard set or clear a panel user's code (POST /v1/users/{n}/code), write
 	// only: the code is never read back out, logged or journalled. It needs gateway.writes as well,
 	// and the code of a panel user with Setup Users, as at the keypad.
@@ -172,6 +175,11 @@ func Parse(data []byte) (*Config, error) {
 	}
 	if c.Gateway.Port == 0 {
 		c.Gateway.Port = 8710
+	}
+	for _, t := range c.Gateway.TestsNotFitted {
+		if t != "bell" && t != "strobe" && t != "speaker" {
+			return nil, fmt.Errorf("config: gateway.tests_not_fitted %q: want bell, strobe or speaker", t)
+		}
 	}
 	for _, r := range c.Gateway.Protected {
 		if r[0] >= r[1] {

@@ -189,10 +189,35 @@ func TestSystemTestQuietHours(t *testing.T) {
 	if k := connectKeys(r); len(k) != 0 {
 		t.Errorf("keys pressed: %d", len(k))
 	}
-	if code, out := r.call(t, "POST", "/v1/tests/strobe/start", map[string]any{"code": "2468"}, token); code != 200 {
-		t.Errorf("strobe at night: %d %v", code, out)
+	// The strobe isn't heard, and the speakers are indoors.
+	for _, test := range []string{"strobe", "speaker"} {
+		if code, out := r.call(t, "POST", "/v1/tests/"+test+"/start", map[string]any{"code": "2468"}, token); code != 200 {
+			t.Errorf("%s at night: %d %v", test, code, out)
+		}
+		r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token)
 	}
-	r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token)
+}
+
+// Tests of sounders the house doesn't have aren't offered or run.
+func TestSystemTestNotFitted(t *testing.T) {
+	fastTests(t)
+	r := start(t, false, "  tests: true", "  tests_not_fitted: [strobe]")
+	_, info := r.get(t, "/v1/tests")
+	var keys []string
+	for _, x := range info["tests"].([]any) {
+		keys = append(keys, x.(map[string]any)["key"].(string))
+	}
+	if !slices.Equal(keys, []string{"bell", "speaker", "walk"}) {
+		t.Errorf("tests offered: %v", keys)
+	}
+	for _, method := range []string{"keypad", "panel"} {
+		if code, _ := r.call(t, "POST", "/v1/tests/strobe/start", map[string]any{"code": "2468", "method": method}, token); code != 404 {
+			t.Errorf("strobe by %s: %d", method, code)
+		}
+	}
+	if k := connectKeys(r); len(k) != 0 {
+		t.Errorf("keys pressed: %d", len(k))
+	}
 }
 
 // The bell, strobe and speaker tests with the panel's test command: no keys, the area flag
