@@ -420,6 +420,10 @@ func comModules() []Option {
 // arcs are the alarm receiving centres Program Digi sets up (5 on V6). The firmware keeps ARCs 1-3
 // and 4-5 in different blocks, so every field lists its addresses. Read from Program Digi's editor
 // (0xC7F9E, 2026-12-11); all five ARCs hold the same factory values on the lab panel, which fits.
+// Checked at the keypad on 2026-12-15 (alarm roadmap 23) on ARC 1 and ARC 4, one in each block:
+// every field changed and set back, with the protocol set to Fast Format (the channel pages),
+// Contact ID and SIA DC-09 (report areas, reports, client ID), then Disabled again. ARCs 2, 3 and 5
+// follow by the strides.
 func arcs() Resource {
 	at := func(lo, hi, stride int) []int {
 		a := make([]int, 5)
@@ -433,7 +437,7 @@ func arcs() Resource {
 		return a
 	}
 	field := func(key, label string, kind Kind, addrs []int, size int, help string) Field {
-		return Field{Key: key, Label: label, Kind: kind, Addrs: addrs, Size: size, Status: Inferred, Section: "ARC", Help: help}
+		return Field{Key: key, Label: label, Kind: kind, Addrs: addrs, Size: size, Status: Verified, Section: "ARC", Help: help}
 	}
 	channels := func(from int) []Option {
 		out := make([]Option, 8)
@@ -445,6 +449,12 @@ func arcs() Resource {
 	protocol := field("protocol", "Protocol", Enum, at(0x1582, 0x5CA5, 1), 1, "How the panel reports to this ARC. Disabled: it doesn't.")
 	protocol.Options = []Option{{0, "Disabled"}, {1, "Fast Format"}, {2, "Contact ID"}, {3, "SIA Level II"}, {4, "EasyCom pager"},
 		{5, "SMS messaging"}, {6, "Speech module"}, {7, "Texecom Connect"}, {8, "SIA DC-09"}}
+	protocol.Risk = "With a communicator fitted, the panel starts (or stops) reporting alarms to this ARC."
+	number := func(key, label string, addrs []int, help string) Field {
+		f := field(key, label, Text, addrs, 24, help)
+		f.Risk = "A wrong number sends this ARC's alarms nowhere."
+		return f
+	}
 	attempts := field("dial_attempts", "Dialling attempts", Int, at(0x1585, 0x5CA7, 1), 1, "How many times the panel tries this ARC's numbers.")
 	attempts.Max = 255
 	bits := func(key, label string, addrs []int, size int, section string, opts []Option, help string) Field {
@@ -457,8 +467,8 @@ func arcs() Resource {
 		"The kinds of event sent to this ARC (the keypad's \" P A O B M T C R\").")
 	return Resource{Key: "arcs", Label: "Alarm receiving centres", Count: 5, First: 1, Fields: []Field{
 		protocol,
-		field("primary_number", "Primary number", Text, at(0x1520, 0x5C65, 24), 24, "The number (or address) the panel reports to."),
-		field("secondary_number", "Secondary number", Text, at(0x17A0, 0x5CB7, 24), 24, "Tried when the primary number fails."),
+		number("primary_number", "Primary number", at(0x1520, 0x5C65, 24), "The number (or address) the panel reports to."),
+		number("secondary_number", "Secondary number", at(0x17A0, 0x5CB7, 24), "Tried when the primary number fails."),
 		field("account", "Account number", Text, at(0x1568, 0x5C95, 8), 6, "The panel's account at this ARC. Areas can have their own (Use area accounts)."),
 		field("client_id", "Client ID", Text, at(0x0D58, 0x0D6A, 6), 6, "The panel's ID for IP reporting."),
 		attempts,

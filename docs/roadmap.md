@@ -143,8 +143,9 @@ confirms their risk: a field's `risk`, the PATCH's `confirm_risk` (428 `confirm_
 a tick box in the dashboard. Checked at the keypad by change and set-back: the UDL/Digi Options
 menu outside the ARCs (digi options, MSN, call-backs, rings and attempts, area accounts, SMS
 centres, modem setup and speed, Radio-Pad, AV module, GPRS), time arm areas, suite areas, door
-control, monitor hardware and the Ricochet device mode (five bits, 18 modes). Still read-only: the
-ARCs (changing the protocol was ruled out), the com ports and encrypted ports (only read, all 00),
+control, monitor hardware and the Ricochet device mode (five bits, 18 modes). The ARCs followed on
+2026-12-15 (ARC 1 and ARC 4, the protocol set briefly to Fast Format, Contact ID and SIA DC-09);
+their protocol and numbers are risky. Still read-only: the com ports and encrypted ports (only read, all 00),
 Custom alarm and seismic attributes (testing needs a Custom alarm zone), the keyfob (none learned)
 and reporting codes (a separate branch, `reporting-codes`).
 

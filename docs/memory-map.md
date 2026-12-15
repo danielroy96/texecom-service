@@ -389,6 +389,8 @@ reporting and restoring all of channels 1–8, open/close on channel 4, areas A�
 same in all five, which is how the layout was checked.
 
 **ARCs** (Program Digi, 0xC7F9E; `arcs` in the app). Five ARCs: 1–3 in one block, 4–5 in another.
+Every row below is **verified** (2026-12-15, on ARC 1 and ARC 4; ARCs 2, 3 and 5 by the strides); the
+protocol and the two numbers are **verified, risky**.
 
 | What | ARCs 1–3 | ARCs 4–5 | Size |
 | --- | --- | --- | --- |
@@ -486,9 +488,26 @@ and read back over UDL (the scratch evidence is in the session notes):
 - Elsewhere: Time Arm Areas, Monitor Hardware, Door Ctl, Area Arm Suites and the Ricochet device
   mode, each with its row above. In Area Arm Suites only area A was seen to toggle (2 and 4 showed
   no change on the editor's screen); why isn't known.
-- Not done: the ARCs (the keypad shows only the protocol while it's Disabled, and changing the
-  protocol was ruled out), Custom alarm and seismic attributes (they need a zone set to Custom
-  alarm, which can raise one).
+- Not done: Custom alarm and seismic attributes (they need a zone set to Custom alarm, which can
+  raise one). The ARCs followed the next day.
+
+**ARCs, checked at the keypad, 2026-12-15** (alarm roadmap 23), baseline snapshot #61, every area
+unset. Program Digi opens on "ARC 1 Protocol:"; Up and Down on that page change ARC (Up from 1 goes
+to 5), Yes steps through the ARC's pages and back round to the protocol, and in the protocol list a
+digit picks a protocol. The pages depend on the protocol: Contact ID and SIA DC-09 show the two
+numbers, account, dialling attempts, report areas, reports, Config 1 and Config 2 (SIA DC-09 adds
+Client ID); Fast Format swaps report areas and reports for Reporting 1..8, Restoring 1..8,
+Open/Close on, Reporting 9..16 and Restoring 9..16. While Disabled only the protocol shows.
+
+On ARC 1 and ARC 4 the protocol was set to Fast Format (`01`), Contact ID (`02`) and SIA DC-09
+(`08`), and back to Disabled (`00`). With it set: "1" typed into each number, the account and the
+client ID and blanked again; attempts 3 → 4 → 3; channel 8 off and on in each reporting and
+restoring page (`ff` → `7f`), open/close gaining channel 1 (`08` → `09`); report areas without D
+(`0f` → `07`); reports with (un)omits (`77` → `7f`); Config 1's Use area accounts (`01`) and
+Config 2's Log acks (`10`). The keypad's names for every Config 1 and 2 flag match the table. ARC
+4's client ID is 0x0D6A, so all five share one table at 0x0D58. Each ARC's bytes read back as they
+started, and the snapshot after logging off was identical to #61. Nothing was fitted to dial out
+(the onboard digicom and every com port read "Nothing Fitted"), and no fault was raised.
 
 ## Logs and housekeeping
 

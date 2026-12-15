@@ -800,17 +800,17 @@ func TestCommsFromTheFirmware(t *testing.T) {
 			}
 		}
 	}
-	// The ARCs weren't changed at the keypad (it shows nothing but the protocol while that's
-	// Disabled), nor the com ports or encrypted ports (only read, all 00), so none of those can be
-	// written. The rest of comms was changed and set back on 2026-12-14; digi and UDL options carry a
-	// risk.
+	// The com ports and encrypted ports weren't changed at the keypad (only read, all 00), so they
+	// can't be written. The rest of comms was changed and set back on 2026-12-14, the ARCs on
+	// 2026-12-15; digi and UDL options, and the ARCs' protocol and numbers, carry a risk.
 	held := map[string]bool{"encrypted_ports": true, "com_port_1": true, "com_port_2": true, "com_port_3": true,
 		"onboard_digicom": true, "expansion_port": true}
 	risky := map[string]bool{"digi_options": true, "udl_options": true}
+	arcRisky := map[string]bool{"protocol": true, "primary_number": true, "secondary_number": true}
 	r, _ = memmap.Elite64.Resource("arcs")
 	for _, f := range r.Fields {
-		if f.Writable() {
-			t.Errorf("arcs.%s is writable", f.Key)
+		if !f.Writable() || (f.Risk != "") != arcRisky[f.Key] {
+			t.Errorf("arcs.%s: writable %v, risk %q", f.Key, f.Writable(), f.Risk)
 		}
 	}
 	r, _ = memmap.Elite64.Resource("comms")
