@@ -8,10 +8,10 @@ import (
 
 func TestParseVersion(t *testing.T) {
 	cases := []struct {
-		in         string
-		ok         bool
+		in          string
+		ok          bool
 		maj, mi, pa int
-		lang       string
+		lang        string
 	}{
 		{"V6.06.02LS1", true, 6, 6, 2, "LS1"},
 		{"V6.06.03LS1", true, 6, 6, 3, "LS1"},
