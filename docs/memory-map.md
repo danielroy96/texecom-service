@@ -526,13 +526,25 @@ its encryption flag weren't touched.
   and 2 to the type's defaults (Custom `00 00`, Guard `01 20`), so after going back to Guard
   attributes 1 needed flags 3–5 again (`1d`). The app's type write changes only the type byte.
 - The snapshot after logging off (#65) matched #63.
-- **Side effect: two system flags stay on.** With IRIS on the onboard digicom the panel logged a
+- **Side effect: two system flags stayed on.** With IRIS on the onboard digicom the panel logged a
   telephone line fault (restored 12 s later), No ATS Path (restored at logoff) and "Communication
   Port", which set system flag 39, Com 2 Fault; Crestron on com port 3 set flag 57, Com 3 Power On.
-  Both belong to the port's module state machine (0xDA618 counts missed replies and sets Com n
-  Fault after 5, clearing it only on a good reply; 0xD755A switches the port's power flag), which
-  stops once the port is Nothing fitted again, so both stay latched in RAM until the panel restarts.
-  Arming isn't affected (every area stayed ready); the keypad shows "System Alerts!".
+  Arming isn't affected (every area stayed ready); the keypad shows "System Alerts!". What clears
+  them (firmware, every write to the flag bits, 2026-12-15):
+  - Com n Fault (flags 38–40, RAM 0x16B2 bits 6–8): 0xDA618 counts missed replies, sets the flag
+    after 5 and clears it on a good reply. 0xF5B84, which applies the com port settings (at
+    startup, after a code is entered, and via 0xEB4F6 after a UDL frame on COM1–3), compares each
+    port's module in config (0x167C, 0x167D, 0x5A4E) with the one running (RAM 0x305F, 0x3296,
+    0x34CD) and, when they differ, clears that port's fault and restarts it. 0xC7652 clears all
+    three after a code is entered, but only while RAM 0x3B23 is 1 (SmartCom/modem paths). So a
+    change of the port's module clears it: setting com port 2 to Crestron and back to Nothing
+    fitted from the app (19:09, two journalled writes) cleared Com 2 Fault, and no Com 2 Power On
+    was left behind.
+  - Com n Power On (flags 55–57, RAM 0x16B4 bits 7–9): cleared only at 0xD7AF9, in the port's
+    module task (0xD755A), when a module there is working; 0xF5B84 doesn't touch it. So Com 3
+    Power On needs a power cycle (or a working module on com port 3). The flags aren't saved:
+    0xBD0CA writes a constant to config 0x1FE0, it doesn't restore them.
+  - Connect 0xE0 isn't a way out: it restarts into the firmware loader (`connect-protocol.md`).
 
 ## Logs and housekeeping
 
