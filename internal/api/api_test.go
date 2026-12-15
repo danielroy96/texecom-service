@@ -902,3 +902,30 @@ func TestUDLLoginRetriesOnce(t *testing.T) {
 		t.Errorf("%d logins, want 1 (after one unanswered challenge)", r.mem.Logins())
 	}
 }
+
+// Report codes read as the lab panel holds them, and change only once the risk is confirmed.
+func TestReportCodes(t *testing.T) {
+	r := start(t, true)
+	_, fire := r.get(t, "/v1/config/zone_reports/9")
+	if v := fire["values"].(map[string]any); v["contact_id"] != 4.0 || v["sia_alarm"] != 5.0 || v["sia_restore"] != 6.0 {
+		t.Fatalf("fire: %v", fire)
+	}
+	_, denied := r.get(t, "/v1/config/event_reports/116")
+	if v := denied["values"].(map[string]any); v["contact_id"] == 0.0 || v["sia_alarm"] == 0.0 {
+		t.Errorf("remote access denied: %v", denied)
+	}
+	patch := func(body map[string]any) (int, map[string]any) {
+		return r.call(t, "PATCH", "/v1/config/zone_reports/9", body, token)
+	}
+	if code, out := patch(map[string]any{"values": map[string]any{"contact_id": 5}}); code != 428 {
+		t.Fatalf("unconfirmed: %d %v", code, out)
+	}
+	if code, out := patch(map[string]any{"values": map[string]any{"contact_id": 5}, "confirm_risk": true}); code != 200 {
+		t.Fatalf("confirmed: %d %v", code, out)
+	}
+	var b byte
+	r.panel.Lock(func(p *fakepanel.Panel) { b = p.Mem[0x1B89] })
+	if b != 5 {
+		t.Errorf("0x1B89 = %d, want 5 (111 Smoke)", b)
+	}
+}

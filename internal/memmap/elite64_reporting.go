@@ -10,8 +10,10 @@ import "github.com/danielroy96/texecom-service/internal/connect"
 // the Elite 64; the editor reads events from 103 on out of the second tables at 0x5950 and
 // 0x5982), and checked against Wintex's Elite 64 V6 default image: every zone type's codes and
 // 106 of the first 109 events' match the defaults Wintex itself lists, the rest being codes the
-// image sets where Wintex's list has none. Not yet read back from a panel, so read-only (inferred)
-// until checked: a wrong report code would send the ARC the wrong alarm.
+// image sets where Wintex's list has none. Verified on the lab's Elite 64 (V6.06.02, 2026-12-15):
+// read back, its code tables are the defaults byte for byte, every zone type and event holds the
+// default code at the address placed here, and it programs all 117 of Wintex's events (the
+// default image stops at 109). Writable behind a risk: a wrong code sends the ARC the wrong alarm.
 //
 // Contact ID reports a restore with the same code as the alarm (its qualifier says which), so a
 // zone type has one Contact ID code for alarm and restore and one for bypass and unbypass. SIA
@@ -19,12 +21,15 @@ import "github.com/danielroy96/texecom-service/internal/connect"
 
 const (
 	reportZoneTypes = 22  // zone types 0-21, the rows of 0x1B80
-	reportEvents64  = 109 // the events the Elite 64 V6 default image programs
+	reportEvents64  = 117 // the events V6.06 programs (Wintex's longest list; the V6 default image has 109)
 	reportSpill     = 103 // events from here on live in the second tables
 )
 
+const reportRisk = "The alarm receiving centre acts on these codes: a wrong one reports a different alarm (a fire as a burglary), or none. Send a test call after changing them."
+
 func reportField(key, label, section string, opts []Option, f Field) Field {
-	f.Key, f.Label, f.Kind, f.Size, f.Status, f.Section, f.Options = key, label, Enum, 1, Inferred, section, opts
+	f.Key, f.Label, f.Kind, f.Size, f.Status, f.Section, f.Options = key, label, Enum, 1, Verified, section, opts
+	f.Risk = reportRisk
 	return f
 }
 

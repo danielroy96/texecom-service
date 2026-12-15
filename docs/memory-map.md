@@ -452,10 +452,14 @@ codes, and 106 of the first 109 events', decode to the defaults Wintex itself li
 | 0x0B90, then 0x605E | 1 × 139, then 1 × 12 | Each event's report class 0–7, the Reports bits above (priority alarm ... restores) |
 | 0x5FFA | 2 × 12 | More Contact ID codes (`07 51`...) |
 
-Wintex names up to 117 events depending on firmware level (lists of 101, 103, 108, 109 and 117);
-the V6 default image programs 109 (to ACK Received) and leaves the rest of the second tables 0xFF,
-so the map serves 109. Served as `zone_reports` and `event_reports`, read-only (inferred) until read
-back from a panel: a wrong report code sends the alarm receiving centre the wrong alarm. The code
+Wintex names up to 117 events depending on firmware level (lists of 101, 103, 108, 109 and 117).
+The V6 default image programs 109 (to ACK Received) and leaves the rest of the second tables 0xFF;
+the lab's Elite 64 (V6.06.02) programs all 117. **Verified 2026-12-15** by reading 0x1B80-0x1F6B,
+0x5950-0x599D and 0x5D1D-0x5D98 from it: both code tables are the defaults byte for byte, every zone
+type and event holds its default code at the address above (Recipe Trigger has no SIA code, as
+Wintex's list has it), and the gaps between tables (0x1BFD, 0x1C16, 0x1D1A, 0x1D4C) are 0xFF. Served
+as `zone_reports` and `event_reports`, writable behind a risk to confirm: a wrong report code sends
+the alarm receiving centre the wrong alarm. The code
 tables themselves aren't served; the options are their default contents.
 
 The menu's items, from text entry 0x4830, and their editors: Reset Digi?, Start Test Call (0xD3796),

@@ -131,10 +131,10 @@ Additive, and built in the version-aware shape from 22 so it isn't re-pinned. Pr
 - **Per-event reporting codes** — the largest Wintex-only gap. **Mapped (2026-12-13):** each zone
   type's and each event's Contact ID and SIA codes are indexes into the panel's code tables, placed
   from Wintex's report-code editor and checked against its Elite 64 V6 default image (see
-  [`memory-map.md`](memory-map.md), "Reporting codes"). Served read-only as `zone_reports` (22 zone
-  types) and `event_reports` (109 events). **Next:** read the tables back from the lab panel and
-  compare, then make them writable; then place them on the derived models (Wintex sets other
-  addresses for the 24/48, 88/168 and 640, so they're dropped there for now).
+  [`memory-map.md`](memory-map.md), "Reporting codes"). **Verified on the lab panel 2026-12-15**
+  and writable behind a risk to confirm, as `zone_reports` (22 zone types) and `event_reports` (117
+  events). **Next:** place them on the derived models (Wintex sets other addresses for the 24/48,
+  88/168 and 640, so they're dropped there for now).
 - The smaller holdouts the dashboard still can't edit.
 
 **Progress, 2026-12-13/14.** The no-touch settings (area options, system timers, system config,
