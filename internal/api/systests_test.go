@@ -9,15 +9,16 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/api"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
+	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/testutil"
 )
 
-// fastTests shortens the system tests' waits, and opens the quiet hours, for one test.
+// fastTests shortens the system tests' waits for one test.
 func fastTests(t *testing.T) {
 	t.Helper()
-	wait, every, from, to := api.TestScreenWait, api.TestCheckEvery, api.QuietFrom, api.QuietTo
-	api.TestScreenWait, api.TestCheckEvery, api.QuietFrom, api.QuietTo = 500*time.Millisecond, 100*time.Millisecond, 0, 0
-	t.Cleanup(func() { api.TestScreenWait, api.TestCheckEvery, api.QuietFrom, api.QuietTo = wait, every, from, to })
+	wait, every := api.TestScreenWait, api.TestCheckEvery
+	api.TestScreenWait, api.TestCheckEvery = 500*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { api.TestScreenWait, api.TestCheckEvery = wait, every })
 }
 
 func testing16(r *rig) (running string, menuIdle bool) {
@@ -49,7 +50,7 @@ func TestSystemTests(t *testing.T) {
 	// Zone 10 goes on soak test.
 	r.panel.Lock(func(p *fakepanel.Panel) { p.Mem[0x141+2*9] |= 0x04 })
 	code, info := r.get(t, "/v1/tests")
-	if code != 200 || info["enabled"] != true || len(info["tests"].([]any)) != 4 {
+	if code != 200 || info["enabled"] != true || len(info["tests"].([]any)) != 6 {
 		t.Fatalf("GET /v1/tests: %d %v", code, info)
 	}
 	soak := info["soak"].(map[string]any)
@@ -59,6 +60,7 @@ func TestSystemTests(t *testing.T) {
 	}
 
 	startTest := func(test string, body map[string]any) (int, map[string]any) {
+		body["method"] = "keypad"
 		return r.call(t, "POST", "/v1/tests/"+test+"/start", body, token)
 	}
 	// Refused before any key: an unknown test, a code that isn't a user's, the engineer's.
@@ -162,7 +164,7 @@ func TestSystemTestUnexpectedScreen(t *testing.T) {
 	fastTests(t)
 	r := start(t, false, "  tests: true")
 	r.panel.Lock(func(p *fakepanel.Panel) { p.NoUserMenu = true })
-	code, out := r.call(t, "POST", "/v1/tests/bell/start", map[string]any{"code": "2468"}, token)
+	code, out := r.call(t, "POST", "/v1/tests/bell/start", map[string]any{"code": "2468", "method": "keypad"}, token)
 	if code != 409 || out["code"] != "not_started" {
 		t.Fatalf("start: %d %v", code, out)
 	}
@@ -178,26 +180,6 @@ func TestSystemTestUnexpectedScreen(t *testing.T) {
 	}
 }
 
-// Loud tests aren't run in the quiet hours.
-func TestSystemTestQuietHours(t *testing.T) {
-	fastTests(t)
-	api.QuietFrom, api.QuietTo = 0, 24
-	r := start(t, false, "  tests: true")
-	if code, out := r.call(t, "POST", "/v1/tests/bell/start", map[string]any{"code": "2468"}, token); code != 409 || out["code"] != "quiet_hours" {
-		t.Errorf("bell at night: %d %v", code, out)
-	}
-	if k := connectKeys(r); len(k) != 0 {
-		t.Errorf("keys pressed: %d", len(k))
-	}
-	// The strobe isn't heard, and the speakers are indoors.
-	for _, test := range []string{"strobe", "speaker"} {
-		if code, out := r.call(t, "POST", "/v1/tests/"+test+"/start", map[string]any{"code": "2468"}, token); code != 200 {
-			t.Errorf("%s at night: %d %v", test, code, out)
-		}
-		r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token)
-	}
-}
-
 // Tests of sounders the house doesn't have aren't offered or run.
 func TestSystemTestNotFitted(t *testing.T) {
 	fastTests(t)
@@ -207,7 +189,7 @@ func TestSystemTestNotFitted(t *testing.T) {
 	for _, x := range info["tests"].([]any) {
 		keys = append(keys, x.(map[string]any)["key"].(string))
 	}
-	if !slices.Equal(keys, []string{"bell", "speaker", "walk"}) {
+	if !slices.Equal(keys, []string{"bell", "speaker", "panel_outputs", "digi_outputs", "walk"}) {
 		t.Errorf("tests offered: %v", keys)
 	}
 	for _, method := range []string{"keypad", "panel"} {
@@ -274,7 +256,126 @@ func TestSystemTestsByPanelCommand(t *testing.T) {
 	if run["result"] != "stop_failed" || !strings.Contains(run["message"].(string), "alarm") {
 		t.Errorf("run: %v", run)
 	}
-	if tests, _ := sent(); len(tests) != 3 || !slices.Equal(tests[2], []byte{2, 0}) {
+	if tests, _ := sent(); len(tests) != 3 || !slices.Equal(tests[2], []byte{2, 5}) { // the advisory volume, 6
 		t.Errorf("sent %v", tests)
+	}
+}
+
+// The speaker test plays at the volume asked for, and the stop puts the advisory volume back.
+func TestSpeakerTestVolume(t *testing.T) {
+	fastTests(t)
+	r := start(t, false, "  tests: true")
+	volume := func() (v byte) { r.panel.Lock(func(p *fakepanel.Panel) { v = p.Live[0x3907] }); return }
+	_, info := r.get(t, "/v1/tests")
+	for _, x := range info["tests"].([]any) {
+		if x := x.(map[string]any); x["key"] == "speaker" && (x["volume"] != true || x["default_volume"] != 6.0) {
+			t.Errorf("speaker: %v", x)
+		}
+	}
+	for _, bad := range []map[string]any{{"volume": 9}, {"volume": -1}, {"volume": 3, "method": "keypad"}} {
+		bad["code"] = "2468"
+		if code, _ := r.call(t, "POST", "/v1/tests/speaker/start", bad, token); code != 400 {
+			t.Errorf("%v: %d", bad, code)
+		}
+	}
+	if code, _ := r.call(t, "POST", "/v1/tests/bell/start", map[string]any{"code": "2468", "volume": 3}, token); code != 400 {
+		t.Errorf("bell with a volume: %d", code)
+	}
+	code, out := r.call(t, "POST", "/v1/tests/speaker/start", map[string]any{"code": "2468", "volume": 2}, token)
+	if code != 200 || runOf(t, out)["volume"] != 2.0 || runOf(t, out)["method"] != "panel" {
+		t.Fatalf("start: %d %v", code, out)
+	}
+	if v := volume(); v != 1 {
+		t.Errorf("volume while testing: %d", v)
+	}
+	if code, out := r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token); code != 200 || out["ok"] != true {
+		t.Fatalf("stop: %d %v", code, out)
+	}
+	if v := volume(); v != 5 {
+		t.Errorf("volume after: %d, want the advisory volume's 5", v)
+	}
+}
+
+// The output tests switch the outputs chosen, named by what they're programmed to do.
+func TestOutputTests(t *testing.T) {
+	fastTests(t)
+	r := start(t, false, "  tests: true")
+	live := func(addr int) (v byte) { r.panel.Lock(func(p *fakepanel.Panel) { v = p.Live[addr] }); return }
+	_, info := r.get(t, "/v1/tests")
+	for _, x := range info["tests"].([]any) {
+		x := x.(map[string]any)
+		if x["key"] != "panel_outputs" {
+			continue
+		}
+		outs := x["outputs"].([]any)
+		if len(outs) != 2 || outs[0].(map[string]any)["function"] != "Area: Bell SAB" || x["outside"] != true {
+			t.Errorf("panel outputs: %v", x)
+		}
+	}
+	for _, bad := range [][]int{nil, {3}, {0}, {1, 1}} {
+		if code, _ := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"code": "2468", "outputs": bad}, token); code != 400 {
+			t.Errorf("outputs %v: %d", bad, code)
+		}
+	}
+	if code, _ := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"code": "2468", "outputs": []int{1}, "method": "keypad"}, token); code != 400 {
+		t.Errorf("by the keypad: %d", code)
+	}
+	if code, _ := r.call(t, "POST", "/v1/tests/bell/start", map[string]any{"code": "2468", "outputs": []int{1}}, token); code != 400 {
+		t.Errorf("bell with outputs: %d", code)
+	}
+	code, out := r.call(t, "POST", "/v1/tests/digi_outputs/start", map[string]any{"code": "2468", "outputs": []int{8, 2}}, token)
+	if code != 200 || !slices.Equal(runOf(t, out)["outputs"].([]any), []any{2.0, 8.0}) {
+		t.Fatalf("start: %d %v", code, out)
+	}
+	if live(0x38F7) != 1 || live(0x3950) != 0x82 {
+		t.Errorf("running %#x, outputs %#x", live(0x38F7), live(0x3950))
+	}
+	if code, out := r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token); code != 200 || out["ok"] != true {
+		t.Fatalf("stop: %d %v", code, out)
+	}
+	if live(0x38F7) != 0 {
+		t.Errorf("still running: %#x", live(0x38F7))
+	}
+	var tests [][]byte
+	r.panel.Lock(func(p *fakepanel.Panel) { tests = slices.Clone(p.Tests) })
+	if !slices.EqualFunc(tests, [][]byte{{4, 0x82}, {0, 0}}, slices.Equal) {
+		t.Errorf("sent %v", tests)
+	}
+	if code, out := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"code": "2468", "outputs": []int{2}}, token); code != 200 || live(0x394F) != 2 {
+		t.Fatalf("panel output 2: %d %v %#x", code, out, live(0x394F))
+	}
+	r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token)
+}
+
+// A panel test under way when the service stopped is stopped when it starts again.
+func TestLeftoverPanelTest(t *testing.T) {
+	fastTests(t)
+	dir := t.TempDir()
+	runs, err := history.OpenTestRuns(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.SetRunning(map[string]any{"key": "speaker", "restore_volume": 5,
+		"run": map[string]any{"test": "speaker", "label": "Speaker test", "method": "panel", "running": true, "screens": []any{}}}); err != nil {
+		t.Fatal(err)
+	}
+	runs.Close()
+	rigDataDir = dir
+	t.Cleanup(func() { rigDataDir = "" })
+	// The test left the speaker quiet.
+	r := startPanel(t, func(p *fakepanel.Panel) { p.Live[0x3907] = 0 }, fastHistory, false, "  tests: true")
+	testutil.Eventually(t, 10*time.Second, "leftover stopped", func() bool {
+		_, info := r.get(t, "/v1/tests")
+		list, _ := info["runs"].([]any)
+		return len(list) == 1 && list[0].(map[string]any)["result"] == "interrupted"
+	})
+	var tests [][]byte
+	var vol byte
+	r.panel.Lock(func(p *fakepanel.Panel) { tests, vol = slices.Clone(p.Tests), p.Live[0x3907] })
+	if !slices.EqualFunc(tests, [][]byte{{0, 0}}, slices.Equal) || vol != 5 {
+		t.Errorf("sent %v, volume %d", tests, vol)
+	}
+	if again, _ := history.OpenTestRuns(dir); again.Running() != nil {
+		t.Error("the record wasn't cleared")
 	}
 }

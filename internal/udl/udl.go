@@ -15,7 +15,7 @@
 //	R addr(3) n        read live state: reply 'W' addr(3) n + data
 //	W addr(3) n data   write live state: reply ACK 06
 //	K keypad key       press a key on a virtual keypad
-//	T sub arg          the panel's own tests (bell, strobe, speaker): reply ACK 06. See TestRequest
+//	T sub arg          the panel's own tests (bell, strobe, speaker, outputs): reply ACK 06. See TestRequest
 //	H                  hang up: reply ACK 06
 //
 // Addresses are big-endian, three bytes. Config memory is 32 KB on the Elite 64 (repeating above
@@ -149,18 +149,31 @@ func WriteRequest(r Region, addr int, data []byte) []byte {
 //	               in every area (as leaving the menu does for its areas), and the output tests
 //	sub 1, arg 1   strobe: Strobe for area 1 (RAM 0x15AC)
 //	sub 1, arg 0   bell: Bell SAB for area 1 (RAM 0x15A8); any arg but 1 is the bell
-//	sub 2, arg n   speaker: Internal Alarm for area 1 (RAM 0x15C8), sound n (0-7, RAM 0x3907)
-//	sub 3, 4, 5    output tests (panel, digi, and a third set): bit patterns. Not sent
+//	sub 2, arg n   speaker: Internal Alarm for area 1 (RAM 0x15C8), at volume n (0-7: 1 to 8),
+//	               written to RAM 0x3907, the advisory volume's live copy (config 0x1078), which
+//	               indexes the speaker's volume table (0xA0250). Stopping doesn't put it back
+//	sub 3, arg m   panel outputs test: the outputs in mask m (bit 0 output 1, the bell; bit 1
+//	               output 2) are switched on directly (RAM 0x394F, 0x38F7 bit 1), whatever drives them
+//	sub 4, arg m   digi outputs test: digi outputs 1-8 (mask, RAM 0x3950, 0x38F7 bit 0)
+//	sub 5, arg m   Redcare outputs test (RAM 0x3951, 0x38F7 bit 3): signals the alarm receiving
+//	               centre's line: never sent
 //	sub 6, 7       factory tests that drive the processor's ports and reset panel state: never sent
 //	sub 8          not understood: never sent
+//
+// The panel's output refresh (0xBD93D on) copies a test's pattern to the outputs in place of
+// what their programming says while its 0x38F7 bit is set. The keypad's System Tests also tests
+// digi channels 1-16 (RAM 0x168C-D, 0x38F7 bit 4), which report to the alarm receiving centre
+// through a digi; T has no sub-code for them.
 const (
-	TestStop    = 0
-	TestBell    = 1 // arg 0 the bell, arg 1 the strobe
-	TestSpeaker = 2
+	TestStop         = 0
+	TestBell         = 1 // arg 0 the bell, arg 1 the strobe
+	TestSpeaker      = 2 // arg the volume, 0-7
+	TestPanelOutputs = 3 // arg a mask of panel outputs 1-2
+	TestDigiOutputs  = 4 // arg a mask of digi outputs 1-8
 )
 
-// TestRequest is a T request for the tests the service runs: stop, bell, strobe or speaker. It
-// refuses anything else (nothing is sent).
+// TestRequest is a T request for the tests the service runs: stop, bell, strobe, speaker, panel
+// outputs or digi outputs. It refuses anything else (nothing is sent).
 func TestRequest(sub, arg byte) ([]byte, error) {
 	ok := false
 	switch sub {
@@ -170,6 +183,10 @@ func TestRequest(sub, arg byte) ([]byte, error) {
 		ok = arg <= 1
 	case TestSpeaker:
 		ok = arg <= 7
+	case TestPanelOutputs:
+		ok = arg <= 3
+	case TestDigiOutputs:
+		ok = true
 	}
 	if !ok {
 		return nil, fmt.Errorf("udl: test %d %d is never sent", sub, arg)

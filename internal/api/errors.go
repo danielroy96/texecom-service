@@ -28,7 +28,6 @@ const (
 	CodeNotSent        = "not_sent"      // that write didn't reach the panel, so there's nothing to undo
 	CodeInUse          = "in_use"        // the new code clashes with another user's
 	CodeProtectedUser  = "protected_user"
-	CodeQuietHours     = "quiet_hours"
 	CodeRunning        = "running"      // a test is already running
 	CodeNotRunning     = "not_running"  // no test is running
 	CodeNotStarted     = "not_started"  // the test didn't start; "run" has the screens it saw

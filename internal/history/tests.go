@@ -3,6 +3,7 @@ package history
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ type TestRuns struct {
 	mu  sync.Mutex
 	f   *os.File
 	all []json.RawMessage
+	dir string
 }
 
 // MaxTestRuns is how many runs List returns.
@@ -24,7 +26,7 @@ const MaxTestRuns = 50
 
 func OpenTestRuns(dir string) (*TestRuns, error) {
 	path := filepath.Join(dir, "tests.jsonl")
-	t := &TestRuns{}
+	t := &TestRuns{dir: dir}
 	if f, err := os.Open(path); err == nil {
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 64<<10), 1<<20)
@@ -68,3 +70,34 @@ func (t *TestRuns) List() []json.RawMessage {
 }
 
 func (t *TestRuns) Close() error { return t.f.Close() }
+
+// SetRunning keeps a run that's under way, so a service that restarts can stop it: the panel's
+// own test command never stops by itself. ClearRunning forgets it once it's stopped.
+func (t *TestRuns) SetRunning(run any) error {
+	b, err := json.Marshal(run)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(t.dir, "test-running.json")
+	if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
+		return fmt.Errorf("test runs: %w", err)
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+// Running is the run SetRunning kept, or nil.
+func (t *TestRuns) Running() json.RawMessage {
+	b, err := os.ReadFile(filepath.Join(t.dir, "test-running.json"))
+	if err != nil || !json.Valid(b) {
+		return nil
+	}
+	return b
+}
+
+func (t *TestRuns) ClearRunning() error {
+	err := os.Remove(filepath.Join(t.dir, "test-running.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}

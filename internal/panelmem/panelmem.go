@@ -370,10 +370,11 @@ func (m *Memory) Invalidate() {
 }
 
 // LiveWritable are the only live (RAM) addresses the service writes, with their length: control
-// timers' state at 0x394D (memmap.Map.TimerControl), as Wintex's remote control writes it. UDL's
-// live write puts any bytes anywhere in the panel's RAM (firmware 0xEBB1C), so nothing else is
-// ever written there.
-var LiveWritable = map[int]int{0x394D: 1}
+// timers' state at 0x394D (memmap.Map.TimerControl), as Wintex's remote control writes it, and
+// the speaker's live volume at 0x3907 (memmap.PanelTestsLive.Volume), put back to the advisory
+// volume after a speaker test. UDL's live write puts any bytes anywhere in the panel's RAM
+// (firmware 0xEBB1C), so nothing else is ever written there.
+var LiveWritable = map[int]int{0x394D: 1, 0x3907: 1}
 
 // ErrLiveWrite is a live write LiveWritable doesn't allow; nothing is sent.
 var ErrLiveWrite = errors.New("live write refused")

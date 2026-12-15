@@ -208,6 +208,19 @@ type Map struct {
 	// TimerControl is the live byte holding control timers 1-4's state (bit n-1 = timer n), as
 	// the timer engine sets it and the keypad's timer menu and Wintex toggle it. 0: not known.
 	TimerControl int
+	// PanelTests is where live memory shows the panel's own tests (udl.TestRequest); nil: not
+	// known, and the service doesn't send them.
+	PanelTests *PanelTestsLive
+}
+
+// PanelTestsLive is where live memory shows the panel's own tests.
+type PanelTestsLive struct {
+	// Running has a bit set while an output test runs: OutputBits' bit 0 digi outputs, bit 1 panel
+	// outputs.
+	Running int
+	// Volume is the speaker's live volume (0-7), the advisory volume's copy: the speaker test
+	// sets it, and nothing puts it back until an area is unset or reset.
+	Volume int
 }
 
 // OutputBit is where an output's state arrives: a Connect output location, and its bit there.

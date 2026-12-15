@@ -246,6 +246,7 @@ func derive(base *Map, model, firmware string, c Caps, fam layout) *Map {
 		// (keypad lights, timer state, wired-device and wireless diagnostics) just goes quiet;
 		// callers already treat a zero address or empty table as "not known".
 		m.Display, m.KeypadLEDs, m.TimerControl = 0, 0, 0
+		m.PanelTests = nil
 		m.WiredKeypads, m.LiveProtected = nil, nil
 		m.Network, m.Ricochet = NetworkLive{}, RicochetLive{}
 	}

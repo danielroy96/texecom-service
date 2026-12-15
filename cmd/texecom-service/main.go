@@ -113,6 +113,9 @@ func main() {
 			defer keeper.Logs.Close()
 			srv.History = keeper
 			go keeper.Run(ctx)
+			if cfg.Gateway.Tests {
+				srv.StopLeftoverTests(ctx) // the panel's own tests never stop by themselves
+			}
 		}
 		go mem.Heartbeat(ctx)
 		go srv.WatchChanges(ctx)

@@ -78,12 +78,12 @@ func TestLoginBanner(t *testing.T) {
 
 // Only stop, bell, strobe and speaker go out; the factory tests (6, 7) and the rest never do.
 func TestTestRequest(t *testing.T) {
-	for _, ok := range [][2]byte{{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 7}} {
+	for _, ok := range [][2]byte{{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 7}, {3, 1}, {3, 3}, {4, 0xFF}} {
 		if req, err := TestRequest(ok[0], ok[1]); err != nil || !bytes.Equal(req, []byte{'T', ok[0], ok[1]}) {
 			t.Errorf("%v: % x %v", ok, req, err)
 		}
 	}
-	for _, bad := range [][2]byte{{0, 1}, {1, 2}, {2, 8}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}, {0x54, 0}} {
+	for _, bad := range [][2]byte{{0, 1}, {1, 2}, {2, 8}, {3, 4}, {3, 0x1F}, {5, 0}, {5, 1}, {6, 0}, {7, 0}, {8, 0}, {0x54, 0}} {
 		if req, err := TestRequest(bad[0], bad[1]); err == nil {
 			t.Errorf("%v sent: % x", bad, req)
 		}

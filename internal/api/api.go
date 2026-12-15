@@ -64,6 +64,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/codeguard"
@@ -121,8 +122,9 @@ type Server struct {
 	leds       *display.LEDReader   // the keypad's lights, read alongside the screens
 	wired      map[int]*display.Hub // the wired keypads' screens, by live memory address
 	testMu     sync.Mutex
-	testRun    *testRun  // the test running now, if any (guarded by testMu)
-	testRuns   []TestRun // recent runs, newest last, when there's no data_dir (guarded by testMu)
+	testRun    *testRun    // the test running now, if any (guarded by testMu)
+	testRuns   []TestRun   // recent runs, newest last, when there's no data_dir (guarded by testMu)
+	leftover   atomic.Bool // a panel test from before a restart is being stopped (StopLeftoverTests)
 	log        *slog.Logger
 	// Guard counts wrong panel codes given to the app (disarm, omit, tests, setting codes).
 	// New gives one kept in memory; main replaces it with one kept in data_dir that raises alerts.

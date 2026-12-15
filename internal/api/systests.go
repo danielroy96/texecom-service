@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,17 +14,31 @@ import (
 	"github.com/danielroy96/texecom-service/internal/display"
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
 // The panel's own tests from the app (alarm roadmap 16), behind gateway.tests.
 //
 //	GET  /v1/tests                what can run, what's running, recent runs, and soak test
-//	POST /v1/tests/{test}/start   {"code": "1234", "seconds": 60, "by": "<who>"}
+//	POST /v1/tests/{test}/start   {"code": "1234", "seconds": 60, "by": "<who>", "method": "panel",
+//	                              "volume": 6, "outputs": [1, 2]}
 //	POST /v1/tests/stop           {"by": "<who>"}
 //
-// Connect has no command for these (docs/connect-protocol.md), so the service runs them from the
-// user menu at the virtual keypad, as the user guide (INS555) describes: a code with System Tests,
+// The bell, strobe, speaker, panel outputs and digi outputs tests run with the panel's own test
+// command (udl.TestRequest: UDL T, as the keypad's System Tests sets the same RAM), the default
+// where the memory map knows where the panel shows them (memmap.PanelTestsLive). The checks come
+// first (the code, every area unset). A run starts once the panel shows it running
+// (the test's area flag for area 1, or its output test bit) and stops with the command's stop,
+// which the service has to send: the panel never stops it. That stop clears every area's bell,
+// strobe and speaker flags and the output tests, so it isn't sent while an area is in alarm: it
+// would silence the alarm too. The speaker test plays at a chosen volume (1-8, by default the
+// advisory volume), which the panel keeps for every advisory tone until an area is unset, so the
+// stop writes the advisory volume back. A run under way is kept on disk (history.TestRuns), and a
+// service that restarts sends the stop when it comes back.
+//
+// The walk test (and, with {"method": "keypad"}, the bell, strobe and speaker) runs from the user
+// menu at the virtual keypad, as the user guide (INS555) describes: a code with System Tests,
 // Menu, Yes for the user menu, then 4 (System Tests) or 5 (Walk Test) and Yes. Inside System
 // Tests it presses Down until the screen names the test (Bell, Strobe, Speaker), then Yes.
 //
@@ -37,12 +52,8 @@ import (
 // stops being unset. Stopping presses Menu until the keypad is back at its idle screen (the
 // banner, compared but never logged), then Reset, which the user guide uses to return.
 //
-// The bell, strobe and speaker tests can instead run with the panel's own test command
-// ({"method": "panel"}: udl.TestRequest), with no keypad. The same checks come first (the code,
-// quiet hours, every area unset). The run starts once the panel shows the test's area flag on,
-// and stops with the command's stop, which the service has to send: the panel never stops it.
-// That stop clears the bell, strobe and speaker flags in every area, so it isn't sent while an
-// area is in alarm: it would silence the alarm too.
+// The panel's Redcare outputs test (T sub-code 5) and its digi channels test (keypad only) aren't
+// offered: both signal the alarm receiving centre.
 
 // sysTest is one of the panel's tests.
 type sysTest struct {
@@ -52,8 +63,6 @@ type sysTest struct {
 	// Outside: heard or seen outside the house (bell, strobe). Loud: heard (bell, speaker).
 	Outside bool `json:"outside"`
 	Loud    bool `json:"loud"`
-	// QuietHours: refused in the quiet hours. Loud and outside: the bell. The speakers are indoors.
-	QuietHours bool `json:"quiet_hours"`
 	// Default and Max are how long it runs, in seconds.
 	Default int `json:"default_seconds"`
 	Max     int `json:"max_seconds"`
@@ -64,35 +73,46 @@ type sysTest struct {
 	Seek string `json:"-"`
 	// Flag is the area flag that shows it running, or -1 when there isn't one.
 	Flag int `json:"-"`
-	// Panel is the panel's test command for it (sub-code, argument), when it has one, and
-	// PanelFlag the area flag (area 1's) that shows it running.
-	Panel     []byte `json:"-"`
-	PanelFlag int    `json:"-"`
-	// Methods are how it can run: "keypad", and "panel" when it has Panel.
+	// Panel is the panel's test command for it (sub-code, argument), when it has one. PanelFlag
+	// is the area flag (area 1's) that shows it running, or -1: RunningBit in
+	// memmap.PanelTestsLive.Running does.
+	Panel      []byte `json:"-"`
+	PanelFlag  int    `json:"-"`
+	RunningBit byte   `json:"-"`
+	// Volume: it takes a volume, 1-8 (the speaker).
+	Volume bool `json:"volume"`
+	// Outputs: an output test, of these outputs (items of the outputs resource).
+	Outputs *outputSet `json:"-"`
+	// Methods are how it can run: "panel" when it has Panel, "keypad" when it has Item.
 	Methods []string `json:"methods"`
+}
+
+// outputSet is a run of outputs: First is the first one's item in the outputs resource.
+type outputSet struct {
+	Label        string
+	First, Count int
 }
 
 // SystemTests are the tests the app can run, in the order it lists them.
 var SystemTests = []sysTest{
-	{Key: "bell", Label: "Bell test", Outside: true, Loud: true, QuietHours: true, Default: 15, Max: 60, Item: "4", Want: "test", Seek: "bell", Flag: -1,
+	{Key: "bell", Label: "Bell test", Outside: true, Loud: true, Default: 15, Max: 60, Item: "4", Want: "test", Seek: "bell", Flag: -1,
 		Panel: []byte{udl.TestBell, 0}, PanelFlag: connect.FlagBellSAB, Methods: []string{"keypad", "panel"},
 		Help: "Sounds the external bell. It's loud and heard by the neighbours: only with you there, at a sensible time."},
 	{Key: "strobe", Label: "Strobe test", Outside: true, Default: 30, Max: 120, Item: "4", Want: "test", Seek: "strobe", Flag: -1,
 		Panel: []byte{udl.TestBell, 1}, PanelFlag: connect.FlagStrobe, Methods: []string{"keypad", "panel"},
 		Help: "Flashes the bell box's strobe. Seen from the street."},
 	{Key: "speaker", Label: "Speaker test", Loud: true, Default: 15, Max: 60, Item: "4", Want: "test", Seek: "speaker", Flag: -1,
-		Panel: []byte{udl.TestSpeaker, 0}, PanelFlag: connect.FlagInternalAlarm, Methods: []string{"keypad", "panel"},
-		Help: "Sounds the panel's loudspeakers indoors."},
+		Panel: []byte{udl.TestSpeaker, 0}, PanelFlag: connect.FlagInternalAlarm, Volume: true, Methods: []string{"keypad", "panel"},
+		Help: "Sounds the panel's loudspeakers indoors, at the volume you choose."},
+	{Key: "panel_outputs", Label: "Panel outputs test", Outside: true, Loud: true, Default: 10, Max: 60, Flag: -1,
+		Panel: []byte{udl.TestPanelOutputs, 0}, PanelFlag: -1, RunningBit: 1 << 1, Outputs: &outputSet{"Panel output", 1, 2}, Methods: []string{"panel"},
+		Help: "Switches on the panel's own outputs you choose, whatever they're programmed for. Output 1 drives the bell."},
+	{Key: "digi_outputs", Label: "Digi outputs test", Default: 30, Max: 300, Flag: -1,
+		Panel: []byte{udl.TestDigiOutputs, 0}, PanelFlag: -1, RunningBit: 1 << 0, Outputs: &outputSet{"Digi output", 3, 8}, Methods: []string{"panel"},
+		Help: "Switches on the digi outputs you choose, whatever they're programmed for: anything wired to them (a communicator, a relay) acts as if they'd triggered."},
 	{Key: "walk", Label: "Walk test", Default: 600, Max: 1800, Item: "5", Want: "walk", Flag: connect.FlagWalkTest, Methods: []string{"keypad"},
 		Help: "The panel's own walk test: each zone chimes the first time it opens, and the panel logs the start and end. The app's Walk test page does the same without the tones."},
 }
-
-// QuietHours are when tests heard outside (the bell) are refused, in the panel's time zone: from
-// QuietFrom o'clock to QuietTo.
-var (
-	QuietFrom = 21
-	QuietTo   = 8
-)
 
 // Timings for the keypad: how long a screen has to show what's expected, and how often a running
 // test is checked.
@@ -115,8 +135,10 @@ type TestRun struct {
 	Test      string       `json:"test"`
 	Label     string       `json:"label"`
 	By        string       `json:"by,omitempty"`
-	Method    string       `json:"method,omitempty"` // "panel" for the panel's test command; empty, the keypad
-	User      string       `json:"user,omitempty"`   // whose code
+	Method    string       `json:"method,omitempty"`  // "panel" for the panel's test command; empty, the keypad
+	Volume    int          `json:"volume,omitempty"`  // the speaker test's volume, 1-8
+	Outputs   []int        `json:"outputs,omitempty"` // an output test's outputs
+	User      string       `json:"user,omitempty"`    // whose code
 	Started   string       `json:"started"`
 	Ends      string       `json:"ends,omitempty"` // when it times out
 	Ended     string       `json:"ended,omitempty"`
@@ -134,6 +156,17 @@ type testRun struct {
 	idle string // the idle screen's first line (the banner): compared, never logged or served
 	stop chan string
 	done chan struct{}
+	// arg is the panel test command's argument, and restore the speaker volume (0-7) to write
+	// back once it stops, or -1.
+	arg     byte
+	restore int
+}
+
+// pendingTest is a panel test under way, as kept on disk (history.TestRuns.SetRunning).
+type pendingTest struct {
+	Run     TestRun `json:"run"`
+	Key     string  `json:"key"`
+	Restore int     `json:"restore_volume"`
 }
 
 func findTest(key string) (sysTest, bool) {
@@ -143,15 +176,6 @@ func findTest(key string) (sysTest, bool) {
 		}
 	}
 	return sysTest{}, false
-}
-
-// quiet reports whether t falls in the quiet hours.
-func quiet(t time.Time) bool {
-	h := t.Hour()
-	if QuietFrom > QuietTo {
-		return h >= QuietFrom || h < QuietTo
-	}
-	return h >= QuietFrom && h < QuietTo
 }
 
 func (s *Server) getTests(w http.ResponseWriter, r *http.Request) error {
@@ -173,9 +197,7 @@ func (s *Server) getTests(w http.ResponseWriter, r *http.Request) error {
 		runs = list
 	}
 	soak, err := s.soakStatus(ctx)
-	tests := slices.DeleteFunc(slices.Clone(SystemTests), func(t sysTest) bool { return slices.Contains(s.gw.TestsNotFitted, t.Key) })
-	out := map[string]any{"enabled": s.gw.Tests, "tests": tests, "running": running, "runs": runs,
-		"quiet_hours": map[string]int{"from": QuietFrom, "to": QuietTo}, "quiet_now": quiet(time.Now().In(s.Location))}
+	out := map[string]any{"enabled": s.gw.Tests, "tests": s.testViews(ctx), "running": running, "runs": runs}
 	if err != nil {
 		out["soak"] = map[string]any{"error": errText(err)}
 	} else {
@@ -183,6 +205,90 @@ func (s *Server) getTests(w http.ResponseWriter, r *http.Request) error {
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
+}
+
+// testView is a test as GET /v1/tests serves it: the methods this panel has, an output test's
+// outputs, and the speaker's default volume.
+type testView struct {
+	sysTest
+	Outputs       []testOutput `json:"outputs,omitempty"`
+	DefaultVolume int          `json:"default_volume,omitempty"`
+}
+
+// testOutput is one output an output test can switch: its number in the test, and what it's
+// programmed to do.
+type testOutput struct {
+	Number   int    `json:"number"`
+	Label    string `json:"label"`
+	Function string `json:"function,omitempty"`
+}
+
+// panelTests is where live memory shows the panel's own tests, or nil when it isn't known (then
+// the service doesn't send them).
+func (s *Server) panelTests() *memmap.PanelTestsLive {
+	if s.mem == nil {
+		return nil
+	}
+	m, err := s.memmap()
+	if err != nil {
+		return nil
+	}
+	return m.PanelTests
+}
+
+// methods are the ways def can run on this panel.
+func (s *Server) methods(def sysTest) []string {
+	if s.panelTests() != nil {
+		return def.Methods
+	}
+	return slices.DeleteFunc(slices.Clone(def.Methods), func(m string) bool { return m == "panel" })
+}
+
+func (s *Server) testViews(ctx context.Context) []testView {
+	out := []testView{}
+	var outputs map[int]map[string]any
+	for _, def := range SystemTests {
+		if slices.Contains(s.gw.TestsNotFitted, def.Key) {
+			continue
+		}
+		v := testView{sysTest: def}
+		v.Methods = s.methods(def)
+		if len(v.Methods) == 0 {
+			continue
+		}
+		if def.Outputs != nil {
+			if outputs == nil {
+				outputs, _ = s.configItems(ctx, "outputs")
+			}
+			for i := range def.Outputs.Count {
+				o := testOutput{Number: i + 1, Label: fmt.Sprintf("%s %d", def.Outputs.Label, i+1)}
+				o.Function, _ = outputs[def.Outputs.First+i]["function"].(string)
+				v.Outputs = append(v.Outputs, o)
+			}
+		}
+		if def.Volume {
+			if vol, err := s.advisoryVolume(ctx); err == nil {
+				v.DefaultVolume = vol + 1
+			}
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// advisoryVolume is the panel's advisory volume as the speaker's live volume holds it, 0-7.
+func (s *Server) advisoryVolume(ctx context.Context) (int, error) {
+	opts, err := s.configItems(ctx, "system_options")
+	if err != nil {
+		return 0, err
+	}
+	switch v := opts[1]["advisory_volume"].(type) {
+	case int:
+		return min(max(v-1, 0), 7), nil
+	case float64:
+		return min(max(int(v)-1, 0), 7), nil
+	}
+	return 0, errors.New("the advisory volume isn't known")
 }
 
 // soakStatus says which zones go on soak test (the On test attribute), for how long, whether
@@ -254,16 +360,50 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 		Seconds int    `json:"seconds"`
 		By      string `json:"by"`
 		Method  string `json:"method"`
+		Volume  int    `json:"volume"`
+		Outputs []int  `json:"outputs"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
-	panelMethod := body.Method == "panel"
-	if body.Method != "" && body.Method != "keypad" && !panelMethod {
+	// The panel's test command when this panel has it, else the keypad.
+	methods := s.methods(def)
+	if body.Method == "" && len(methods) > 0 {
+		body.Method = methods[0]
+		if slices.Contains(methods, "panel") {
+			body.Method = "panel"
+		}
+	}
+	if body.Method != "keypad" && body.Method != "panel" {
 		return httpError{http.StatusBadRequest, `method is "keypad" or "panel"`, nil}
 	}
-	if panelMethod && (def.Panel == nil || s.mem == nil) {
-		return httpError{http.StatusBadRequest, def.Label + " doesn't run with the panel's test command", nil}
+	if !slices.Contains(methods, body.Method) {
+		return httpError{http.StatusBadRequest, fmt.Sprintf("%s doesn't run with the %s on this panel", def.Label, map[string]string{"keypad": "keypad", "panel": "panel's test command"}[body.Method]), nil}
+	}
+	panelMethod := body.Method == "panel"
+	var arg byte
+	if panelMethod {
+		arg = def.Panel[1]
+	}
+	if body.Volume != 0 && (!def.Volume || !panelMethod) {
+		return httpError{http.StatusBadRequest, "only the speaker test, with the panel's test command, takes a volume", nil}
+	}
+	if body.Volume != 0 && (body.Volume < 1 || body.Volume > 8) {
+		return httpError{http.StatusBadRequest, "volume is 1 to 8", nil}
+	}
+	if def.Outputs == nil && len(body.Outputs) > 0 {
+		return httpError{http.StatusBadRequest, def.Label + " doesn't take outputs", nil}
+	}
+	if def.Outputs != nil {
+		if len(body.Outputs) == 0 {
+			return httpError{http.StatusBadRequest, "choose the outputs to test", nil}
+		}
+		for _, o := range body.Outputs {
+			if o < 1 || o > def.Outputs.Count || arg&(1<<(o-1)) != 0 {
+				return httpError{http.StatusBadRequest, fmt.Sprintf("outputs are 1 to %d, each once", def.Outputs.Count), nil}
+			}
+			arg |= 1 << (o - 1)
+		}
 	}
 	if !codeFormat.MatchString(body.Code) {
 		return httpError{http.StatusBadRequest, "a code is 4 to 6 digits", nil}
@@ -278,10 +418,6 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	if s.display == nil && !panelMethod {
 		return httpError{http.StatusServiceUnavailable, "the keypad's screen can't be read", nil}
 	}
-	if def.QuietHours && quiet(time.Now().In(s.Location)) {
-		return httpError{http.StatusConflict, fmt.Sprintf("%s isn't run between %02d:00 and %02d:00", strings.ToLower(def.Label), QuietFrom, QuietTo),
-			map[string]any{"code": CodeQuietHours}}
-	}
 	by := who(body.By)
 	if wait := s.Guard.Wait(); wait > 0 {
 		return lockedOut(wait)
@@ -291,6 +427,9 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	s.testMu.Unlock()
 	if busy {
 		return httpError{http.StatusConflict, "a test is already running: stop it first", map[string]any{"code": CodeRunning}}
+	}
+	if s.leftover.Load() {
+		return httpError{http.StatusConflict, "a test from before the service restarted is still being stopped", map[string]any{"code": CodeRunning}}
 	}
 	s.actionMu.Lock()
 	defer s.actionMu.Unlock()
@@ -315,12 +454,27 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	now := time.Now()
-	tr := &testRun{def: def, stop: make(chan string, 1), done: make(chan struct{}),
+	tr := &testRun{def: def, stop: make(chan string, 1), done: make(chan struct{}), arg: arg, restore: -1,
 		run: TestRun{Test: def.Key, Label: def.Label, By: by, User: user.name, Started: now.UTC().Format(time.RFC3339),
 			Running: true, Screens: []TestScreen{}}}
+	if def.Outputs != nil {
+		tr.run.Outputs = slices.Sorted(slices.Values(body.Outputs))
+	}
 	start := func() error { return s.testSequence(ctx, tr, body.Code) }
 	if panelMethod {
 		tr.run.Method = "panel"
+		if def.Volume {
+			vol, err := s.advisoryVolume(ctx)
+			if err != nil {
+				return httpError{http.StatusServiceUnavailable, "couldn't read the advisory volume, which the speaker test puts back: " + err.Error(), nil}
+			}
+			tr.restore = vol
+			tr.arg = byte(vol)
+			if body.Volume != 0 {
+				tr.arg = byte(body.Volume - 1)
+			}
+			tr.run.Volume = int(tr.arg) + 1
+		}
 		start = func() error { return s.startPanelTest(ctx, tr) }
 	} else {
 		before, err := s.display.Read(ctx)
@@ -452,14 +606,17 @@ func (s *Server) testSequence(ctx context.Context, tr *testRun, code string) err
 }
 
 // startPanelTest starts a test with the panel's test command and waits for the panel to show it
-// running.
+// running. The run is kept on disk first, so a service that restarts stops it.
 func (s *Server) startPanelTest(ctx context.Context, tr *testRun) error {
 	def := tr.def
-	if err := s.mem.Test(ctx, def.Panel[0], def.Panel[1]); err != nil {
+	if err := s.keepPending(tr); err != nil {
+		return fmt.Errorf("couldn't keep the run, so a restart could stop it: %w", err)
+	}
+	if err := s.mem.Test(ctx, def.Panel[0], tr.arg); err != nil {
 		return fmt.Errorf("the panel didn't take the test command: %w", err)
 	}
 	for deadline := time.Now().Add(TestScreenWait); ; {
-		if f, err := s.panel.AreaFlagsNow(ctx, link.High); err == nil && f.Complete() && f.Has(def.PanelFlag, 1) {
+		if on, err := s.panelTestOn(ctx, def); err == nil && on {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -469,9 +626,59 @@ func (s *Server) startPanelTest(ctx context.Context, tr *testRun) error {
 	}
 }
 
-// stopPanelTest stops a test the panel's test command started and checks the panel shows it
-// stopped. While an area is in alarm it sends nothing: the stop would silence that alarm's bell.
+// panelTestOn reports whether the panel shows def running: its area flag for area 1, or its
+// output test bit.
+func (s *Server) panelTestOn(ctx context.Context, def sysTest) (bool, error) {
+	if def.PanelFlag >= 0 {
+		f, err := s.panel.AreaFlagsNow(ctx, link.High)
+		if err != nil {
+			return false, err
+		}
+		if !f.Complete() {
+			return false, errors.New("the area flags weren't all read")
+		}
+		return f.Has(def.PanelFlag, 1), nil
+	}
+	live := s.panelTests()
+	if live == nil {
+		return false, errors.New("where the panel shows its tests isn't known")
+	}
+	b, err := s.mem.ReadRaw(ctx, link.High, udl.Live, live.Running, 1)
+	if err != nil {
+		return false, err
+	}
+	return b[0]&def.RunningBit != 0, nil
+}
+
+// keepPending keeps a panel test on disk while it runs (history.TestRuns.SetRunning).
+func (s *Server) keepPending(tr *testRun) error {
+	if s.History == nil || s.History.Tests == nil {
+		return nil
+	}
+	return s.History.Tests.SetRunning(pendingTest{Run: tr.run, Key: tr.def.Key, Restore: tr.restore})
+}
+
+func (s *Server) forgetPending() {
+	if s.History == nil || s.History.Tests == nil {
+		return
+	}
+	if err := s.History.Tests.ClearRunning(); err != nil {
+		s.log.Warn("couldn't forget the panel test under way", "err", err)
+	}
+}
+
+// stopPanelTest stops a test the panel's test command started, checks the panel shows it
+// stopped, and puts the speaker's volume back. While an area is in alarm it sends nothing: the
+// stop would silence that alarm's bell.
 func (s *Server) stopPanelTest(tr *testRun) (bool, string) {
+	ok, why := s.sendPanelStop(tr.def, tr.restore)
+	if ok {
+		s.forgetPending()
+	}
+	return ok, why
+}
+
+func (s *Server) sendPanelStop(def sysTest, restore int) (bool, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if f, err := s.panel.AreaFlagsNow(ctx, link.High); err != nil || !f.Complete() {
@@ -483,15 +690,66 @@ func (s *Server) stopPanelTest(tr *testRun) (bool, string) {
 		return false, "the panel didn't take the stop: " + err.Error()
 	}
 	for deadline := time.Now().Add(TestScreenWait); ; {
-		f, err := s.panel.AreaFlagsNow(ctx, link.High)
-		if err == nil && f.Complete() && !f.AnyArea(tr.def.PanelFlag) {
-			return true, ""
+		if on, err := s.panelTestOn(ctx, def); err == nil && !on {
+			break
 		}
 		if time.Now().After(deadline) {
 			return false, "the panel still shows the test running: stop it at the keypad (System Tests)"
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
+	if live := s.panelTests(); restore >= 0 && live != nil {
+		if err := s.mem.WriteLive(ctx, live.Volume, []byte{byte(restore)}); err != nil {
+			return false, "stopped, but the speaker's volume wasn't put back (" + err.Error() + "): unsetting an area puts it back"
+		}
+	}
+	return true, ""
+}
+
+// StopLeftoverTests stops a panel test that was under way when the service last stopped: the
+// panel never stops it by itself. Tests can't start until it's done.
+func (s *Server) StopLeftoverTests(ctx context.Context) {
+	if s.History == nil || s.History.Tests == nil {
+		return
+	}
+	raw := s.History.Tests.Running()
+	if raw == nil {
+		return
+	}
+	var p pendingTest
+	def, ok := sysTest{}, false
+	if json.Unmarshal(raw, &p) == nil {
+		def, ok = findTest(p.Key)
+	}
+	if !ok || def.Panel == nil {
+		s.log.Warn("forgetting a panel test record that can't be read")
+		s.forgetPending()
+		return
+	}
+	s.leftover.Store(true)
+	go func() {
+		defer s.leftover.Store(false)
+		for {
+			s.actionMu.Lock()
+			stopped, why := s.sendPanelStop(def, p.Restore)
+			s.actionMu.Unlock()
+			if stopped {
+				break
+			}
+			s.log.Warn("couldn't stop the panel test left from before the restart yet", "test", def.Key, "why", why)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+		}
+		run := p.Run
+		run.Running, run.Result, run.Ended = false, "interrupted", time.Now().UTC().Format(time.RFC3339)
+		run.Message = "the service restarted during the test, and stopped it when it came back"
+		s.keepRun(run)
+		s.forgetPending()
+		s.log.Info("stopped a panel test left from before the restart", "test", def.Key)
+	}()
 }
 
 // endTest ends a run, by its method, reporting whether it's over.

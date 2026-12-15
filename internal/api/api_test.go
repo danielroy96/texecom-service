@@ -37,6 +37,10 @@ type rig struct {
 	broker *testutil.Broker
 }
 
+// rigDataDir, when set, is the data_dir of the next rig with history (startWith): a test can leave
+// something there first.
+var rigDataDir string
+
 // memTiming is the rig's UDL timing; a test may change it before start and put it back after.
 var memTiming = panelmem.Timing{Heartbeat: 100 * time.Millisecond, Hold: time.Minute, LoginBackoff: time.Minute, BusyWait: time.Minute}
 
@@ -89,12 +93,19 @@ gateway:
 	ctx, cancel := context.WithCancel(context.Background())
 	var keeper *history.Keeper
 	if hist != nil {
-		keeper, err = history.Open(t.TempDir(), svc, mem, cfg.Gateway.Protected, *hist)
+		dir := rigDataDir
+		if dir == "" {
+			dir = t.TempDir()
+		}
+		keeper, err = history.Open(dir, svc, mem, cfg.Gateway.Protected, *hist)
 		if err != nil {
 			t.Fatal(err)
 		}
 		srv.History = keeper
 		go keeper.Run(ctx)
+		if cfg.Gateway.Tests { // as main does
+			srv.StopLeftoverTests(ctx)
+		}
 	}
 	activity, err := history.OpenActivity("")
 	if err != nil {

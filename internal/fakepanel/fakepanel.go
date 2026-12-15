@@ -98,7 +98,8 @@ type Panel struct {
 	// ArmTypes are the arm types (Connect ARM_AREAS' first byte) received, in order.
 	ArmTypes []byte
 	// PanelTests are the area-1 flags the UDL test command (udl.TestRequest) has set: area flag
-	// number to on. Tests are the T requests received, in order.
+	// number to on. Tests are the T requests received, in order. The output tests and the
+	// speaker's volume are in Live, at the Elite 64's addresses (memmap.PanelTestsLive).
 	PanelTests map[int]bool
 	Tests      [][]byte
 	// Omitted are zones omitted at the (virtual) keypad: their state has the omit bit (0x20).
@@ -158,6 +159,7 @@ func New(password string) *Panel {
 		Now: time.Now, Zone: time.UTC, log: slog.With("component", "fake-panel")}
 	p.ricochetLive()
 	p.networkLive()
+	p.Live[0x3907] = p.Mem[0x1078] & 7 // the speaker's live volume: the advisory volume
 	return p
 }
 
@@ -808,12 +810,20 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 		switch {
 		case rest[0] == udl.TestStop:
 			clear(p.PanelTests)
+			p.Live[0x38F7] &^= 0x0B
 		case rest[0] == udl.TestBell && rest[1] == 1:
 			p.PanelTests[connect.FlagStrobe] = true
 		case rest[0] == udl.TestBell:
 			p.PanelTests[connect.FlagBellSAB] = true
 		case rest[0] == udl.TestSpeaker:
 			p.PanelTests[connect.FlagInternalAlarm] = true
+			p.Live[0x3907] = rest[1] & 7
+		case rest[0] == udl.TestPanelOutputs:
+			p.Live[0x38F7] |= 2
+			p.Live[0x394F] = rest[1] & 0x1F
+		case rest[0] == udl.TestDigiOutputs:
+			p.Live[0x38F7] |= 1
+			p.Live[0x3950] = rest[1]
 		default:
 			reply(connect.NAK)
 			return
