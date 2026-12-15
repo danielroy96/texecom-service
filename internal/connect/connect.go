@@ -145,6 +145,7 @@ const (
 	FlagChimeEnabled  = 39 // chime is on: the Chime key toggles it (firmware 0xC0A22, RAM 0x15BE)
 	FlagOnTest        = 42 // zones in the area are on soak test
 	FlagTestFail      = 43 // a zone on soak test has activated
+	FlagInternalAlarm = 44 // the panel's speakers sound an alarm; the speaker test sets it too
 )
 
 const UserNameLength = 8

@@ -253,6 +253,28 @@ func (m *Memory) Key(ctx context.Context, keypad, code byte) error {
 	return nil
 }
 
+// Test sends the panel's test command (udl.TestRequest: stop, bell, strobe or speaker). The panel
+// answers with an ACK.
+func (m *Memory) Test(ctx context.Context, sub, arg byte) error {
+	req, err := udl.TestRequest(sub, arg)
+	if err != nil {
+		return err
+	}
+	l, err := m.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	reply, err := l.UDL(ctx, link.High, req, 0)
+	if err != nil {
+		m.forget(l)
+		return err
+	}
+	if len(reply) != 1 || reply[0] != udl.ACK {
+		return fmt.Errorf("%w: test %d %d: % x", ErrNotAcked, sub, arg, reply[:min(4, len(reply))])
+	}
+	return nil
+}
+
 func (m *Memory) ReadRaw(ctx context.Context, p link.Priority, r udl.Region, addr, length int) ([]byte, error) {
 	out := make([]byte, 0, length)
 	for _, c := range udl.Chunks(addr, length, udl.MaxChunk) {

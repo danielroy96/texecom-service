@@ -13,6 +13,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/display"
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
 // The panel's own tests from the app (alarm roadmap 16), behind gateway.tests.
@@ -35,6 +36,13 @@ import (
 // A run stops when asked, when its time is up (default and most per test), or when any area
 // stops being unset. Stopping presses Menu until the keypad is back at its idle screen (the
 // banner, compared but never logged), then Reset, which the user guide uses to return.
+//
+// The bell, strobe and speaker tests can instead run with the panel's own test command
+// ({"method": "panel"}: udl.TestRequest), with no keypad. The same checks come first (the code,
+// quiet hours, every area unset). The run starts once the panel shows the test's area flag on,
+// and stops with the command's stop, which the service has to send: the panel never stops it.
+// That stop clears the bell, strobe and speaker flags in every area, so it isn't sent while an
+// area is in alarm: it would silence the alarm too.
 
 // sysTest is one of the panel's tests.
 type sysTest struct {
@@ -55,17 +63,26 @@ type sysTest struct {
 	Seek string `json:"-"`
 	// Flag is the area flag that shows it running, or -1 when there isn't one.
 	Flag int `json:"-"`
+	// Panel is the panel's test command for it (sub-code, argument), when it has one, and
+	// PanelFlag the area flag (area 1's) that shows it running.
+	Panel     []byte `json:"-"`
+	PanelFlag int    `json:"-"`
+	// Methods are how it can run: "keypad", and "panel" when it has Panel.
+	Methods []string `json:"methods"`
 }
 
 // SystemTests are the tests the app can run, in the order it lists them.
 var SystemTests = []sysTest{
 	{Key: "bell", Label: "Bell test", Outside: true, Loud: true, Default: 15, Max: 60, Item: "4", Want: "test", Seek: "bell", Flag: -1,
+		Panel: []byte{udl.TestBell, 0}, PanelFlag: connect.FlagBellSAB, Methods: []string{"keypad", "panel"},
 		Help: "Sounds the external bell. It's loud and heard by the neighbours: only with you there, at a sensible time."},
 	{Key: "strobe", Label: "Strobe test", Outside: true, Default: 30, Max: 120, Item: "4", Want: "test", Seek: "strobe", Flag: -1,
+		Panel: []byte{udl.TestBell, 1}, PanelFlag: connect.FlagStrobe, Methods: []string{"keypad", "panel"},
 		Help: "Flashes the bell box's strobe. Seen from the street."},
 	{Key: "speaker", Label: "Speaker test", Loud: true, Default: 15, Max: 60, Item: "4", Want: "test", Seek: "speaker", Flag: -1,
+		Panel: []byte{udl.TestSpeaker, 0}, PanelFlag: connect.FlagInternalAlarm, Methods: []string{"keypad", "panel"},
 		Help: "Sounds the panel's loudspeakers indoors."},
-	{Key: "walk", Label: "Walk test", Default: 600, Max: 1800, Item: "5", Want: "walk", Flag: connect.FlagWalkTest,
+	{Key: "walk", Label: "Walk test", Default: 600, Max: 1800, Item: "5", Want: "walk", Flag: connect.FlagWalkTest, Methods: []string{"keypad"},
 		Help: "The panel's own walk test: each zone chimes the first time it opens, and the panel logs the start and end. The app's Walk test page does the same without the tones."},
 }
 
@@ -97,7 +114,8 @@ type TestRun struct {
 	Test      string       `json:"test"`
 	Label     string       `json:"label"`
 	By        string       `json:"by,omitempty"`
-	User      string       `json:"user,omitempty"` // whose code
+	Method    string       `json:"method,omitempty"` // "panel" for the panel's test command; empty, the keypad
+	User      string       `json:"user,omitempty"`   // whose code
 	Started   string       `json:"started"`
 	Ends      string       `json:"ends,omitempty"` // when it times out
 	Ended     string       `json:"ended,omitempty"`
@@ -230,9 +248,17 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 		Code    string `json:"code"`
 		Seconds int    `json:"seconds"`
 		By      string `json:"by"`
+		Method  string `json:"method"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
+	}
+	panelMethod := body.Method == "panel"
+	if body.Method != "" && body.Method != "keypad" && !panelMethod {
+		return httpError{http.StatusBadRequest, `method is "keypad" or "panel"`, nil}
+	}
+	if panelMethod && (def.Panel == nil || s.mem == nil) {
+		return httpError{http.StatusBadRequest, def.Label + " doesn't run with the panel's test command", nil}
 	}
 	if !codeFormat.MatchString(body.Code) {
 		return httpError{http.StatusBadRequest, "a code is 4 to 6 digits", nil}
@@ -244,7 +270,7 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	if seconds < 5 || seconds > def.Max {
 		return httpError{http.StatusBadRequest, fmt.Sprintf("seconds must be 5 to %d", def.Max), nil}
 	}
-	if s.display == nil {
+	if s.display == nil && !panelMethod {
 		return httpError{http.StatusServiceUnavailable, "the keypad's screen can't be read", nil}
 	}
 	if def.Loud && quiet(time.Now().In(s.Location)) {
@@ -287,19 +313,27 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	tr := &testRun{def: def, stop: make(chan string, 1), done: make(chan struct{}),
 		run: TestRun{Test: def.Key, Label: def.Label, By: by, User: user.name, Started: now.UTC().Format(time.RFC3339),
 			Running: true, Screens: []TestScreen{}}}
-	before, err := s.display.Read(ctx)
-	if err != nil {
-		return httpError{http.StatusServiceUnavailable, "couldn't read the keypad's screen: " + err.Error(), nil}
+	start := func() error { return s.testSequence(ctx, tr, body.Code) }
+	if panelMethod {
+		tr.run.Method = "panel"
+		start = func() error { return s.startPanelTest(ctx, tr) }
+	} else {
+		before, err := s.display.Read(ctx)
+		if err != nil {
+			return httpError{http.StatusServiceUnavailable, "couldn't read the keypad's screen: " + err.Error(), nil}
+		}
+		tr.idle = before.Lines[0]
 	}
-	tr.idle = before.Lines[0]
 
-	if err := s.testSequence(ctx, tr, body.Code); err != nil {
+	if err := start(); err != nil {
 		tr.run.Running = false
 		tr.run.Result = "not_started"
 		tr.run.Message = err.Error()
-		left := s.leaveTestMenu(tr)
+		left := s.endTest(tr)
 		tr.run.Ended = time.Now().UTC().Format(time.RFC3339)
-		if !left {
+		if !left && panelMethod {
+			tr.run.Message += "; the stop wasn't confirmed: check the test isn't still running"
+		} else if !left {
 			tr.run.Message += "; the keypad didn't go back to its idle screen"
 		}
 		s.keepRun(tr.run)
@@ -315,7 +349,7 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	s.testMu.Lock()
 	s.testRun = tr
 	s.testMu.Unlock()
-	s.log.Info("test started from the app", "test", def.Key, "seconds", seconds, "user", user.number, "user_name", user.name, "by", by)
+	s.log.Info("test started from the app", "test", def.Key, "method", body.Method, "seconds", seconds, "user", user.number, "user_name", user.name, "by", by)
 	go s.watchTest(tr, now.Add(time.Duration(seconds)*time.Second))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "run": tr.run})
 	return nil
@@ -410,6 +444,61 @@ func (s *Server) testSequence(ctx context.Context, tr *testRun, code string) err
 		}
 	}
 	return nil
+}
+
+// startPanelTest starts a test with the panel's test command and waits for the panel to show it
+// running.
+func (s *Server) startPanelTest(ctx context.Context, tr *testRun) error {
+	def := tr.def
+	if err := s.mem.Test(ctx, def.Panel[0], def.Panel[1]); err != nil {
+		return fmt.Errorf("the panel didn't take the test command: %w", err)
+	}
+	for deadline := time.Now().Add(TestScreenWait); ; {
+		if f, err := s.panel.AreaFlagsNow(ctx, link.High); err == nil && f.Complete() && f.Has(def.PanelFlag, 1) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w: the panel didn't report the %s running", errTestStep, strings.ToLower(def.Label))
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// stopPanelTest stops a test the panel's test command started and checks the panel shows it
+// stopped. While an area is in alarm it sends nothing: the stop would silence that alarm's bell.
+func (s *Server) stopPanelTest(tr *testRun) (bool, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if f, err := s.panel.AreaFlagsNow(ctx, link.High); err != nil || !f.Complete() {
+		return false, "couldn't read the area flags, so the test wasn't stopped: stop it at the keypad (System Tests)"
+	} else if f.AnyArea(connect.FlagAlarm) {
+		return false, "an alarm started, so the test wasn't stopped (that would silence the alarm too): stop it at the keypad (System Tests) once the alarm is dealt with"
+	}
+	if err := s.mem.Test(ctx, udl.TestStop, 0); err != nil {
+		return false, "the panel didn't take the stop: " + err.Error()
+	}
+	for deadline := time.Now().Add(TestScreenWait); ; {
+		f, err := s.panel.AreaFlagsNow(ctx, link.High)
+		if err == nil && f.Complete() && !f.AnyArea(tr.def.PanelFlag) {
+			return true, ""
+		}
+		if time.Now().After(deadline) {
+			return false, "the panel still shows the test running: stop it at the keypad (System Tests)"
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// endTest ends a run, by its method, reporting whether it's over.
+func (s *Server) endTest(tr *testRun) bool {
+	if tr.run.Method == "panel" {
+		ok, why := s.stopPanelTest(tr)
+		if !ok {
+			s.log.Warn("panel test not stopped", "test", tr.def.Key, "why", why)
+		}
+		return ok
+	}
+	return s.leaveTestMenu(tr)
 }
 
 // contains matches a screen (lower case) holding s.
@@ -514,8 +603,14 @@ func (s *Server) watchTest(tr *testRun, ends time.Time) {
 		}
 	}
 	s.actionMu.Lock()
-	ok := s.leaveTestMenu(tr)
-	if ok && tr.def.Flag >= 0 {
+	ok, why := true, ""
+	if tr.run.Method == "panel" {
+		ok, why = s.stopPanelTest(tr)
+	} else {
+		ok = s.leaveTestMenu(tr)
+		why = "the keypad didn't go back to its idle screen: check the keypad"
+	}
+	if ok && tr.run.Method == "" && tr.def.Flag >= 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		for deadline := time.Now().Add(TestScreenWait); ; {
 			f, err := s.panel.AreaFlagsNow(ctx, link.High)
@@ -538,7 +633,7 @@ func (s *Server) watchTest(tr *testRun, ends time.Time) {
 	tr.run.Ended = time.Now().UTC().Format(time.RFC3339)
 	if !ok {
 		tr.run.Result = "stop_failed"
-		tr.run.Message = "the keypad didn't go back to its idle screen: check the keypad (" + result + ")"
+		tr.run.Message = why + " (" + result + ")"
 	}
 	s.testRun = nil
 	s.testMu.Unlock()

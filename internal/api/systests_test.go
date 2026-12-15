@@ -194,3 +194,62 @@ func TestSystemTestQuietHours(t *testing.T) {
 	}
 	r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token)
 }
+
+// The bell, strobe and speaker tests with the panel's test command: no keys, the area flag
+// confirms it, and the stop isn't sent while an area is in alarm.
+func TestSystemTestsByPanelCommand(t *testing.T) {
+	fastTests(t)
+	r := start(t, false, "  tests: true")
+	startTest := func(test string, body map[string]any) (int, map[string]any) {
+		return r.call(t, "POST", "/v1/tests/"+test+"/start", body, token)
+	}
+	sent := func() (tests [][]byte, keys int) {
+		r.panel.Lock(func(p *fakepanel.Panel) { tests, keys = slices.Clone(p.Tests), len(p.Keys)+len(p.ConnectKeys) })
+		return
+	}
+	if code, _ := startTest("walk", map[string]any{"code": "2468", "method": "panel"}); code != 400 {
+		t.Errorf("walk by the panel's command: %d", code)
+	}
+	if code, _ := startTest("strobe", map[string]any{"code": "2468", "method": "radio"}); code != 400 {
+		t.Errorf("unknown method: %d", code)
+	}
+	if code, out := startTest("strobe", map[string]any{"code": "1111", "method": "panel"}); code != 403 || out["code"] != "wrong_code" {
+		t.Errorf("wrong code: %d %v", code, out)
+	}
+	if tests, _ := sent(); len(tests) != 0 {
+		t.Fatalf("sent before the checks passed: %v", tests)
+	}
+
+	code, out := startTest("strobe", map[string]any{"code": "2468", "method": "panel", "by": "Dan"})
+	if code != 200 || runOf(t, out)["method"] != "panel" {
+		t.Fatalf("start strobe: %d %v", code, out)
+	}
+	if tests, keys := sent(); !slices.EqualFunc(tests, [][]byte{{1, 1}}, slices.Equal) || keys != 0 {
+		t.Errorf("sent %v and %d keys", tests, keys)
+	}
+	code, out = r.call(t, "POST", "/v1/tests/stop", map[string]any{"by": "Dan"}, token)
+	if code != 200 || runOf(t, out)["result"] != "stopped" {
+		t.Fatalf("stop: %d %v", code, out)
+	}
+	if tests, _ := sent(); len(tests) != 2 || !slices.Equal(tests[1], []byte{0, 0}) {
+		t.Errorf("sent %v", tests)
+	}
+
+	// An alarm stops the run, but not the test: the stop would silence the alarm.
+	if code, out := startTest("speaker", map[string]any{"code": "2468", "method": "panel"}); code != 200 {
+		t.Fatalf("start speaker: %d %v", code, out)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Alarm = true })
+	testutil.Eventually(t, 10*time.Second, "run ended", func() bool {
+		_, info := r.get(t, "/v1/tests")
+		return info["running"] == nil
+	})
+	_, info := r.get(t, "/v1/tests")
+	run := info["runs"].([]any)[0].(map[string]any)
+	if run["result"] != "stop_failed" || !strings.Contains(run["message"].(string), "alarm") {
+		t.Errorf("run: %v", run)
+	}
+	if tests, _ := sent(); len(tests) != 3 || !slices.Equal(tests[2], []byte{2, 0}) {
+		t.Errorf("sent %v", tests)
+	}
+}

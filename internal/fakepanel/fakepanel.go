@@ -97,6 +97,10 @@ type Panel struct {
 	ExitDelay time.Duration
 	// ArmTypes are the arm types (Connect ARM_AREAS' first byte) received, in order.
 	ArmTypes []byte
+	// PanelTests are the area-1 flags the UDL test command (udl.TestRequest) has set: area flag
+	// number to on. Tests are the T requests received, in order.
+	PanelTests map[int]bool
+	Tests      [][]byte
 	// Omitted are zones omitted at the (virtual) keypad: their state has the omit bit (0x20).
 	Omitted map[int]bool
 	// Outputs are the output locations' states (Connect OUTPUT messages), by location.
@@ -322,6 +326,11 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 			flags[connect.FlagWalkTest] = 1
 		}
 		flags[connect.FlagChimeEnabled] = p.Chime
+		for f, on := range p.PanelTests {
+			if on {
+				flags[f] |= 1
+			}
+		}
 		reply(flags[body[0]:min(int(body[0])+int(body[1]), len(flags))]...)
 	case connect.CmdGetSystemPower:
 		reply(p.Power...)
@@ -791,6 +800,25 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 		p.KeyPads = append(p.KeyPads, rest[0])
 		p.keyAt = time.Now()
 		reply(connect.ACK)
+	case cmd == udl.Test && len(rest) == 2:
+		p.Tests = append(p.Tests, slices.Clone(rest))
+		if p.PanelTests == nil {
+			p.PanelTests = map[int]bool{}
+		}
+		switch {
+		case rest[0] == udl.TestStop:
+			clear(p.PanelTests)
+		case rest[0] == udl.TestBell && rest[1] == 1:
+			p.PanelTests[connect.FlagStrobe] = true
+		case rest[0] == udl.TestBell:
+			p.PanelTests[connect.FlagBellSAB] = true
+		case rest[0] == udl.TestSpeaker:
+			p.PanelTests[connect.FlagInternalAlarm] = true
+		default:
+			reply(connect.NAK)
+			return
+		}
+		reply(udl.ACK)
 	case (cmd == 'O' || cmd == 'R') && len(rest) == 4:
 		addr, n := int(rest[0])<<16|int(rest[1])<<8|int(rest[2]), int(rest[3])
 		mem, letter := p.Mem, byte('I')

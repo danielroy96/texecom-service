@@ -14,7 +14,8 @@
 //	I addr(3) n data   write config bytes: reply ACK 06
 //	R addr(3) n        read live state: reply 'W' addr(3) n + data
 //	W addr(3) n data   write live state: reply ACK 06
-//	K keypad key       press a key on a virtual keypad (not used yet)
+//	K keypad key       press a key on a virtual keypad
+//	T sub arg          the panel's own tests (bell, strobe, speaker): reply ACK 06. See TestRequest
 //	H                  hang up: reply ACK 06
 //
 // Addresses are big-endian, three bytes. Config memory is 32 KB on the Elite 64 (repeating above
@@ -37,6 +38,7 @@ const (
 	Key       = 'K' // a keypress on Wintex's virtual keypad: K 01 <key>, answered with an ACK
 	Heartbeat = 'P'
 	Hangup    = 'H'
+	Test      = 'T' // the panel's test command: see TestRequest
 
 	MaxChunk      = 240     // bytes per read or write. The panel took 248; Wintex uses 64
 	ConfigSize    = 0x8000  // the Elite 64's config memory, when the model isn't known
@@ -135,6 +137,44 @@ func WriteRequest(r Region, addr int, data []byte) []byte {
 		panic(fmt.Sprintf("udl: bad write %s %d", r, len(data)))
 	}
 	return append(append(append([]byte{write}, address(addr)...), byte(len(data))), data...)
+}
+
+// The panel's test command, T <sub> <arg>, read from the firmware (V6.06.03, handler 0xEBE28 in
+// the UDL dispatcher 0xEB4F6; 2026-12-15). Wintex doesn't send it. It works only once logged in,
+// and checks nothing else: not whether an area is set, nor engineer mode. It sets the same area
+// flags as System Tests in the keypad's user menu (0xD2120), but always area 1's bit, and nothing
+// stops a test it starts but another T with sub 0. Nothing is logged.
+//
+//	sub 0          stop: clears Bell SAB (area flag 28), Strobe (30) and Internal Alarm (44)
+//	               in every area (as leaving the menu does for its areas), and the output tests
+//	sub 1, arg 1   strobe: Strobe for area 1 (RAM 0x15AC)
+//	sub 1, arg 0   bell: Bell SAB for area 1 (RAM 0x15A8); any arg but 1 is the bell
+//	sub 2, arg n   speaker: Internal Alarm for area 1 (RAM 0x15C8), sound n (0-7, RAM 0x3907)
+//	sub 3, 4, 5    output tests (panel, digi, and a third set): bit patterns. Not sent
+//	sub 6, 7       factory tests that drive the processor's ports and reset panel state: never sent
+//	sub 8          not understood: never sent
+const (
+	TestStop    = 0
+	TestBell    = 1 // arg 0 the bell, arg 1 the strobe
+	TestSpeaker = 2
+)
+
+// TestRequest is a T request for the tests the service runs: stop, bell, strobe or speaker. It
+// refuses anything else (nothing is sent).
+func TestRequest(sub, arg byte) ([]byte, error) {
+	ok := false
+	switch sub {
+	case TestStop:
+		ok = arg == 0
+	case TestBell:
+		ok = arg <= 1
+	case TestSpeaker:
+		ok = arg <= 7
+	}
+	if !ok {
+		return nil, fmt.Errorf("udl: test %d %d is never sent", sub, arg)
+	}
+	return []byte{Test, sub, arg}, nil
 }
 
 // ReadData checks a read reply against its request and returns the data.
