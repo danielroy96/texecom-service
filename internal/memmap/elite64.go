@@ -542,6 +542,9 @@ func areas(n int) []Option {
 	out := make([]Option, n)
 	for i := range n {
 		out[i] = Option{i + 1, string(rune('A' + i))}
+		if i >= 26 { // the Elite 640's 64 areas: past Z, by number
+			out[i].Label = strconv.Itoa(i + 1)
+		}
 	}
 	return out
 }
