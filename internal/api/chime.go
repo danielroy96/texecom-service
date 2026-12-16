@@ -66,8 +66,11 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 	if body.On == nil {
 		return httpError{http.StatusBadRequest, `say "on": true or false`, nil}
 	}
-	s.actionMu.Lock()
-	defer s.actionMu.Unlock()
+	release, err := s.actions.try(r.Context(), "changing chime", ActionWait)
+	if err != nil {
+		return err
+	}
+	defer release()
 	ctx := r.Context()
 	if idle, err := s.panel.PanelIdle(ctx); err != nil {
 		return err

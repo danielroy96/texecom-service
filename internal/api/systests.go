@@ -357,8 +357,11 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	if s.leftover.Load() {
 		return httpError{http.StatusConflict, "a test from before the service restarted is still being stopped", map[string]any{"code": CodeRunning}}
 	}
-	s.actionMu.Lock()
-	defer s.actionMu.Unlock()
+	release, err := s.actions.try(r.Context(), "starting a test", ActionWait)
+	if err != nil {
+		return err
+	}
+	defer release()
 	// Again under the action lock: another start may have got in since.
 	s.testMu.Lock()
 	busy = s.testRun != nil
@@ -544,9 +547,9 @@ func (s *Server) StopLeftoverTests(ctx context.Context) {
 	go func() {
 		defer s.leftover.Store(false)
 		for {
-			s.actionMu.Lock()
+			release := s.actions.lock("stopping a test")
 			stopped, why := s.sendPanelStop(def, p.Restore)
-			s.actionMu.Unlock()
+			release()
 			if stopped {
 				break
 			}
@@ -590,9 +593,9 @@ func (s *Server) watchTest(tr *testRun, ends time.Time) {
 			}
 		}
 	}
-	s.actionMu.Lock()
+	release := s.actions.lock("stopping a test")
 	ok, why := s.stopPanelTest(tr)
-	s.actionMu.Unlock()
+	release()
 	s.testMu.Lock()
 	tr.run.Running = false
 	tr.run.Result = result

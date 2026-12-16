@@ -66,8 +66,11 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 		if wait := s.Guard.Wait(); wait > 0 {
 			return lockedOut(wait)
 		}
-		s.actionMu.Lock()
-		defer s.actionMu.Unlock()
+		release, err := s.actions.try(r.Context(), "omitting a zone", ActionWait)
+		if err != nil {
+			return err
+		}
+		defer release()
 		ctx := r.Context()
 
 		var areas []int

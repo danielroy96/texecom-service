@@ -80,10 +80,11 @@ func (s *Server) keypadMessage(w http.ResponseWriter, r *http.Request) error {
 	} else if body.Text != "" {
 		return httpError{http.StatusBadRequest, "clear or text, not both", nil}
 	}
-	if !s.actionMu.TryLock() {
-		return errBusy
+	release, err := s.actions.try(r.Context(), "showing a message", 0)
+	if err != nil {
+		return err
 	}
-	defer s.actionMu.Unlock()
+	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	if idle, err := s.panel.PanelIdle(ctx); err != nil {

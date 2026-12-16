@@ -142,7 +142,7 @@ func zones() Resource {
 			Options: []Option{{1, "Double knock"}, {2, "Beam pair"}, {3, "On test"}, {4, "Activity"},
 				{5, "Reset"}, {6, "Auto re-arm"}, {7, "Quick response"}, {8, "Engineer alarm"}},
 			Help: "Double knock: alarms only on two activations within the double-knock window, or one that lasts it."},
-		{Key: "wireless", Label: "Wireless", Kind: Bool, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x80, Status: Verified,
+		{Key: "wireless", Label: "Wireless", Kind: Bool, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x80, Status: Verified, ReadOnly: true,
 			Section: "Device",
 			Help:    "A Ricochet wireless device is learned to this zone. Set by learning a device, not here."},
 		{Key: "wiring", Label: "Zone wiring", Kind: Enum, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x0F, Status: Verified,

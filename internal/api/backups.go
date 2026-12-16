@@ -3,6 +3,8 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +13,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielroy96/texecom-service/internal/history"
+	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/wintex"
 )
@@ -103,9 +107,19 @@ func (s *Server) compareBackup(w http.ResponseWriter, r *http.Request) error {
 	if latest.Panel != info.Model {
 		return httpError{http.StatusConflict, "the latest snapshot is of another panel: take one first", nil}
 	}
+	// The panel compared with is the latest snapshot with the app's own writes since laid over it
+	// (from the journal). A change at a keypad is snapshotted shortly after: until then, wait.
+	if _, due := h.SnapshotDue(); due {
+		return httpError{http.StatusConflict, "the panel's settings changed at a keypad since the latest snapshot, and a new one is due shortly: compare again in a minute",
+			map[string]any{"code": CodeSnapshotDue}}
+	}
+	applyJournal(panelNow, h.Writes.List(), latest.Taken)
 	history.Mask(f.image, h.Ignored(m)) // as snapshots are: secrets and logs never count
 	diff := history.Compare(m, h.Ignored(m), panelNow, f.image)
 	plan, held := s.planRestore(m, diff.Changes)
+	if plan, err = s.refreshPlan(r.Context(), m, plan); err != nil {
+		return err
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"file": f, "panel": latest, "changes": diff.Changes,
 		"unmapped": len(diff.Unmapped), "plan": plan, "held": held})
 	return nil
@@ -153,6 +167,49 @@ func (s *Server) planRestore(m *memmap.Map, changes []history.FieldChange) ([]pl
 		}
 	}
 	return plan, held
+}
+
+// applyJournal lays the app's writes made after `since` over a snapshot image, in journal order.
+func applyJournal(image []byte, writes []history.Write, since time.Time) {
+	for _, e := range writes {
+		t, err := time.Parse(time.RFC3339, e.Time)
+		if err != nil || t.Before(since.Truncate(time.Second)) || e.Result == history.Failed || e.Secret {
+			continue
+		}
+		data, err := hex.DecodeString(e.New)
+		if err != nil || e.Address < 0 || e.Address+len(data) > len(image) {
+			continue
+		}
+		copy(image[e.Address:], data)
+	}
+}
+
+// refreshPlan sets each plan item's expect from the panel as it is now (cached reads, which writes
+// and the panel's change events keep current), and drops fields already as the file has them.
+func (s *Server) refreshPlan(ctx context.Context, m *memmap.Map, plan []planItem) ([]planItem, error) {
+	out := plan[:0]
+	for _, p := range plan {
+		res, _ := m.Resource(p.Resource)
+		i, _ := res.Index(p.Number)
+		item, err := s.readItem(ctx, res, i, CacheAge, link.Normal)
+		if err != nil {
+			return nil, err
+		}
+		now := item["values"].(map[string]any)
+		for key, want := range p.Values {
+			if memmap.Equal(now[key], want) {
+				delete(p.Values, key)
+				delete(p.Expect, key)
+				delete(p.Risks, key)
+				continue
+			}
+			p.Expect[key] = now[key]
+		}
+		if len(p.Values) > 0 {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
@@ -208,27 +265,34 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusPreconditionRequired, "a risky setting would change: confirm it (confirm_risk)",
 			map[string]any{"code": CodeConfirmRisk, "risks": risks}}
 	}
-	s.actionMu.Lock()
-	defer s.actionMu.Unlock()
+	release, err := s.actions.try(r.Context(), "restoring a backup", ActionWait)
+	if err != nil {
+		return err
+	}
+	defer release()
 	ctx := r.Context()
+	group := fmt.Sprintf("restore-%d", time.Now().UnixMilli()) // its writes undo together
 	done := []map[string]any{}
 	for n, p := range body.Plan {
 		// Before every item: a restore takes a while, and someone may set the alarm meanwhile.
 		err := s.checkWritable(ctx)
 		if err == nil {
 			var item map[string]any
-			item, err = s.applyItem(ctx, steps[n].res, steps[n].i, itemChange{Values: p.Values, Expect: p.Expect, By: who(body.By), ConfirmRisk: true})
+			item, err = s.applyItem(ctx, steps[n].res, steps[n].i, itemChange{Values: p.Values, Expect: p.Expect, By: who(body.By), ConfirmRisk: true, group: group})
 			if err == nil {
 				done = append(done, map[string]any{"resource": p.Resource, "number": p.Number, "changed": item["changed"]})
 				continue
 			}
 		}
-		return stoppedAt(err, n, done)
+		if s.History != nil && len(done) > 0 {
+			s.History.SnapshotSoon("restore stopped partway")
+		}
+		return withGroup(stoppedAt(err, n, done), group, len(done))
 	}
 	if s.History != nil {
 		s.History.SnapshotSoon("restored")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "done": done})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "done": done, "group": group})
 	return nil
 }
 
@@ -243,6 +307,17 @@ func stoppedAt(err error, n int, done []map[string]any) error {
 		extra[k] = v
 	}
 	return httpError{he.status, fmt.Sprintf("stopped at step %d of the plan: %s", n+1, he.msg), extra}
+}
+
+// withGroup adds a stopped restore's journal group to its error, once something was written, so
+// what it did can be undone in one go.
+func withGroup(err error, group string, done int) error {
+	he, ok := err.(httpError)
+	if !ok || done == 0 {
+		return err
+	}
+	he.extra["group"] = group
+	return he
 }
 
 // readBackupFile reads a Wintex .def or .tdf, or a zip holding an account's .tdf (and its .cif).

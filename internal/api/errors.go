@@ -32,4 +32,5 @@ const (
 	CodeNotRunning     = "not_running"  // no test is running
 	CodeNotStarted     = "not_started"  // the test didn't start; "run" says why
 	CodeConfirmRisk    = "confirm_risk" // a risky setting would change; "risks" names them. Send again with confirm_risk
+	CodeSnapshotDue    = "snapshot_due" // the panel changed since the latest snapshot and a new one is due: compare again shortly
 )

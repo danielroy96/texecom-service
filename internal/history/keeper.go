@@ -44,12 +44,13 @@ type Keeper struct {
 	timing    Timing
 	log       *slog.Logger
 
-	work   sync.Mutex // one UDL job at a time
-	mu     sync.Mutex
-	logsAt time.Time // next log read due
-	snapAt time.Time // next snapshot due
-	reason string    // why the next snapshot is being taken
-	wake   chan struct{}
+	work    sync.Mutex // one UDL job at a time
+	mu      sync.Mutex
+	logsAt  time.Time // next log read due
+	snapAt  time.Time // next snapshot due
+	reason  string    // why the next snapshot is being taken
+	askedAt time.Time // when settings first changed outside the app since a snapshot; zero once one's taken
+	wake    chan struct{}
 }
 
 // Open opens the archive and the snapshots in dir.
@@ -178,9 +179,9 @@ func (k *Keeper) onEvent(ev panel.Event) {
 	}
 	switch le.Code {
 	case 59: // installer programming end: the engineer has left the menu
-		k.SnapshotSoon("engineer left programming")
+		k.changedOutside("engineer left programming")
 	case 100:
-		k.SnapshotSoon("site data changed")
+		k.changedOutside("site data changed")
 	}
 }
 
@@ -194,6 +195,25 @@ func (k *Keeper) SnapshotSoon(reason string) {
 	case k.wake <- struct{}{}:
 	default:
 	}
+}
+
+// changedOutside: the panel's settings were changed other than from the app (at a keypad, or by
+// Wintex), so the latest snapshot is behind until the next one (SnapshotDue).
+func (k *Keeper) changedOutside(reason string) {
+	k.mu.Lock()
+	if k.askedAt.IsZero() {
+		k.askedAt = time.Now()
+	}
+	k.mu.Unlock()
+	k.SnapshotSoon(reason)
+}
+
+// SnapshotDue says when the settings were changed outside the app with no snapshot since; ok is
+// false when the latest snapshot (with the app's own writes, from the journal) is current.
+func (k *Keeper) SnapshotDue() (asked time.Time, ok bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.askedAt, !k.askedAt.IsZero()
 }
 
 // SyncLogs reads every log from the panel and archives what's new.
@@ -238,10 +258,18 @@ func (k *Keeper) Snapshot(ctx context.Context, reason string) (Snapshot, bool, e
 	}
 	k.work.Lock()
 	defer k.work.Unlock()
+	began := time.Now()
 	data, err := k.mem.Read(ctx, link.Low, 0, m.ConfigBytes(), 0)
 	if err != nil {
 		return Snapshot{}, false, err
 	}
+	defer func() { // a change asked for before this read began is in it
+		k.mu.Lock()
+		if !k.askedAt.IsZero() && !k.askedAt.After(began) {
+			k.askedAt = time.Time{}
+		}
+		k.mu.Unlock()
+	}()
 	Mask(data, k.Ignored(m))
 	snap, added, err := k.Snapshots.Add(data, reason, info.Model, info.Firmware)
 	if err != nil {

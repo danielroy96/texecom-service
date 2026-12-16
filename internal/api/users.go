@@ -79,8 +79,11 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 		return lockedOut(wait)
 	}
 
-	s.actionMu.Lock()
-	defer s.actionMu.Unlock()
+	release, err := s.actions.try(r.Context(), "changing a code", ActionWait)
+	if err != nil {
+		return err
+	}
+	defer release()
 	ctx := r.Context()
 	if idle, err := s.panel.PanelIdle(ctx); err != nil {
 		return err

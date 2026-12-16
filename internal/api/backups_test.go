@@ -220,3 +220,40 @@ func account(t *testing.T, files map[string][]byte) []byte {
 	}
 	return buf.Bytes()
 }
+
+// Compare sees the app's own writes since the latest snapshot (from the journal), and a restore's
+// writes undo together.
+func TestRestoreUndoesAsOneAndCompareSeesItsWrites(t *testing.T) {
+	r := startWith(t, fastHistory, true)
+	waitForSnapshot(t, r)
+	img := panelImage(r, func(m []byte) {
+		copy(m[0x6090+32*8:], "Hall door       ") // zone 9's name
+		copy(m[0x6090+32*9:], "Back door       ") // zone 10's
+	})
+	file := (&wintex.TDF{Key: 3, Password: "1234", Image: img}).Bytes()
+	_, cmp := r.post(t, "/v1/backups/compare?name=Shop.tdf", file)
+	plan := cmp["plan"].([]any)
+	if len(plan) != 2 {
+		t.Fatalf("plan %v", plan)
+	}
+	code, out := r.call(t, "POST", "/v1/backups/restore", map[string]any{"plan": plan, "by": "test"}, token)
+	group, _ := out["group"].(string)
+	if code != 200 || group == "" {
+		t.Fatalf("restore: %d %v", code, out)
+	}
+	// Straight after (no new snapshot yet): nothing left to put back.
+	if code, cmp := r.post(t, "/v1/backups/compare?name=Shop.tdf", file); code != 200 || len(cmp["plan"].([]any)) != 0 {
+		t.Errorf("compare after the restore: %d, plan %v", code, cmp["plan"])
+	}
+	if code, out := r.call(t, "POST", "/v1/writes/undo-group", map[string]any{"group": group, "by": "test"}, token); code != 200 || len(out["undone"].([]any)) != 2 {
+		t.Fatalf("undo the restore: %d %v", code, out)
+	}
+	for z, want := range map[string]string{"9": "Front Door", "10": "Back Door"} {
+		if _, item := r.get(t, "/v1/config/zones/"+z+"?fresh=1"); item["values"].(map[string]any)["name"] == "Hall door" || item["values"].(map[string]any)["name"] == "Back door" {
+			t.Errorf("zone %s after undo: %v (want %s)", z, item["values"].(map[string]any)["name"], want)
+		}
+	}
+	if code, _ := r.call(t, "POST", "/v1/writes/undo-group", map[string]any{"group": group}, token); code != 404 {
+		t.Errorf("undo it again: %d", code)
+	}
+}

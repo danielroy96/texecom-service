@@ -19,6 +19,7 @@
 //	                                reads the panel first), else straight from the panel
 //	GET   /v1/writes                the write journal: every write's old and new bytes (data_dir)
 //	POST  /v1/writes/{id}/undo      {"by": "<who>"}: put a write's old bytes back, if nothing's changed since
+//	POST  /v1/writes/undo-group     {"group": "...", "by": "<who>"}: undo a restore's writes, newest first
 //	GET   /v1/snapshots             config snapshots, newest first (data_dir)
 //	POST  /v1/snapshots             take one now
 //	GET   /v1/snapshots/{a}/diff/{b} what changed between two, decoded through the memory map
@@ -51,6 +52,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/hex"
@@ -111,9 +113,8 @@ type Server struct {
 	// gw is config.yml's gateway section: which features are on (writes, keypad, reset, clock,
 	// control, chime, tests, codes), the keypads' names and the protected ranges.
 	gw config.Gateway
-	// actionMu is held by anything that changes the panel or drives its virtual keypad (writes,
-	// codes, arming, omits, chime, resets, the clock, tests, keypresses), so those never interleave.
-	actionMu   sync.Mutex
+	// actions is held by anything that changes the panel or drives its virtual keypad (action.go).
+	actions    *actionLock
 	keyMu      sync.Mutex
 	lastKey    time.Time
 	udlRetryAt time.Time    // keypresses: no UDL login attempt before then (guarded by keyMu)
@@ -142,7 +143,7 @@ type Server struct {
 }
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
-	s := &Server{panel: p, mem: mem, token: token, gw: gw, wired: map[int]*display.Hub{},
+	s := &Server{panel: p, mem: mem, token: token, gw: gw, actions: newActionLock(), wired: map[int]*display.Hub{},
 		log: slog.With("component", "api"), KeepAlive: 15 * time.Second, Location: time.UTC,
 		Guard: codeguard.New(codeguard.Defaults("app", ""))}
 	if l, ok := p.(display.Linker); ok {
@@ -227,6 +228,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/snapshots", auth(s.listSnapshots))
 	mux.HandleFunc("GET /v1/writes", auth(s.listWrites))
 	mux.HandleFunc("POST /v1/writes/{id}/undo", auth(s.undoWrite))
+	mux.HandleFunc("POST /v1/writes/undo-group", auth(s.undoGroup))
 	mux.HandleFunc("POST /v1/snapshots", auth(s.takeSnapshot))
 	mux.HandleFunc("GET /v1/snapshots/{a}/diff/{b}", auth(s.diffSnapshots))
 	mux.HandleFunc("GET /v1/snapshots/{id}/wintex", auth(s.exportWintex))
@@ -269,10 +271,6 @@ type httpError struct {
 }
 
 func (e httpError) Error() string { return e.msg }
-
-// errBusy answers a request that would interleave with an action already under way.
-var errBusy = httpError{http.StatusConflict, "the panel is busy with another action from the app: try again in a moment",
-	map[string]any{"code": CodeBusy}}
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	var he httpError
@@ -537,8 +535,11 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
-	s.actionMu.Lock()
-	defer s.actionMu.Unlock()
+	release, err := s.actions.try(r.Context(), "changing a setting", ActionWait)
+	if err != nil {
+		return err
+	}
+	defer release()
 	ctx := r.Context()
 	if err := s.checkWritable(ctx); err != nil {
 		return err
@@ -557,11 +558,12 @@ type itemChange struct {
 	Expect map[string]any `json:"expect"`
 	By     string         `json:"by"` // who asked, for the write journal
 	// ConfirmRisk accepts the risk of changing fields that carry one (memmap.Field.Risk).
-	ConfirmRisk bool `json:"confirm_risk"`
+	ConfirmRisk bool   `json:"confirm_risk"`
+	group       string // the journal group (a restore's): set by the service, never by a request
 }
 
 // checkWritable is what every config write needs first: writes on, and no area armed, arming, in
-// entry or in alarm. Hold actionMu.
+// entry or in alarm. Hold the action lock.
 func (s *Server) checkWritable(ctx context.Context) error {
 	if !s.gw.Writes {
 		return httpError{http.StatusForbidden, "writes are turned off (gateway.writes in config.yml)", nil}
@@ -577,7 +579,7 @@ func (s *Server) checkWritable(ctx context.Context) error {
 }
 
 // applyItem changes one item's fields: only writable ones, from the values the caller expects,
-// risky ones only when confirmed, each write journalled first and read back. Hold actionMu, after
+// risky ones only when confirmed, each write journalled first and read back. Hold the action lock, after
 // checkWritable.
 func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body itemChange) (map[string]any, error) {
 	if len(body.Values) == 0 {
@@ -669,6 +671,7 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 		}
 	}
 	changed := 0
+	var written []string // fields already sent, when one address of several fails
 	for _, addr := range order {
 		p := work[addr]
 		if string(p.data) == string(p.old) {
@@ -685,16 +688,21 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 				}
 			}
 			e, err := s.History.Writes.Add(history.Write{Resource: res.Key, Number: res.First + i, Fields: keys,
-				Address: addr, Old: fmt.Sprintf("%x", p.old), New: fmt.Sprintf("%x", p.data), By: who(body.By)})
+				Address: addr, Old: fmt.Sprintf("%x", p.old), New: fmt.Sprintf("%x", p.data), By: who(body.By), Group: body.group})
 			if err != nil {
-				return nil, httpError{http.StatusInternalServerError, "couldn't record the write, so it wasn't sent: " + err.Error(), nil}
+				return nil, partWritten(httpError{http.StatusInternalServerError, "couldn't record the write, so it wasn't sent: " + err.Error(), nil}, written)
 			}
 			s.log.Info("write journalled", "id", e.ID)
 			journalID = e.ID
 		}
 		s.log.Info("writing", "resource", res.Key, "number", res.First+i, "address", fmt.Sprintf("%#06x", addr), "bytes", len(p.data))
 		if err := s.sendWrite(ctx, addr, p.data, journalID, fmt.Sprintf("the panel didn't keep the write at %#06x", addr)); err != nil {
-			return nil, err
+			return nil, partWritten(err, written)
+		}
+		for _, key := range sortedKeys(body.Values) {
+			if fields[key].Addr(i) == addr {
+				written = append(written, key)
+			}
 		}
 	}
 	item, err := s.readItem(ctx, res, i, time.Minute, link.High)
@@ -703,6 +711,26 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 	}
 	item["changed"] = changed > 0
 	return item, nil
+}
+
+// writable: a field the app may change on this panel (memmap.Field.Writable).
+func (s *Server) writable(f memmap.Field) bool { return f.Writable() }
+
+// partWritten is an item write's error once some of its fields (at other addresses) have gone in:
+// it says which, so they can be checked or undone from the journal.
+func partWritten(err error, written []string) error {
+	if len(written) == 0 {
+		return err
+	}
+	he, ok := err.(httpError)
+	if !ok {
+		he = httpError{http.StatusBadGateway, err.Error(), nil}
+	}
+	extra := map[string]any{"written": written}
+	for k, v := range he.extra {
+		extra[k] = v
+	}
+	return httpError{he.status, he.msg + " (" + strings.Join(written, ", ") + " had already gone in: undo them from Settings history if need be)", extra}
 }
 
 // sendWrite writes data at addr in config memory and reads it back, and records the result
@@ -883,13 +911,13 @@ func (s *Server) pressKey(w http.ResponseWriter, r *http.Request) error {
 	}
 	// A press waits for nothing: while another action (a test's or a code's key sequence, a write)
 	// is under way, it's refused rather than landing in the middle of it.
-	if !s.actionMu.TryLock() {
-		return errBusy
+	release, err := s.actions.try(r.Context(), "pressing a key", 0)
+	if err != nil {
+		return err
 	}
-	defer s.actionMu.Unlock()
+	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	var err error
 	if body.Via == "udl" {
 		err = s.pressKeys(ctx, []byte{code}, func(ctx context.Context, k byte) error { return s.mem.Key(ctx, byte(keypad), k) })
 	} else {
@@ -1070,6 +1098,91 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
+	if err := s.canUndo(e); err != nil {
+		return err
+	}
+	release, err := s.actions.try(r.Context(), "undoing a change", ActionWait)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx := r.Context()
+	if err := s.checkIdle(ctx); err != nil {
+		return err
+	}
+	u, err := s.undoOne(ctx, h, e, who(body.By))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "undo": u})
+	return nil
+}
+
+// undoGroup undoes every write of a journal group (a restore), newest first, with undoWrite's
+// checks on each. It stops at the first that can't be undone, and says what it had undone.
+func (s *Server) undoGroup(w http.ResponseWriter, r *http.Request) error {
+	h, err := s.history()
+	if err != nil {
+		return err
+	}
+	if !s.gw.Writes {
+		return httpError{http.StatusForbidden, "writes are turned off (gateway.writes in config.yml)", nil}
+	}
+	var body struct {
+		Group string `json:"group"`
+		By    string `json:"by"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	if body.Group == "" {
+		return httpError{http.StatusBadRequest, `say which "group"`, nil}
+	}
+	all := h.Writes.List()
+	undone := map[int64]bool{}
+	for _, e := range all {
+		if e.UndoOf != 0 {
+			undone[e.UndoOf] = true
+		}
+	}
+	var todo []history.Write
+	for _, e := range all {
+		if e.Group == body.Group && e.UndoOf == 0 && e.Result != history.Failed && !undone[e.ID] {
+			todo = append(todo, e)
+		}
+	}
+	if len(todo) == 0 {
+		return httpError{http.StatusNotFound, "nothing in that group to undo", nil}
+	}
+	slices.SortFunc(todo, func(a, b history.Write) int { return cmp.Compare(b.ID, a.ID) }) // newest first
+	for _, e := range todo {
+		if err := s.canUndo(e); err != nil {
+			return err
+		}
+	}
+	release, err := s.actions.try(r.Context(), "undoing a restore", ActionWait)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx := r.Context()
+	if err := s.checkIdle(ctx); err != nil {
+		return err
+	}
+	done := []int64{}
+	for n, e := range todo {
+		if _, err := s.undoOne(ctx, h, e, who(body.By)); err != nil {
+			return stoppedAt(err, n, []map[string]any{{"undone": done}})
+		}
+		done = append(done, e.ID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "undone": done})
+	return nil
+}
+
+// canUndo checks a journal entry can be undone at all: it reached the panel, isn't a code, and
+// its fields are still writable.
+func (s *Server) canUndo(e history.Write) error {
 	if e.Result == history.Failed {
 		return httpError{http.StatusConflict, "that write didn't reach the panel, so there's nothing to undo", map[string]any{"code": CodeNotSent}}
 	}
@@ -1095,17 +1208,18 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 	}
 	for _, key := range e.Fields {
 		f, ok := res.Field(key)
-		if !ok || !f.Writable() || f.Addr(i) > e.Address || f.Addr(i)+f.Size < e.Address+len(old) {
+		if !ok || !s.writable(f) || f.Addr(i) > e.Address || f.Addr(i)+f.Size < e.Address+len(old) {
 			return httpError{http.StatusForbidden, key + " can't be changed now", nil}
 		}
 	}
 	if s.overlapsProtected(e.Address, len(old)) {
 		return httpError{http.StatusForbidden, "that address is protected", nil}
 	}
+	return nil
+}
 
-	s.actionMu.Lock()
-	defer s.actionMu.Unlock()
-	ctx := r.Context()
+// checkIdle refuses while any area is armed, arming, in entry or in alarm.
+func (s *Server) checkIdle(ctx context.Context) error {
 	idle, err := s.panel.PanelIdle(ctx)
 	if err != nil {
 		return err
@@ -1113,25 +1227,32 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 	if !idle {
 		return httpError{http.StatusLocked, "an area is armed, arming, in entry or in alarm", nil}
 	}
+	return nil
+}
+
+// undoOne puts one write's old bytes back, if the panel still holds what it sent. Hold the action
+// lock, after canUndo and checkIdle.
+func (s *Server) undoOne(ctx context.Context, h *history.Keeper, e history.Write, by string) (history.Write, error) {
+	old, _ := hex.DecodeString(e.Old)
+	sent, _ := hex.DecodeString(e.New)
 	current, err := s.mem.Read(ctx, link.High, e.Address, len(old), 0)
 	if err != nil {
-		return err
+		return history.Write{}, err
 	}
 	if string(current) != string(sent) {
-		return httpError{http.StatusConflict, "the panel has changed since that write, so it wasn't undone",
+		return history.Write{}, httpError{http.StatusConflict, "the panel has changed since that write, so it wasn't undone",
 			map[string]any{"code": CodeChangedSince, "current": fmt.Sprintf("%x", current)}}
 	}
 	u, err := h.Writes.Add(history.Write{Resource: e.Resource, Number: e.Number, Fields: e.Fields,
-		Address: e.Address, Old: e.New, New: e.Old, By: who(body.By), UndoOf: e.ID})
+		Address: e.Address, Old: e.New, New: e.Old, By: by, UndoOf: e.ID})
 	if err != nil {
-		return httpError{http.StatusInternalServerError, "couldn't record the undo, so it wasn't sent: " + err.Error(), nil}
+		return history.Write{}, httpError{http.StatusInternalServerError, "couldn't record the undo, so it wasn't sent: " + err.Error(), nil}
 	}
 	s.log.Info("undoing a write", "id", e.ID, "as", u.ID, "resource", e.Resource, "number", e.Number, "by", u.By)
 	if err := s.sendWrite(ctx, e.Address, old, u.ID, fmt.Sprintf("the panel didn't keep the undo at %#06x", e.Address)); err != nil {
-		return err
+		return history.Write{}, err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "undo": u})
-	return nil
+	return u, nil
 }
 
 // ----------------------------------------------------------------------------- snapshots
@@ -1319,8 +1440,11 @@ func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || n < 1 || n > s.panel.AreaCount() {
 		return httpError{http.StatusNotFound, "no such area", nil}
 	}
-	s.actionMu.Lock()
-	defer s.actionMu.Unlock()
+	release, err := s.actions.try(r.Context(), "resetting an area", ActionWait)
+	if err != nil {
+		return err
+	}
+	defer release()
 	ctx := r.Context()
 	flags, err := s.panel.AreaFlagsNow(ctx, link.High)
 	if err != nil {
@@ -1408,8 +1532,11 @@ func (s *Server) SetClock(ctx context.Context) (map[string]any, error) {
 	if l == nil {
 		return nil, panel.ErrNoSession
 	}
-	s.actionMu.Lock()
-	defer s.actionMu.Unlock()
+	release, err := s.actions.try(ctx, "setting the clock", time.Minute)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	idle, err := s.panel.PanelIdle(ctx)
 	if err != nil {
 		return nil, err
