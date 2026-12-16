@@ -28,8 +28,24 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
 
+  gitleaks:
+    runs-on: ubuntu-latest
+    # On pull_request the action lists the PR's commits through the API, which needs
+    # pull-requests: read. Comments are off, so it never needs write.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
+
   image:
-    needs: test
+    needs: [test, gitleaks]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest # GitHub-hosted, never the lab's self-hosted runner (ADR 0003)
     permissions:

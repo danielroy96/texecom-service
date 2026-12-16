@@ -87,8 +87,8 @@ in Area Programming → Timers and Arming Modes, and memory was read straight af
 A full snapshot diff after the timers showed only those fields and no unmapped bytes. Everything
 was then set back at the keypad, and a snapshot after the engineer logged off had the same hash
 as the one before. Two earlier guesses were wrong: 0x0D28 (taken for part arm bell delay) is the
-arming mode, and 0x1830 (taken for arm suite areas) is the part arm bell delay. So the map has no
-arm suites resource until they're found. The keypad lists the area timers Exit, Entry 1, Entry 2,
+arming mode, and 0x1830 (taken for arm suite areas) is the part arm bell delay. So the map had no
+arm suites resource until they were found (at 0x0D38, 2026-12-11; checked at the keypad 2026-12-14). The keypad lists the area timers Exit, Entry 1, Entry 2,
 2nd Entry, Bell delay, Bell duration, Coms delay, Part bell delay, then wraps: no Confirm PA timer.
 
 ## Users (50)
@@ -274,7 +274,7 @@ everything set back (the snapshot after logging off matched the one before):
   **verified, risky**: writable once the risk is confirmed).
 - **Not done**: Area Arm Suites (Area Programming 2) shows "Suite01 ArmArea" and areas, but its
   editing (">*...<", where a digit didn't toggle an area) wasn't worked out; Menu left it unsaved.
-  Suites stay unmapped (roadmap 17). Ricochet Hybrid device mode, wireless device IDs (only shown in
+  Suites were left unmapped then (roadmap 17); they're mapped since (0x0D38, see the table). Ricochet Hybrid device mode, wireless device IDs (only shown in
   the learn and delete menu), the SMS numbers, the area Confirm PA timer (no keypad screen) and the
   user type (derived) stay as they were. (2026-12-11: suite areas came from the firmware, at
   0x0D38, which also showed the area Confirm PA timer doesn't exist. 2026-12-14: suite areas and

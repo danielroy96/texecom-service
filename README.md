@@ -6,7 +6,19 @@ Talks to a Texecom Premier Elite alarm panel through an ESP32 serial bridge on o
 - **The panel gateway:** an HTTP API for [texecom-dashboard](https://github.com/danielroy96/texecom-dashboard). It serves live state and events, the panel's stored event log, and its settings as typed, documented fields that can be read and (when turned on) changed safely.
 - **History the panel doesn't keep:** every event-log entry, kept after the panel has overwritten it, and snapshots of the panel's settings with a readable "what changed" between any two (see [History](#history-data_dir)).
 
-Written in Go: one static binary in a distroless image. It runs on the lab VM as the `texecom` stack; the lab repo's `stacks/texecom` holds the live config. The bridge hardware and the panel's settings are in the lab repo's `docs/alarm-bridge.md`.
+Written in Go: one static binary in a distroless image. The bridge is an ESP32 running ESPHome on one of the panel's COM ports: [texecom-esp32](https://github.com/danielroy96/texecom-esp32) has the config, the wiring and the panel settings it needs.
+
+### Which panels
+
+| Panel | Firmware | Live state, Home Assistant | Settings |
+|---|---|---|---|
+| Premier Elite 64 | V6.06 | Yes | Verified on a real panel: read and change |
+| Premier Elite 64 | other versions | Yes | Read-only: the map wasn't checked on that firmware (`"match": "compatible"`) |
+| Premier Elite 24, 48, 88, 168 | V6.06 | Yes | Placed from Wintex's own tables (`derived`): read, and changed only with `gateway.writes_unverified` |
+| Premier Elite 640 | V6.06 | Yes | As the 24-168, with fewer settings placed so far |
+| Any other Premier Elite | | Should work: Connect is the same | None yet (`501`) |
+
+If you run it on a panel other than an Elite 64, a snapshot diff after changing a setting at the keypad (see "How fields get verified" below) is the most useful thing to send back.
 
 ## How it talks to the panel
 
@@ -49,7 +61,8 @@ Tested on an Elite 64, firmware V6.06.02, on 2026-12-03:
 
 The panel's settings are raw bytes in config memory. The memory map says where each one lives and what it means: zones, areas and their options, users, keypads, expanders, wireless devices, outputs, system timers, config and options, text, communications, and the three logs (system, mandatory and alarm). [docs/memory-map.md](docs/memory-map.md) covers every region of memory, mapped or not, with the evidence for each. Each field has a type, its allowed values, help text, the manual's name for it (`ref`, such as "System config 37"), a section, and a status:
 
-- **verified:** checked against the real panel, by matching what Connect reports or changing it at the keypad and diffing memory. Only verified fields can be written.
+- **verified:** checked against the real panel, by matching what Connect reports or changing it at the keypad and diffing memory.
+- **derived:** placed on another model from Wintex's tables of where each model keeps its settings (`internal/memmap/derived.go`), cross-checked against Wintex's default images but not against a real panel of that model. Written only with `gateway.writes_unverified`.
 - **inferred:** decoded from the panel's memory against the installation manual (INS176) and the Elite 24 layout in pialarm's Wintex captures. Read-only until checked.
 
 Secrets never leave the service: codes, tag IDs and keyfob IDs decode to "is one set", and the UDL password, the Unique ID, a second code table and module PINs are protected ranges in the map itself.
@@ -66,11 +79,15 @@ Reading the keypad also confirmed that attribute and option screens are 8 flags 
 
 Each programming session also logs "Site Data Changed" in the mandatory log (moving its pointer at 0x1FC8), updates the Ricochet records near 0x5520, and adds log entries. Exclude those when diffing. Just after the engineer menu, the panel ignores UDL until the engineer logs off at the keypad.
 
-The map is served at `/v1/schema`, and texecom-dashboard builds its forms from it. Only the Elite 64 has a map so far. On another panel, the config endpoints answer `501`.
+The map is served at `/v1/schema`, and texecom-dashboard builds its forms from it. Besides the fields themselves, the schema says what each option means (`option_help`), which setting names an option (`option_names`: area A's text for option A), and which setting elsewhere decides whether a field is used at all (`used_if`: an area's bell times only with System config 05 at Area bell time). What the panel's numbers mean for the service's own checks (the zone types that stop an arm, the user options a code needs) is in the map's `Rules`, not the API.
+
+Which panels have a map is in [Which panels](#which-panels). On a panel with none, the config endpoints answer `501`.
 
 ## The gateway API (`internal/api`)
 
 It starts only when `GATEWAY_TOKEN` is set. Every request except `/healthz` needs `Authorization: Bearer <GATEWAY_TOKEN>`.
+
+Anything that changes the panel or presses its keys takes one action lock, so two never interleave. A request that finds it held waits up to 5 seconds, then gets `409` `busy` with `"busy_with"` naming what's running (a keypress or keypad message doesn't wait at all).
 
 | Request | Returns |
 |---|---|
@@ -78,19 +95,20 @@ It starts only when `GATEWAY_TOKEN` is set. Every request except `/healthz` need
 | `GET /v1/panel` | Model, firmware, link and UDL status, the memory map in use, whether writes are on |
 | `GET /v1/state` | Areas, zones (with live state), users' names, power, conditions |
 | `GET /v1/events` | Server-sent events: `zone`, `area`, `user`, `log`, `power` |
-| `GET /v1/schema` | Resources and fields: kinds, options, ranges, help, status, `writable` |
+| `GET /v1/schema` | Resources and fields: kinds, options, ranges, help, status, `writable`, `option_help`, `option_names`, `used_if`; and `"match"`: `exact`, or `compatible` (another firmware: nothing is writable) |
 | `GET /v1/config/{resource}` | Every item, decoded: `{"items": [{"number": 9, "values": {"name": "Front Door", "type": 1, …}}]}` |
 | `GET /v1/config/{resource}/{n}` | One item. Add `?fresh=1` to skip the 1-minute cache |
 | `PATCH /v1/config/{resource}/{n}` | `{"values": {"name": "Hall door"}, "expect": {"name": "Front Door"}, "by": "<who>"}` → the item as it now reads, with `"changed"`. With `data_dir`, each write is journalled (old and new bytes) before it's sent, and refused if it can't be |
 | `GET /v1/writes` | The write journal, newest first: `{"id", "time", "resource", "number", "fields", "address", "old", "new", "by"}` (bytes as hex), so any write can be undone exactly |
+| `POST /v1/writes/undo-group` | `{"group": "...", "by": "<who>"}` undoes every write a restore made (its `"group"`), newest first, with the same checks as a single undo. It stops at the first that can't be undone (`"stopped_at"`, with what it had undone) |
 | `POST /v1/writes/{id}/undo` | `{"by": "<who>"}` puts that write's old bytes back, with a PATCH's checks (writes on, every area disarmed, the fields still writable), and only if the panel still holds exactly what it sent (`409` `changed_since` otherwise; `409` `not_sent` for a write that failed). The undo is journalled, with `undo_of` |
 | `GET /v1/log?log=system` | One of the panel's logs (`system`, `mandatory`, `alarm`: the schema lists them), newest first. With `data_dir` it's served from the archive (`"archive": true`), a page at a time: `?limit=` (default 200), `?cursor=` (the last page's `next`), `?from=`/`?to=` (panel time, `YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS`, inclusive), `?fresh=1` to read the panel first. Each entry says whether the panel still holds it (`on_panel`), and the reply says when the log was last read (`read_at`). Without `data_dir`, it's read from the panel each time; the alarm log has no pointer, so `"ordered": false` |
 | `GET /v1/snapshots` | Config snapshots, newest first: `{"id", "taken", "reason", "panel", "firmware"}` |
 | `POST /v1/snapshots` | Read the whole of config memory now (about a minute on the real panel) and keep it if anything changed: `{"snapshot", "new"}` |
 | `GET /v1/snapshots/{a}/diff/{b}` | What changed from `a` to `b`, through the memory map: `"changes"` (resource, number, item name, field, old, new) and `"unmapped"` (changed bytes no field covers, as hex: leads for mapping more) |
 | `GET /v1/snapshots/{id}/wintex` | The snapshot as a Wintex account: a zip of `Snapshot<id>.cif`, `.tdf` and a note. No secrets are in it, so sending the whole account from Wintex would clear the codes ([docs/wintex-files.md](docs/wintex-files.md)) |
-| `POST /v1/backups/compare` | A Wintex `.def` or `.tdf`, or an account zip (`.cif` and `.tdf`), as the body (`?name=` its file name), or `?snapshot=N`, compared with the latest snapshot: `"changes"` (old is the panel's, new the file's), `"plan"` (the writable ones, per item, as PATCH bodies with their risks), `"held"` (the rest, and why) and `"unmapped"`. A file for another model or firmware major is refused (422) |
-| `POST /v1/backups/restore` | `{"plan": [...], "confirm_risk": bool, "by"}`: put back the items of a compare's plan, as PATCHes would be (writable fields, every area unset before each item, expect checked, each write journalled). All of it is checked before any is written; it stops at the first item that fails (`"stopped_at"`, `"done"`) |
+| `POST /v1/backups/compare` | A Wintex `.def` or `.tdf`, or an account zip (`.cif` and `.tdf`), as the body (`?name=` its file name), or `?snapshot=N`, compared with the latest snapshot plus the app's own writes since (from the journal), with each plan item's `expect` taken from the panel now. `409` `snapshot_due` while a change made at a keypad hasn't been snapshotted yet (a minute or so). Returns `"changes"` (old is the panel's, new the file's), `"plan"` (the writable ones, per item, as PATCH bodies with their risks), `"held"` (the rest, and why) and `"unmapped"`. A file for another model or firmware major is refused (422) |
+| `POST /v1/backups/restore` | `{"plan": [...], "confirm_risk": bool, "by"}`: put back the items of a compare's plan, as PATCHes would be (writable fields, every area unset before each item, expect checked, each write journalled). All of it is checked before any is written; it stops at the first item that fails (`"stopped_at"`, `"done"`, and the `"group"` to undo what it did). Its writes share a journal `"group"`, returned on success, for `POST /v1/writes/undo-group` |
 | `GET /v1/alerts` | What the keypad's SYSTEM ALERTS would show: per area `alarm`, `reset_required` and `resettable`; `alarms` since the last "Reset After Alarm" (from the alarm log, only while one is needed); `arm_failed` (the last arming attempt, if it failed; needs `data_dir`); faults and tampers; `system`, the panel's system flags that are set (`flag`, `name` as the system output type, `kind`: `fault`, `attention` such as Service Required, or `status`), with Connect's `system_flags` and all 72 `area_flags` raw |
 | `POST /v1/areas/{n}/reset` | Reset an area after an alarm, with Connect's reset. Off unless `gateway.reset: true`; only for an area in alarm but not set, as a code at a keypad resets (`409` `not_resettable` otherwise). **Never for an engineer reset**: Reset Required, which the panel sets only for an engineer or anti-code reset, gets `409` `engineer_reset`, because the panel's own reset doesn't check it (docs/connect-protocol.md). Disarms skip the reset for those areas too. `409` `refused` only if the panel NAKs it |
 | `POST /v1/areas/{n}/arm` | `{"mode": "full"\|"part1"\|"part2"\|"part3", "by": "<who>"}` sets an area with Connect's arm (6). Off unless `gateway.control: true`. Refused with `409` and a `code`: `not_unset`, `reset_required`, `zones_open` (with the `zones` that would be included: open intruder zones, leaving out entry/exit and Access zones and, for a part arm, that part's omitted zones) or `refused` (the panel said no). Returns the area's `exit_seconds` and any `open_exit_route` zones |
@@ -144,7 +162,7 @@ Not built yet: switching PC Control outputs (their place in the Elite 64's live 
 
 ## History (`data_dir`)
 
-With `data_dir` set (`/data` in the image, a volume on the lab VM), the service keeps:
+With `data_dir` set (`/data` in the image: mount a volume there), the service keeps:
 
 - **`log.jsonl`, the event log archive.** Every event Connect pushes is appended as it happens. On start (once UDL answers), and daily, all three logs are read from the panel and merged in. Entries match on (log, panel time, code, parameter, areas), counted, so an event the panel logs twice in a second is kept twice, and a restart neither loses nor repeats anything. A UDL login can add a "Download Start" to the panel's log, so that's about one a day.
 - **`snapshots/`, config snapshots.** All 32 KB of config memory, with every secret (the memory map's secret fields, its protected ranges and `gateway.protected`) and the logs zeroed, taken on start, daily, and 20 s after the panel logs "Site Data Changed" or "Installer Programming End". One is only kept when it differs from the last. The reads run at low priority, so arming never waits on them.
@@ -181,21 +199,21 @@ curl -H 'Authorization: Bearer dev' localhost:8710/v1/config/zones/9
 **Mapping the panel's memory** (alarm roadmap 05-07): `cmd/memwatch` reads ranges through the gateway every couple of seconds and prints each byte that changes, after learning for a minute which ones change by themselves (the clock, the keypad screen). Do one thing at a time at the panel and type a note (Enter) to mark it:
 
 ```bash
-ssh -L 8710:127.0.0.1:8710 admin@192.168.0.12      # the gateway is on the lab VM only
+ssh -L 8710:127.0.0.1:8710 you@your-server   # if the service runs on another machine
 GATEWAY_TOKEN=… go run ./cmd/memwatch -range live:0x1600-0x1700 -range config:0x5518-0x5640
 ```
 
 It only reads, so secrets come back zeroed. Every read goes over the panel's 19200-baud line, so watch a few hundred bytes, not all of it.
 
-To run against the real panel, stop the lab's `texecom` container first: the bridge only has room for one client. Over `esphome_api` that needs the bridge's API key.
+To run a development copy against the real panel, stop the deployed service first: the bridge only has room for one client. Over `esphome_api` that needs the bridge's API key.
 
 **Never commit panel dumps.** Config memory holds the user codes and the UDL password in plain text.
 
 ## Deploy
 
-A push to `main` runs the checks (gofmt, vet, `go test -race`) and, only once they pass, builds `ghcr.io/danielroy96/texecom-service:main` (and `:sha-<commit>`) on GitHub's runners (`.github/workflows/ci.yml`). Komodo on the lab notices the new digest and redeploys the `texecom` stack within about 11 minutes. To pin a version, set the stack's image to a `:sha-` tag in the lab repo.
+A push to `main` runs the checks (gofmt, vet, `go test -race`) and, only once they pass, builds `ghcr.io/danielroy96/texecom-service:main` (and `:sha-<commit>`) on GitHub's runners (`.github/workflows/ci.yml`). Pin a `:sha-` tag to stay on a version. (The author's lab redeploys `:main` with Komodo.)
 
-Environment: `CONFIG` (default `/config/config.yml`), `LOG_LEVEL=DEBUG`. Secrets (from the lab's SOPS file, via Ansible): `UDL_PASSWORD`, `MQTT_PASSWORD`, `ALARM_CODE` (disarming from HA; unset, it's refused), `GATEWAY_TOKEN` (unset, there's no gateway; use at least 32 random characters, `openssl rand -hex 32`, or the service warns), `ESPHOME_API_KEY` (the bridge's API key, base64; needed for the `esphome_api` transport).
+Environment: `CONFIG` (default `/config/config.yml`), `LOG_LEVEL=DEBUG`. Secrets, from the environment only: `UDL_PASSWORD`, `MQTT_PASSWORD`, `ALARM_CODE` (disarming from HA; unset, it's refused), `GATEWAY_TOKEN` (unset, there's no gateway; use at least 32 random characters, `openssl rand -hex 32`, or the service warns), `ESPHOME_API_KEY` (the bridge's API key, base64; needed for the `esphome_api` transport).
 
 ## Layout
 
@@ -221,3 +239,7 @@ internal/fakepanel    the simulated panel
 ## Credits
 
 The Connect command numbers, zone types and log event names follow Joseph Heenan and Charly Anderson's decoder ([mpredfearn/texecom-connect](https://github.com/mpredfearn/texecom-connect), Apache-2.0). The area flags and fault tables follow [metaljay/ha-texecom](https://github.com/metaljay/ha-texecom) (MIT). Log event names past 122, and the words the keypad puts after them, come from the panel firmware's own text tables (docs/memory-map.md, "Firmware"), checked against this panel's event log at the keypad. The UDL framing and the Elite 24 layout follow [pialarm](https://github.com/RoganDawes/pialarm) and [pytexalarm](https://github.com/shuckc/pytexalarm). The code here is our own.
+
+## Licence
+
+MIT (see [LICENSE](LICENSE)). Security reports: [SECURITY.md](SECURITY.md). Contributing, including how to check a setting on your own panel: [CONTRIBUTING.md](CONTRIBUTING.md).

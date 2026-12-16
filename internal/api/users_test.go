@@ -26,7 +26,7 @@ func TestSetUserCode(t *testing.T) {
 
 	r := startWith(t, fastHistory, true, "  codes: true", "  control: true")
 	set := func(user int, code any, authority string) (int, map[string]any) {
-		return r.call(t, "POST", fmt.Sprintf("/v1/users/%d/code", user), map[string]any{"code": code, "authority": authority, "by": "Dan"}, token)
+		return r.call(t, "POST", fmt.Sprintf("/v1/users/%d/code", user), map[string]any{"code": code, "authority": authority, "by": "Alex"}, token)
 	}
 	for _, u := range []int{0, 1} {
 		if code, out := set(u, "1357", "5678"); code != 403 || out["code"] != "protected_user" {
@@ -38,7 +38,7 @@ func TestSetUserCode(t *testing.T) {
 			t.Errorf("code %v: %d", c, code)
 		}
 	}
-	// Dan's code has no Setup Users, and the engineer's isn't taken (two: three would lock it out).
+	// Alex's code has no Setup Users, and the engineer's isn't taken (two: three would lock it out).
 	for _, a := range []string{"2468", "1234"} {
 		if code, out := set(5, "1357", a); code != 403 || out["code"] != "wrong_code" {
 			t.Errorf("authority %s: %d %v", a, code, out)
@@ -92,7 +92,7 @@ func TestSetUserCode(t *testing.T) {
 			break
 		}
 	}
-	if codeWrite == nil || codeWrite["secret"] != true || codeWrite["old"] != "" || codeWrite["new"] != "" || codeWrite["by"] != "Dan" {
+	if codeWrite == nil || codeWrite["secret"] != true || codeWrite["old"] != "" || codeWrite["new"] != "" || codeWrite["by"] != "Alex" {
 		t.Fatalf("journal: %v", writes)
 	}
 	if code, out := r.call(t, "POST", fmt.Sprintf("/v1/writes/%v/undo", codeWrite["id"]), map[string]any{}, token); code != 409 || out["code"] != "secret" {

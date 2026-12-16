@@ -6,7 +6,7 @@
 //
 // The gateway listens on the lab VM only: tunnel to it first.
 //
-//	ssh -L 8710:127.0.0.1:8710 admin@192.168.0.12
+//	ssh -L 8710:127.0.0.1:8710 you@your-server   (if the service runs elsewhere)
 //	GATEWAY_TOKEN=… go run ./cmd/memwatch -range live:0x1600-0x1700 -range config:0x5518-0x5640
 //
 // It only reads (POST /v1/raw/read), so secrets come back zeroed, as for any raw read. Every read

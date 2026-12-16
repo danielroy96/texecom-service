@@ -49,7 +49,7 @@ func TestDecodeFixture(t *testing.T) {
 		{"zones", "wireless", 1, false},
 		{"zones", "wiring", 1, 2},   // double pole / EOL, the default
 		{"keypads", "volume", 1, 4}, // stored 3, shown 4
-		{"users", "name", 2, "Dan"},
+		{"users", "name", 2, "Alex"},
 		{"users", "code", 2, true},
 		{"users", "code", 3, false},
 		{"areas", "exit_time", 1, 30},

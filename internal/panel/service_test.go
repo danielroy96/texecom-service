@@ -272,19 +272,19 @@ func TestChangedBy(t *testing.T) {
 	r := start(t, testTiming())
 	r.online(t)
 	who := func() any { return r.broker.JSON("texecom/area/1/attributes")["changed_by"] }
-	// Dan arms at the keypad: his tag, then the exit delay.
+	// Alex arms at the keypad: their tag, then the exit delay.
 	r.panel.Push([]byte{connect.MsgUser, 2, 0})
 	testutil.Eventually(t, wait, "user name", func() bool {
 		r.svc.mu.Lock()
 		defer r.svc.mu.Unlock()
-		return r.svc.users[2] == "Dan"
+		return r.svc.users[2] == "Alex"
 	})
 	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = true })
 	r.panel.Push([]byte{connect.MsgArea, 1, 1})
-	testutil.Eventually(t, wait, "changed by Dan", func() bool { return who() == "Dan" })
+	testutil.Eventually(t, wait, "changed by Alex", func() bool { return who() == "Alex" })
 	r.panel.Push([]byte{connect.MsgArea, 1, 3})
 	testutil.Eventually(t, wait, "armed", r.is("texecom/area/1/state", "armed_away"))
-	if who() != "Dan" {
+	if who() != "Alex" {
 		t.Error("kept through arming -> armed")
 	}
 	// HA disarms.

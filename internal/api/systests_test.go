@@ -91,14 +91,14 @@ func TestSystemTests(t *testing.T) {
 	}
 
 	before := time.Now().Truncate(time.Second)
-	code, out := startTest("strobe", map[string]any{"by": "Dan", "seconds": 30})
+	code, out := startTest("strobe", map[string]any{"by": "Alex", "seconds": 30})
 	if code != 200 {
 		t.Fatalf("start strobe: %d %v", code, out)
 	}
 	run := runOf(t, out)
 	started, _ := time.Parse(time.RFC3339, run["started"].(string))
 	ends, _ := time.Parse(time.RFC3339, run["ends"].(string))
-	if started.Before(before) || ends.Sub(started) != 30*time.Second || run["by"] != "Dan" || run["user"] != nil {
+	if started.Before(before) || ends.Sub(started) != 30*time.Second || run["by"] != "Alex" || run["user"] != nil {
 		t.Errorf("run: %v", run)
 	}
 	if tests, keys := sent(); !slices.EqualFunc(tests, [][]byte{{1, 1}}, slices.Equal) || keys != 0 {
@@ -111,7 +111,7 @@ func TestSystemTests(t *testing.T) {
 		t.Errorf("a second test: %d %v", code, out)
 	}
 	_, info = r.get(t, "/v1/tests")
-	if running := info["running"].(map[string]any); running["test"] != "strobe" || running["by"] != "Dan" {
+	if running := info["running"].(map[string]any); running["test"] != "strobe" || running["by"] != "Alex" {
 		t.Errorf("running: %v", running)
 	}
 	b, _ := json.Marshal(info)
@@ -119,8 +119,8 @@ func TestSystemTests(t *testing.T) {
 		t.Errorf("the banner was served: %s", b)
 	}
 
-	code, out = r.call(t, "POST", "/v1/tests/stop", map[string]any{"by": "Dan"}, token)
-	if code != 200 || runOf(t, out)["result"] != "stopped" || runOf(t, out)["stopped_by"] != "Dan" {
+	code, out = r.call(t, "POST", "/v1/tests/stop", map[string]any{"by": "Alex"}, token)
+	if code != 200 || runOf(t, out)["result"] != "stopped" || runOf(t, out)["stopped_by"] != "Alex" {
 		t.Fatalf("stop: %d %v", code, out)
 	}
 	if tests, _ := sent(); len(tests) != 2 || !slices.Equal(tests[1], []byte{0, 0}) || panelTesting(r) != 0 {

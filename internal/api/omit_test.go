@@ -14,7 +14,7 @@ import (
 func TestOmitAndReinstate(t *testing.T) {
 	r := start(t, false, "  control: true")
 	omit := func(zone, code string) (int, map[string]any) {
-		return r.call(t, "POST", "/v1/zones/"+zone+"/omit", map[string]any{"code": code, "by": "Dan"}, token)
+		return r.call(t, "POST", "/v1/zones/"+zone+"/omit", map[string]any{"code": code, "by": "Alex"}, token)
 	}
 	// Refused before anything is sent: no Omittable attribute (the front door), a zone not in
 	// use, a code that isn't a user's, and the engineer's.
@@ -33,8 +33,8 @@ func TestOmitAndReinstate(t *testing.T) {
 		t.Fatalf("Bypass Zone sent before the checks passed: %d", n)
 	}
 
-	// Dan's code: Bypass Zone 10; the panel reports the zone omitted. No keys are pressed.
-	if code, out := omit("10", "2468"); code != 200 || out["user"] != "Dan" || out["omitted"] != true {
+	// Alex's code: Bypass Zone 10; the panel reports the zone omitted. No keys are pressed.
+	if code, out := omit("10", "2468"); code != 200 || out["user"] != "Alex" || out["omitted"] != true {
 		t.Fatalf("omit the living room: %d %v", code, out)
 	}
 	if n := sent(r, connect.CmdBypassZone); n != 1 {

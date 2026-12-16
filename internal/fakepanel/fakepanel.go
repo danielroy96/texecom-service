@@ -963,7 +963,7 @@ func Fixture(password string) []byte {
 		put(m, userNames+8*u, "", 8)
 		copy(m[userCodes+3*u:], []byte{0xFF, 0xEE, 0xDD})
 	}
-	for u, name := range []string{"Engineer", "Master", "Dan", "James", "Spare"} {
+	for u, name := range []string{"Engineer", "Master", "Alex", "Sam", "Spare"} {
 		put(m, userNames+8*u, name, 8)
 	}
 	copy(m[userCodes:], []byte{0x12, 0x34, 0xDD, 0x56, 0x78, 0xDD, 0x24, 0x68, 0xDD}) // users 0-2
@@ -976,7 +976,7 @@ func Fixture(password string) []byte {
 	}
 	put(m, 0x1100, "Call Engineer to  Reset System", 32)
 	put(m, 0x1120, "Call ARC Centre  to Reset System", 32)
-	put(m, 0x1140, "Call Dan to fix", 32)
+	put(m, 0x1140, "Call the installer", 32)
 	put(m, 0x1160, "No Location Text Has Been Setup", 32)
 	put(m, 0x1180, "Fake Panel", 16)
 	put(m, 0x1190, " * PART ARMED * ", 16)

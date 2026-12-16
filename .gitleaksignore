@@ -1,0 +1,3 @@
+# False positives, checked by hand: a Wintex file name and a list of memory map field keys.
+2694d60f6b563f417b545841ad9b9a3033b89fea:docs/wintex-files.md:generic-api-key:79
+cc909e4d8f021185af438ec8e2e9c8cef40b9e0c:internal/memmap/derived640.go:generic-api-key:310

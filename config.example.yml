@@ -1,16 +1,16 @@
-# texecom-service settings, mounted at /config/config.yml. The live copy is in the lab repo
-# (stacks/texecom/config.yml). Secrets come from the environment, never from here.
+# texecom-service settings, mounted at /config/config.yml. Copy this file and change the hosts.
+# Secrets come from the environment, never from here.
 
 bridge:
   # esphome_api: the bridge's serial_proxy over ESPHome's encrypted API (key in ESPHOME_API_KEY).
   # tcp: a raw, unauthenticated TCP <-> serial bridge (ESPHome stream_server), on bridge.port.
   transport: tcp
-  host: 192.168.0.20 # the ESP32 serial bridge on the panel's COM port
+  host: texecom-bridge.local # the ESP32 serial bridge on the panel's COM port (or its IP address)
   port: 10001 # tcp only; esphome_api defaults to 6053
   # serial_proxy: Texecom panel # esphome_api: the proxy's name on the bridge (default: the first)
 
 mqtt:
-  host: 192.168.0.12
+  host: homeassistant.local # your MQTT broker
   port: 1883
   username: texecom
   topic: texecom
@@ -43,8 +43,12 @@ zones:
 # The gateway API (README). It only starts when GATEWAY_TOKEN is set.
 gateway:
   port: 8710
-  # UDL writes to the panel's config memory. Leave off until the app's memory map is checked.
+  # UDL writes to the panel's config memory, from the app's settings pages. Each is journalled
+  # and can be undone. Take a snapshot (or a Wintex backup) before turning it on.
   writes: false
+  # Also lets the app change settings placed from Wintex's tables but not yet checked on this
+  # model ("derived": every model but the Elite 64). Only to help check a model.
+  writes_unverified: false
   # Lets texecom-dashboard press keys on the panel's virtual keypad. Off by default: anything
   # that can press keys can arm, disarm and open the engineer menu with the right code. Also
   # covers showing a message on the keypad (Connect's Set LCD Display), while every area is unset.
@@ -53,8 +57,8 @@ gateway:
   # store any). Unnamed ones show as "Keypad 1" and so on.
   keypad_names: [Hall]
   # Lets texecom-dashboard reset an area after an alarm, as a user would at the keypad: only when
-  # the area is unset and the panel asks for a reset. The panel itself refuses one that needs an
-  # engineer or anti-code reset.
+  # the area is unset and the panel asks for a reset. One that needs an engineer or anti-code
+  # reset is refused by the service (the panel's own reset command doesn't check).
   reset: false
   # Lets texecom-dashboard set the panel's clock to this server's time (Connect command 24),
   # only while every area is unset. Also gives Home Assistant a Set panel clock button.
@@ -64,13 +68,14 @@ gateway:
   # omitting need one of the panel's own user codes, which the service checks and never sends out.
   control: false
   # Lets texecom-dashboard turn chime on and off per area, by pressing the virtual keypad's Chime
-  # key (no code), only while every area is unset. Does nothing until the memory map knows where
-  # the panel keeps chime (alarm roadmap 10).
+  # key (no code), only while every area is unset.
   chime: false
-  # Lets texecom-dashboard run the panel's own tests from the user menu (bell, strobe, speaker,
-  # walk test) with a panel user's code that has System Tests (alarm roadmap 16). The bell test
-  # is loud and heard outside; bell and speaker tests are refused from 21:00 to 08:00.
+  # Lets texecom-dashboard run the panel's own tests (bell, strobe, speaker, panel and digi
+  # outputs) with the panel's test command, at any hour and with no code. The bell test is loud
+  # and heard outside.
   tests: false
+  # Sounders this house doesn't have, so their tests aren't offered: bell, strobe, speaker.
+  # tests_not_fitted: [strobe]
   # Lets texecom-dashboard set or clear a panel user's code (alarm roadmap 18), write only: the
   # code is never read back out, logged or kept. Needs writes too, and the code of a panel user
   # with Setup Users who has the user's areas, as at the keypad. Never the engineer or master code.

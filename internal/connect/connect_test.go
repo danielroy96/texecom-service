@@ -162,8 +162,8 @@ func TestAreaFlagsState(t *testing.T) {
 }
 
 func TestUserNameNeverReadsTheCode(t *testing.T) {
-	data := append(append([]byte("Dan\x00\x00\x00\x00\x00"), 0x12, 0x34), make([]byte, 13)...)
-	if got := ParseUserName(data); got != "Dan" {
+	data := append(append([]byte("Alex\x00\x00\x00\x00"), 0x12, 0x34), make([]byte, 13)...)
+	if got := ParseUserName(data); got != "Alex" {
 		t.Errorf("got %q", got)
 	}
 	if ParseUserName(make([]byte, 23)) != "" || ParseUserName([]byte{NAK}) != "" {

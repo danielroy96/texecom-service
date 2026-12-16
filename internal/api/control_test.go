@@ -37,7 +37,7 @@ func TestControlIsOffByDefault(t *testing.T) {
 
 func TestArmAndDisarmWithAPanelCode(t *testing.T) {
 	r := start(t, false, "  control: true")
-	code, out := r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full", "by": "Dan"}, token)
+	code, out := r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full", "by": "Alex"}, token)
 	// The lab panel's remote arming is Instant (System config 58): only the exit settle time (8 s).
 	if code != 200 || out["exit_seconds"] != 8.0 {
 		t.Fatalf("arm: %d %v", code, out)
@@ -62,9 +62,9 @@ func TestArmAndDisarmWithAPanelCode(t *testing.T) {
 	if r.panel.Count(connect.CmdDisarmAreas) != 0 {
 		t.Fatal("a wrong code reached the panel")
 	}
-	code, out = r.call(t, "POST", "/v1/areas/1/disarm", map[string]any{"code": "2468", "by": "Dan"}, token)
-	if code != 200 || out["user"] != "Dan" {
-		t.Fatalf("disarm with Dan's code: %d %v", code, out)
+	code, out = r.call(t, "POST", "/v1/areas/1/disarm", map[string]any{"code": "2468", "by": "Alex"}, token)
+	if code != 200 || out["user"] != "Alex" {
+		t.Fatalf("disarm with Alex's code: %d %v", code, out)
 	}
 	testutil.Eventually(t, 5*time.Second, "disarmed", func() bool { return areaState(t, r) == "disarmed" })
 	if code, out := r.call(t, "POST", "/v1/areas/1/disarm", map[string]any{"code": "2468"}, token); code != 409 || out["code"] != "not_set" {
@@ -170,7 +170,7 @@ func TestConcurrentWrongCodesStillLockOut(t *testing.T) {
 func TestArmWithTimedRemoteArming(t *testing.T) {
 	r := start(t, false, "  control: true")
 	r.panel.Lock(func(p *fakepanel.Panel) { p.Mem[0x1070+58/8] &^= 1 << (58 % 8) })
-	code, out := r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full", "by": "Dan"}, token)
+	code, out := r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full", "by": "Alex"}, token)
 	if code != 200 || out["exit_seconds"] != 30.0 {
 		t.Fatalf("arm: %d %v", code, out)
 	}

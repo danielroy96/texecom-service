@@ -85,21 +85,21 @@ func TestRefusesBadFiles(t *testing.T) {
 }
 
 func TestRoundTripsACIF(t *testing.T) {
-	c := &CIF{Key: 7, Ref: "HOME", Name: "Dan", Address: [4]string{"1 The Street", "Town"}, Postcode: "AB1 2CD",
+	c := &CIF{Key: 7, Ref: "HOME", Name: "Alex", Address: [4]string{"1 The Street", "Town"}, Postcode: "AB1 2CD",
 		Telephone: "01234 567890", PanelType: 0x13, Version: "6.06", Password: "1234"}
 	b := c.Bytes()
 	if len(b) != CIFSize || binary.LittleEndian.Uint16(b) != 7 || b[0x150] != 0x13 {
 		t.Fatalf("% x", b[:4])
 	}
 	// The reference is plain (it's the file name); the rest is shifted by the key.
-	if string(b[3:7]) != "HOME" || b[0x1C] != 3 || b[0x1D] != 'D'+7 {
+	if string(b[3:7]) != "HOME" || b[0x1C] != 4 || b[0x1D] != 'A'+7 {
 		t.Fatalf("ref % x, name % x", b[2:8], b[0x1C:0x20])
 	}
 	got, err := ReadCIF(b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Ref != "HOME" || got.Name != "Dan" || got.Address[1] != "Town" || got.Postcode != "AB1 2CD" ||
+	if got.Ref != "HOME" || got.Name != "Alex" || got.Address[1] != "Town" || got.Postcode != "AB1 2CD" ||
 		got.Version != "6.06" || got.Password != "1234" || got.PanelType != 0x13 {
 		t.Fatalf("read back %+v", got)
 	}

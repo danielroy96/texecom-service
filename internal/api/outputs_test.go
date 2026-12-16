@@ -86,7 +86,7 @@ func TestPCOutputs(t *testing.T) {
 	set := func(n string, body map[string]any) (int, map[string]any) {
 		return r.call(t, "POST", "/v1/outputs/pc/"+n, body, token)
 	}
-	if code, out := set("2", map[string]any{"on": true, "by": "Dan"}); code != 200 || out["on"] != true {
+	if code, out := set("2", map[string]any{"on": true, "by": "Alex"}); code != 200 || out["on"] != true {
 		t.Fatalf("turn PC output 2 on: %d %v", code, out)
 	}
 	var bits byte
@@ -153,7 +153,7 @@ func TestControlTimers(t *testing.T) {
 	set := func(n string, body map[string]any) (int, map[string]any) {
 		return r.call(t, "POST", "/v1/timers/"+n, body, token)
 	}
-	if code, out := set("1", map[string]any{"on": true, "by": "Dan"}); code != 200 || out["on"] != true {
+	if code, out := set("1", map[string]any{"on": true, "by": "Alex"}); code != 200 || out["on"] != true {
 		t.Fatalf("turn timer 1 on: %d %v", code, out)
 	}
 	if code, out := set("4", map[string]any{"on": true}); code != 409 || out["code"] != "time_arming" {
@@ -188,7 +188,7 @@ func TestOutputTypeWrites(t *testing.T) {
 	r := start(t, true)
 	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Mem[0x11B4:], []byte{20, 2}) }) // panel output 2: Area, Entry/Exit Mode
 	patch := func(n string, values map[string]any) (int, map[string]any) {
-		return r.call(t, "PATCH", "/v1/config/outputs/"+n, map[string]any{"values": values, "by": "Dan"}, token)
+		return r.call(t, "PATCH", "/v1/config/outputs/"+n, map[string]any{"values": values, "by": "Alex"}, token)
 	}
 	if code, out := patch("2", map[string]any{"group": 6}); code != 400 || out["field"] != "pc_output" {
 		t.Errorf("group alone: %d %v", code, out)

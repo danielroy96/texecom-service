@@ -250,7 +250,7 @@ func TestConfigReadsLogInOnceAndKeepConnectWorking(t *testing.T) {
 	}
 	_, users := r.get(t, "/v1/config/users")
 	u := users["items"].([]any)
-	if v := u[2].(map[string]any)["values"].(map[string]any); v["name"] != "Dan" || v["code"] != true {
+	if v := u[2].(map[string]any)["values"].(map[string]any); v["name"] != "Alex" || v["code"] != true {
 		t.Errorf("user 2 %v", v)
 	}
 	if v := u[3].(map[string]any)["values"].(map[string]any); v["code"] != false {
