@@ -197,3 +197,105 @@ func TestForbiddenCommandsAreNeverSent(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+// silentPanel counts what reaches it, Connect commands and UDL requests by their first byte, and
+// answers a keypress only if late is set, that long after it arrives.
+type silentPanel struct {
+	conn net.Conn
+	late time.Duration
+	mu   sync.Mutex
+	got  map[byte]int
+}
+
+func (p *silentPanel) run() {
+	parser := Parser{UDLPending: true}
+	buf := make([]byte, 1024)
+	for {
+		n, err := p.conn.Read(buf)
+		if err != nil {
+			return
+		}
+		for _, it := range parser.Feed(buf[:n]) {
+			var first byte
+			switch it := it.(type) {
+			case Frame:
+				first = it.Payload[0]
+				if first == connect.CmdKeyPress && p.late > 0 {
+					seq := it.Seq
+					time.AfterFunc(p.late, func() { p.conn.Write(connect.ResponseFrame(seq, []byte{first, connect.ACK})) })
+				}
+			case UDLReply:
+				first = it.Body[0]
+			}
+			p.mu.Lock()
+			p.got[first]++
+			p.mu.Unlock()
+		}
+	}
+}
+
+func (p *silentPanel) count(b byte) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.got[b]
+}
+
+// A keypress whose reply is lost is never sent again: the panel would act on it twice (a second
+// No flips a System Config option back). Reads still are.
+func TestKeypressesAreSentOnce(t *testing.T) {
+	a, b := net.Pipe()
+	panel := &silentPanel{conn: b, got: map[byte]int{}}
+	go panel.run()
+	const timeout = 20 * time.Millisecond
+	l := New(a, Options{CmdTimeout: timeout, CmdRetries: 3, UDLTimeout: timeout, UDLRetries: 2}, func(Frame) {})
+	defer l.Close()
+	ctx := context.Background()
+
+	began := time.Now()
+	if _, err := l.Request(ctx, High, connect.CmdKeyPress, []byte{0x0F}); !errors.Is(err, ErrTimeout) {
+		t.Errorf("Connect keypress: %v", err)
+	}
+	if took := time.Since(began); took < 3*timeout {
+		t.Errorf("Connect keypress gave up after %v: it should wait as long as three sends would", took)
+	}
+	if _, err := l.UDL(ctx, High, []byte{udl.Key, 1, 0x0F}, 0); !errors.Is(err, ErrTimeout) {
+		t.Errorf("UDL keypress: %v", err)
+	}
+	if _, err := l.Request(ctx, Normal, connect.CmdGetLCDDisplay, nil); !errors.Is(err, ErrTimeout) {
+		t.Errorf("Connect read: %v", err)
+	}
+	if _, err := l.UDL(ctx, Normal, udl.ReadRequest(udl.Config, 0x1180, 16), 0); !errors.Is(err, ErrTimeout) {
+		t.Errorf("UDL read: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond) // the last frame through the pipe
+	for _, c := range []struct {
+		what  string
+		first byte
+		want  int
+	}{
+		{"Connect keypress", connect.CmdKeyPress, 1},
+		{"UDL keypress", udl.Key, 1},
+		{"Connect read", connect.CmdGetLCDDisplay, 3},
+		{"UDL read", 'O', 2},
+	} {
+		if n := panel.count(c.first); n != c.want {
+			t.Errorf("%s sent %d times, want %d", c.what, n, c.want)
+		}
+	}
+}
+
+// A keypress reply that comes late, after the first send's timeout, still counts.
+func TestLateKeypressReply(t *testing.T) {
+	a, b := net.Pipe()
+	const timeout = 20 * time.Millisecond
+	panel := &silentPanel{conn: b, got: map[byte]int{}, late: 2 * timeout}
+	go panel.run()
+	l := New(a, Options{CmdTimeout: timeout, CmdRetries: 3}, func(Frame) {})
+	defer l.Close()
+	if ok, err := l.Acked(context.Background(), High, connect.CmdKeyPress, []byte{0x0F}); err != nil || !ok {
+		t.Errorf("late reply: %v %v", ok, err)
+	}
+	if n := panel.count(connect.CmdKeyPress); n != 1 {
+		t.Errorf("sent %d times", n)
+	}
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -84,7 +85,9 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 	kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	err = s.pressKeys(kctx, []byte{Keys["chime"]}, nil)
 	cancel()
-	if err != nil {
+	// No reply: the press was sent once and may have gone in (link sends keypresses once), so the
+	// area flag says whether it did.
+	if err != nil && !errors.Is(err, link.ErrTimeout) {
 		return httpError{http.StatusServiceUnavailable, "couldn't press Chime: " + err.Error(), nil}
 	}
 	for deadline := time.Now().Add(ChimeWait); ; {
@@ -98,8 +101,11 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	return httpError{http.StatusConflict, "Chime was pressed, but this area's chime didn't change: the virtual keypad may not be in its chime areas",
-		map[string]any{"code": CodeNotConfirmed}}
+	msg := "Chime was pressed, but this area's chime didn't change: the virtual keypad may not be in its chime areas"
+	if err != nil {
+		msg = "Chime was pressed but the panel didn't answer, and this area's chime didn't change"
+	}
+	return httpError{http.StatusConflict, msg, map[string]any{"code": CodeNotConfirmed}}
 }
 
 // jsonKeys turns a map by number into one by string, as JSON objects need.

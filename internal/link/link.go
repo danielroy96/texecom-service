@@ -34,9 +34,11 @@ var (
 // Options are the protocol timings. The zero value is filled with the defaults.
 type Options struct {
 	CmdTimeout time.Duration // per Connect attempt; the spec suggests 2-3 s
-	CmdRetries int           // a reply can be lost when an event collides with it
+	CmdRetries int           // sends of a Connect command whose reply is lost (an event can collide with it)
 	UDLTimeout time.Duration // per UDL attempt; a 240-byte read takes ~0.25 s on the wire
-	UDLRetries int           // every UDL request we send is safe to repeat
+	UDLRetries int           // sends of a UDL request whose reply is lost
+	// A request that does harm twice (sendOnce) is sent once, and waits as long as all the sends
+	// would have.
 }
 
 func (o *Options) fill() {
@@ -271,16 +273,38 @@ func (l *Link) write(b []byte) error {
 	return nil
 }
 
+// sendOnce: a request that mustn't be sent again when its reply doesn't come. The panel doesn't
+// drop a repeated Connect command (the seq is only copied into the reply: firmware 0x0FA1C8, in
+// the handler at 0x0F8D60) and UDL has no seq, so a resend runs the command again. That only does
+// harm for a keypress: a second No flips a System Config option back, a second Chime turns chime
+// off again, a second digit makes a wrong code. Everything else the service sends reads, or sets
+// a state that's the same however often it's set.
+func (r *request) sendOnce() bool {
+	if r.udl {
+		return len(r.body) > 0 && r.body[0] == udl.Key
+	}
+	return r.cmd == connect.CmdKeyPress
+}
+
+// attempts is how many times to send r, and how long to wait for a reply after each send.
+func (r *request) attempts(retries int) (int, time.Duration) {
+	if r.sendOnce() {
+		return 1, r.timeout * time.Duration(retries)
+	}
+	return retries, r.timeout
+}
+
 func (l *Link) doConnect(r *request) ([]byte, error) {
 	seq := l.seq
 	l.seq++
 	frame := connect.Command(seq, r.cmd, r.body)
 	l.drain()
-	for range l.opts.CmdRetries {
+	sends, wait := r.attempts(l.opts.CmdRetries)
+	for range sends {
 		if err := l.write(frame); err != nil {
 			return nil, err
 		}
-		timer := time.NewTimer(r.timeout)
+		timer := time.NewTimer(wait)
 	wait:
 		for {
 			select {
@@ -292,13 +316,16 @@ func (l *Link) doConnect(r *request) ([]byte, error) {
 				}
 				l.log.Debug("stray reply", "want_seq", seq)
 			case <-timer.C:
-				l.log.Debug("no reply: resending", "cmd", r.cmd, "seq", seq)
+				l.log.Debug("no reply in time", "cmd", r.cmd, "seq", seq)
 				break wait
 			case <-l.done:
 				timer.Stop()
 				return nil, l.err
 			}
 		}
+	}
+	if r.sendOnce() {
+		return nil, fmt.Errorf("%w to Connect command %d (sent once: it may have been carried out)", ErrTimeout, r.cmd)
 	}
 	return nil, fmt.Errorf("%w to Connect command %d", ErrTimeout, r.cmd)
 }
@@ -308,11 +335,12 @@ func (l *Link) doUDL(r *request) ([]byte, error) {
 	defer l.udlPending.Store(false)
 	l.drain()
 	frame := udl.Frame(r.body)
-	for range l.opts.UDLRetries {
+	sends, wait := r.attempts(l.opts.UDLRetries)
+	for range sends {
 		if err := l.write(frame); err != nil {
 			return nil, err
 		}
-		timer := time.NewTimer(r.timeout)
+		timer := time.NewTimer(wait)
 	wait:
 		for {
 			select {
@@ -322,13 +350,16 @@ func (l *Link) doUDL(r *request) ([]byte, error) {
 					return u.Body, nil
 				}
 			case <-timer.C:
-				l.log.Debug("no UDL reply: resending", "cmd", string(r.body[:1]))
+				l.log.Debug("no UDL reply in time", "cmd", string(r.body[:1]))
 				break wait
 			case <-l.done:
 				timer.Stop()
 				return nil, l.err
 			}
 		}
+	}
+	if r.sendOnce() {
+		return nil, fmt.Errorf("%w to UDL %q (sent once: it may have been carried out)", ErrTimeout, r.body[:1])
 	}
 	return nil, fmt.Errorf("%w to UDL %q", ErrTimeout, r.body[:1])
 }

@@ -121,6 +121,10 @@ type Panel struct {
 	RefuseWrites bool
 	// LiveWrites are the UDL live writes received, as address and data.
 	LiveWrites []LiveWrite
+	// LoseReplies is how many replies to lose on the way back, by Connect command or UDL request
+	// letter (they don't overlap): the panel acts on the request but the reply never arrives, as
+	// when an event collides with it on the line.
+	LoseReplies map[byte]int
 	// IgnoreBypass ACKs Bypass Zone and Unbypass Zone without doing anything, as the real panel
 	// does when it won't (the firmware ACKs either way).
 	IgnoreBypass bool
@@ -243,11 +247,24 @@ func (p *Panel) handle(conn net.Conn) {
 	}
 }
 
+// loseReply reports whether to lose the reply to this command or request (LoseReplies).
+func (p *Panel) loseReply(first byte) bool {
+	if p.LoseReplies[first] > 0 {
+		p.LoseReplies[first]--
+		return true
+	}
+	return false
+}
+
 // ------------------------------------------------------------------------------- Connect
 
 func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 	p.Received = append(p.Received, int(cmd))
-	reply := func(data ...byte) { conn.Write(connect.ResponseFrame(seq, append([]byte{cmd}, data...))) }
+	reply := func(data ...byte) {
+		if !p.loseReply(cmd) {
+			conn.Write(connect.ResponseFrame(seq, append([]byte{cmd}, data...)))
+		}
+	}
 	ack := func(ok bool) {
 		if ok {
 			reply(connect.ACK)
@@ -773,7 +790,11 @@ func (p *Panel) Screen() []byte {
 // ----------------------------------------------------------------------------------- UDL
 
 func (p *Panel) onUDL(conn net.Conn, body []byte) {
-	reply := func(b ...byte) { conn.Write(udl.Frame(b)) }
+	reply := func(b ...byte) {
+		if !p.loseReply(body[0]) {
+			conn.Write(udl.Frame(b))
+		}
+	}
 	cmd, rest := body[0], body[1:]
 	switch {
 	case cmd == 'Z' && len(rest) == 0:

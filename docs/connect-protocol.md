@@ -14,7 +14,7 @@ How the Premier Elite's firmware handles Connect frames. It was read from the pa
   - The panel acts only on `C`. Frames of type `R` and `M` sent to it are ignored, and anything else is rejected.
 - **length:** the whole frame from `t` to the CRC. So a command with no payload has length 6.
 - **crc:** CRC-8 (polynomial 0x85, initial 0xFF) over everything before it.
-- **seq:** copied into the reply.
+- **seq:** copied into the reply, and used for nothing else. The handler (0x0F8D60) reads it into its frame copy and only pushes it back for the reply (0x0FA1C8). It never compares it with the last one, so a command sent twice with the same seq runs twice. That's why the service sends a keypress only once: when its reply is lost, a resend would press the key again (`link.sendOnce`).
 - **Reply:** an `R` frame whose payload is the command number, then the data.
   - "ACK" below means the reply is the command number then `06`.
   - Any failure replies with the command number then `15` (NAK). Failures include a wrong length, a value out of range, an unknown command, not being logged in, or the panel refusing.
