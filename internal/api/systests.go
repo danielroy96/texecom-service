@@ -22,7 +22,7 @@ import (
 //
 //	GET  /v1/tests                what can run, what's running, recent runs, and soak test
 //	POST /v1/tests/{test}/start   {"code": "1234", "seconds": 60, "by": "<who>", "method": "panel",
-//	                              "volume": 6, "outputs": [1, 2]}
+//	                              "outputs": [1, 2]}
 //	POST /v1/tests/stop           {"by": "<who>"}
 //
 // The bell, strobe, speaker, panel outputs and digi outputs tests run with the panel's own test
@@ -32,9 +32,10 @@ import (
 // (the test's area flag for area 1, or its output test bit) and stops with the command's stop,
 // which the service has to send: the panel never stops it. That stop clears every area's bell,
 // strobe and speaker flags and the output tests, so it isn't sent while an area is in alarm: it
-// would silence the alarm too. The speaker test plays at a chosen volume (1-8, by default the
-// advisory volume), which the panel keeps for every advisory tone until an area is unset, so the
-// stop writes the advisory volume back. A run under way is kept on disk (history.TestRuns), and a
+// would silence the alarm too. The speaker test's argument is the advisory volume, and its stop
+// writes the advisory volume back to the speaker's live volume: in the V6.06.03 firmware the
+// argument sets that, and the stop doesn't put it back (on the lab's V6.06.02 panel it changed
+// nothing, and no volume sounded different, so there's no volume to choose). A run under way is kept on disk (history.TestRuns), and a
 // service that restarts sends the stop when it comes back.
 //
 // The walk test (and, with {"method": "keypad"}, the bell, strobe and speaker) runs from the user
@@ -79,8 +80,9 @@ type sysTest struct {
 	Panel      []byte `json:"-"`
 	PanelFlag  int    `json:"-"`
 	RunningBit byte   `json:"-"`
-	// Volume: it takes a volume, 1-8 (the speaker).
-	Volume bool `json:"volume"`
+	// Volume: the panel test command's argument is the advisory volume, written back at the stop
+	// (the speaker).
+	Volume bool `json:"-"`
 	// Outputs: an output test, of these outputs (items of the outputs resource).
 	Outputs *outputSet `json:"-"`
 	// Methods are how it can run: "panel" when it has Panel, "keypad" when it has Item.
@@ -103,7 +105,7 @@ var SystemTests = []sysTest{
 		Help: "Flashes the bell box's strobe. Seen from the street."},
 	{Key: "speaker", Label: "Speaker test", Loud: true, Default: 15, Max: 60, Item: "4", Want: "test", Seek: "speaker", Flag: -1,
 		Panel: []byte{udl.TestSpeaker, 0}, PanelFlag: connect.FlagInternalAlarm, Volume: true, Methods: []string{"keypad", "panel"},
-		Help: "Sounds the panel's loudspeakers indoors, at the volume you choose."},
+		Help: "Sounds the panel's loudspeakers indoors."},
 	{Key: "panel_outputs", Label: "Panel outputs test", Outside: true, Loud: true, Default: 10, Max: 60, Flag: -1,
 		Panel: []byte{udl.TestPanelOutputs, 0}, PanelFlag: -1, RunningBit: 1 << 1, Outputs: &outputSet{"Panel output", 1, 2}, Methods: []string{"panel"},
 		Help: "Switches on the panel's own outputs you choose, whatever they're programmed for. Output 1 drives the bell."},
@@ -136,7 +138,6 @@ type TestRun struct {
 	Label     string       `json:"label"`
 	By        string       `json:"by,omitempty"`
 	Method    string       `json:"method,omitempty"`  // "panel" for the panel's test command; empty, the keypad
-	Volume    int          `json:"volume,omitempty"`  // the speaker test's volume, 1-8
 	Outputs   []int        `json:"outputs,omitempty"` // an output test's outputs
 	User      string       `json:"user,omitempty"`    // whose code
 	Started   string       `json:"started"`
@@ -207,12 +208,11 @@ func (s *Server) getTests(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// testView is a test as GET /v1/tests serves it: the methods this panel has, an output test's
-// outputs, and the speaker's default volume.
+// testView is a test as GET /v1/tests serves it: the methods this panel has, and an output
+// test's outputs.
 type testView struct {
 	sysTest
-	Outputs       []testOutput `json:"outputs,omitempty"`
-	DefaultVolume int          `json:"default_volume,omitempty"`
+	Outputs []testOutput `json:"outputs,omitempty"`
 }
 
 // testOutput is one output an output test can switch: its number in the test, and what it's
@@ -264,11 +264,6 @@ func (s *Server) testViews(ctx context.Context) []testView {
 				o := testOutput{Number: i + 1, Label: fmt.Sprintf("%s %d", def.Outputs.Label, i+1)}
 				o.Function, _ = outputs[def.Outputs.First+i]["function"].(string)
 				v.Outputs = append(v.Outputs, o)
-			}
-		}
-		if def.Volume {
-			if vol, err := s.advisoryVolume(ctx); err == nil {
-				v.DefaultVolume = vol + 1
 			}
 		}
 		out = append(out, v)
@@ -360,7 +355,6 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 		Seconds int    `json:"seconds"`
 		By      string `json:"by"`
 		Method  string `json:"method"`
-		Volume  int    `json:"volume"`
 		Outputs []int  `json:"outputs"`
 	}
 	if err := readJSON(r, &body); err != nil {
@@ -384,12 +378,6 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	var arg byte
 	if panelMethod {
 		arg = def.Panel[1]
-	}
-	if body.Volume != 0 && (!def.Volume || !panelMethod) {
-		return httpError{http.StatusBadRequest, "only the speaker test, with the panel's test command, takes a volume", nil}
-	}
-	if body.Volume != 0 && (body.Volume < 1 || body.Volume > 8) {
-		return httpError{http.StatusBadRequest, "volume is 1 to 8", nil}
 	}
 	if def.Outputs == nil && len(body.Outputs) > 0 {
 		return httpError{http.StatusBadRequest, def.Label + " doesn't take outputs", nil}
@@ -470,10 +458,6 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 			}
 			tr.restore = vol
 			tr.arg = byte(vol)
-			if body.Volume != 0 {
-				tr.arg = byte(body.Volume - 1)
-			}
-			tr.run.Volume = int(tr.arg) + 1
 		}
 		start = func() error { return s.startPanelTest(ctx, tr) }
 	} else {

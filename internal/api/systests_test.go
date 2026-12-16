@@ -261,33 +261,23 @@ func TestSystemTestsByPanelCommand(t *testing.T) {
 	}
 }
 
-// The speaker test plays at the volume asked for, and the stop puts the advisory volume back.
+// The speaker test sends the advisory volume, and the stop puts the advisory volume back into
+// the speaker's live volume (the V6.06.03 firmware's test sets it).
 func TestSpeakerTestVolume(t *testing.T) {
 	fastTests(t)
 	r := start(t, false, "  tests: true")
 	volume := func() (v byte) { r.panel.Lock(func(p *fakepanel.Panel) { v = p.Live[0x3907] }); return }
 	_, info := r.get(t, "/v1/tests")
 	for _, x := range info["tests"].([]any) {
-		if x := x.(map[string]any); x["key"] == "speaker" && (x["volume"] != true || x["default_volume"] != 6.0) {
+		if x := x.(map[string]any); x["key"] == "speaker" && (x["volume"] != nil || x["default_volume"] != nil) {
 			t.Errorf("speaker: %v", x)
 		}
 	}
-	for _, bad := range []map[string]any{{"volume": 9}, {"volume": -1}, {"volume": 3, "method": "keypad"}} {
-		bad["code"] = "2468"
-		if code, _ := r.call(t, "POST", "/v1/tests/speaker/start", bad, token); code != 400 {
-			t.Errorf("%v: %d", bad, code)
-		}
-	}
-	if code, _ := r.call(t, "POST", "/v1/tests/bell/start", map[string]any{"code": "2468", "volume": 3}, token); code != 400 {
-		t.Errorf("bell with a volume: %d", code)
-	}
-	code, out := r.call(t, "POST", "/v1/tests/speaker/start", map[string]any{"code": "2468", "volume": 2}, token)
-	if code != 200 || runOf(t, out)["volume"] != 2.0 || runOf(t, out)["method"] != "panel" {
+	code, out := r.call(t, "POST", "/v1/tests/speaker/start", map[string]any{"code": "2468"}, token)
+	if code != 200 || runOf(t, out)["volume"] != nil || runOf(t, out)["method"] != "panel" {
 		t.Fatalf("start: %d %v", code, out)
 	}
-	if v := volume(); v != 1 {
-		t.Errorf("volume while testing: %d", v)
-	}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Live[0x3907] = 0 })
 	if code, out := r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token); code != 200 || out["ok"] != true {
 		t.Fatalf("stop: %d %v", code, out)
 	}
