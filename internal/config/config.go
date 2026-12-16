@@ -68,6 +68,10 @@ type Gateway struct {
 	Host   string `yaml:"host"`
 	Port   int    `yaml:"port"`
 	Writes bool   `yaml:"writes"`
+	// WritesUnverified also lets the app change settings whose address comes from Wintex's
+	// tables but hasn't been checked on this model of panel (status "derived": every model but
+	// the Elite 64). Off by default; turn it on to help check a model, with a backup taken first.
+	WritesUnverified bool `yaml:"writes_unverified"`
 	// Keypad lets texecom-dashboard press keys on the panel's virtual keypad (POST /v1/keypad).
 	// Off by default: anything that can press keys can arm, disarm and open the engineer menu
 	// with the right code.

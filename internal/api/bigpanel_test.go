@@ -55,3 +55,63 @@ func TestElite640ConfigAbove32K(t *testing.T) {
 		t.Errorf("snapshot: %d bytes, user 1 %q", len(data), data[0x130C8:0x130D0])
 	}
 }
+
+// Settings only derived from Wintex (every model but the Elite 64) are read, but changed only with
+// gateway.writes_unverified.
+func TestDerivedFieldsNeedWritesUnverified(t *testing.T) {
+	elite48 := func(p *fakepanel.Panel) { p.Identity = "Elite 48     ENG->SW V6.06.02LS1" }
+	for _, unverified := range []bool{false, true} {
+		var extra []string
+		if unverified {
+			extra = []string{"  writes_unverified: true"}
+		}
+		r := startPanel(t, elite48, nil, true, extra...)
+		_, schema := r.get(t, "/v1/schema")
+		if schema["match"] != "exact" {
+			t.Fatalf("match %v", schema["match"])
+		}
+		if w := fieldWritable(t, schema, "zones", "name"); w != unverified {
+			t.Errorf("writes_unverified %v: zone name writable %v", unverified, w)
+		}
+		code, out := r.call(t, "PATCH", "/v1/config/zones/1", map[string]any{"values": map[string]any{"name": "Hall"}}, token)
+		if unverified && code != 200 || !unverified && code != 403 {
+			t.Errorf("writes_unverified %v: PATCH %d %v", unverified, code, out)
+		}
+	}
+}
+
+// An Elite 64 on firmware the map wasn't verified on: settings are shown, never changed.
+func TestCompatibleFirmwareIsReadOnly(t *testing.T) {
+	r := startPanel(t, func(p *fakepanel.Panel) { p.Identity = "Elite 64     ENG->SW V6.05.01LS1" }, nil, true)
+	_, schema := r.get(t, "/v1/schema")
+	if schema["match"] != "compatible" || fieldWritable(t, schema, "zones", "name") {
+		t.Errorf("schema: match %v", schema["match"])
+	}
+	if code, zone := r.get(t, "/v1/config/zones/9"); code != 200 || zone["values"].(map[string]any)["name"] != "Front Door" {
+		t.Errorf("zone 9: %d %v", code, zone)
+	}
+	if code, _ := r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall"}}, token); code != 403 {
+		t.Errorf("PATCH on compatible firmware: %d", code)
+	}
+	_, info := r.get(t, "/v1/panel")
+	if info["memory_map"].(map[string]any)["match"] != "compatible" {
+		t.Errorf("panel %v", info["memory_map"])
+	}
+}
+
+func fieldWritable(t *testing.T, schema map[string]any, resource, key string) bool {
+	t.Helper()
+	for _, res := range schema["resources"].([]any) {
+		res := res.(map[string]any)
+		if res["key"] != resource {
+			continue
+		}
+		for _, f := range res["fields"].([]any) {
+			if f := f.(map[string]any); f["key"] == key {
+				return f["writable"] == true
+			}
+		}
+	}
+	t.Fatalf("no %s.%s in the schema", resource, key)
+	return false
+}

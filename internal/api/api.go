@@ -322,16 +322,23 @@ func readJSON(r *http.Request, v any) error {
 
 // --------------------------------------------------------------------------------- panel
 
+// memmap is the connected panel's memory map: one verified for its firmware series, or (read-only,
+// see writable) one for the same model on another firmware.
 func (s *Server) memmap() (*memmap.Map, error) {
+	m, _, err := s.mapMatch()
+	return m, err
+}
+
+func (s *Server) mapMatch() (*memmap.Map, memmap.Match, error) {
 	info, ok := s.panel.Info()
 	if !ok {
-		return nil, panel.ErrNoSession
+		return nil, memmap.MatchNone, panel.ErrNoSession
 	}
-	m := memmap.For(info.Model, info.Firmware)
+	m, match := memmap.Resolve(info.Model, info.Firmware)
 	if m == nil {
-		return nil, httpError{http.StatusNotImplemented, fmt.Sprintf("no memory map for a %q yet", info.Model), nil}
+		return nil, match, httpError{http.StatusNotImplemented, fmt.Sprintf("no memory map for a %q yet", info.Model), nil}
 	}
-	return m, nil
+	return m, match, nil
 }
 
 func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
@@ -350,8 +357,8 @@ func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
 	}
 	if known {
 		out["panel"] = info
-		if m := memmap.For(info.Model, info.Firmware); m != nil {
-			out["memory_map"] = map[string]string{"panel": m.Panel, "firmware": m.Firmware}
+		if m, match := memmap.Resolve(info.Model, info.Firmware); m != nil {
+			out["memory_map"] = map[string]string{"panel": m.Panel, "firmware": m.Firmware, "match": matchName(match)}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -388,7 +395,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) error {
 // -------------------------------------------------------------------------------- schema
 
 func (s *Server) schema(w http.ResponseWriter, r *http.Request) error {
-	m, err := s.memmap()
+	m, match, err := s.mapMatch()
 	if err != nil {
 		return err
 	}
@@ -404,7 +411,7 @@ func (s *Server) schema(w http.ResponseWriter, r *http.Request) error {
 	for _, res := range m.Resources {
 		rr := resource{Resource: res}
 		for _, f := range res.Fields {
-			rr.Fields = append(rr.Fields, field{f, s.gw.Writes && f.Writable()})
+			rr.Fields = append(rr.Fields, field{f, s.gw.Writes && s.writable(f)})
 		}
 		out = append(out, rr)
 	}
@@ -412,8 +419,8 @@ func (s *Server) schema(w http.ResponseWriter, r *http.Request) error {
 	for _, l := range m.Logs {
 		logs = append(logs, map[string]any{"key": l.Key, "label": l.Label, "capacity": l.Entries})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"panel": m.Panel, "firmware": m.Firmware,
-		"writes": s.gw.Writes, "resources": out, "logs": logs})
+	writeJSON(w, http.StatusOK, map[string]any{"panel": m.Panel, "firmware": m.Firmware, "match": matchName(match),
+		"writes": s.gw.Writes, "writes_unverified": s.gw.WritesUnverified, "resources": out, "logs": logs})
 	return nil
 }
 
@@ -591,7 +598,7 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 		if !ok {
 			return nil, httpError{http.StatusBadRequest, fmt.Sprintf("%s has no field %q", res.Key, key), nil}
 		}
-		if !f.Writable() || s.overlapsProtected(f.Addr(i), f.Size) {
+		if !s.writable(f) || s.overlapsProtected(f.Addr(i), f.Size) {
 			return nil, httpError{http.StatusForbidden, fmt.Sprintf("%s can't be changed (%s)", key, f.Status), nil}
 		}
 		fields[key] = f
@@ -657,7 +664,7 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 		after[k] = v
 	}
 	for _, f := range res.Fields {
-		if f.When == nil || f.Kind != memmap.Enum || !f.Writable() || !memmap.Equal(after[f.When.Field], f.When.Equals) {
+		if f.When == nil || f.Kind != memmap.Enum || !s.writable(f) || !memmap.Equal(after[f.When.Field], f.When.Equals) {
 			continue
 		}
 		b := []byte(nil)
@@ -714,7 +721,14 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 }
 
 // writable: a field the app may change on this panel (memmap.Field.Writable).
-func (s *Server) writable(f memmap.Field) bool { return f.Writable() }
+// Only with a map verified for the panel's firmware series, and for fields only derived from
+// Wintex (not checked on this model) only with gateway.writes_unverified.
+func (s *Server) writable(f memmap.Field) bool {
+	if _, match, err := s.mapMatch(); err != nil || match != memmap.MatchExact {
+		return false
+	}
+	return f.Writable() && (f.Status != memmap.Derived || s.gw.WritesUnverified)
+}
 
 // partWritten is an item write's error once some of its fields (at other addresses) have gone in:
 // it says which, so they can be checked or undone from the journal.
@@ -1572,7 +1586,7 @@ func (s *Server) SetClock(ctx context.Context) (map[string]any, error) {
 func (s *Server) secretRanges() [][2]int {
 	rs := append([][2]int{}, s.gw.Protected...)
 	if info, ok := s.panel.Info(); ok {
-		if m := memmap.For(info.Model, info.Firmware); m != nil {
+		if m, _ := memmap.Resolve(info.Model, info.Firmware); m != nil {
 			rs = append(rs, m.SecretRanges()...)
 		}
 	}
@@ -1582,11 +1596,21 @@ func (s *Server) secretRanges() [][2]int {
 // liveProtected are the live-memory ranges never read out (typed codes).
 func (s *Server) liveProtected() [][2]int {
 	if info, ok := s.panel.Info(); ok {
-		if m := memmap.For(info.Model, info.Firmware); m != nil {
+		if m, _ := memmap.Resolve(info.Model, info.Firmware); m != nil {
 			return m.LiveProtected
 		}
 	}
 	return nil
+}
+
+func matchName(m memmap.Match) string {
+	switch m {
+	case memmap.MatchExact:
+		return "exact"
+	case memmap.MatchCompatible:
+		return "compatible" // another firmware series: settings are read-only
+	}
+	return "none"
 }
 
 // configSize is the connected model's config memory in bytes: its map's, or the Elite 64's 32 KB

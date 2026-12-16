@@ -142,8 +142,8 @@ func (s *Server) planRestore(m *memmap.Map, changes []history.FieldChange) ([]pl
 			reason = "read-only"
 		case f.Kind == memmap.Secret:
 			reason = "secret"
-		case !f.Writable():
-			reason = "not verified (" + string(f.Status) + ")"
+		case !s.writable(f):
+			reason = "not verified on this panel (" + string(f.Status) + ")"
 		case s.overlapsProtected(f.Addr(i), f.Size):
 			reason = "protected"
 		}
@@ -248,7 +248,7 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 		}
 		for key := range p.Values {
 			f, ok := res.Field(key)
-			if !ok || !f.Writable() || s.overlapsProtected(f.Addr(i), f.Size) {
+			if !ok || !s.writable(f) || s.overlapsProtected(f.Addr(i), f.Size) {
 				return httpError{http.StatusForbidden, fmt.Sprintf("%s %d: %s can't be changed", p.Resource, p.Number, key), nil}
 			}
 			if f.Risk != "" {
