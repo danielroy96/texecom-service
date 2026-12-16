@@ -16,17 +16,9 @@ import (
 // fastTests shortens the system tests' waits for one test.
 func fastTests(t *testing.T) {
 	t.Helper()
-	wait, every := api.TestScreenWait, api.TestCheckEvery
-	api.TestScreenWait, api.TestCheckEvery = 500*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { api.TestScreenWait, api.TestCheckEvery = wait, every })
-}
-
-func testing16(r *rig) (running string, menuIdle bool) {
-	r.panel.Lock(func(p *fakepanel.Panel) {
-		running = p.Testing
-		menuIdle = strings.HasPrefix(string(p.Screen()), "Fake Panel")
-	})
-	return
+	wait, every := api.TestWait, api.TestCheckEvery
+	api.TestWait, api.TestCheckEvery = 500*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { api.TestWait, api.TestCheckEvery = wait, every })
 }
 
 func runOf(t *testing.T, out map[string]any) map[string]any {
@@ -38,11 +30,24 @@ func runOf(t *testing.T, out map[string]any) map[string]any {
 	return run
 }
 
-// The panel's own tests, from the user menu at the virtual keypad.
+// panelTesting is the area-1 test flags the panel's test command has set.
+func panelTesting(r *rig) (n int) {
+	r.panel.Lock(func(p *fakepanel.Panel) {
+		for _, on := range p.PanelTests {
+			if on {
+				n++
+			}
+		}
+	})
+	return
+}
+
+// The panel's own tests, with its test command: no code and no keys, the area flag confirms the
+// start and the stop, a second test waits, and setting an area stops a test.
 func TestSystemTests(t *testing.T) {
 	fastTests(t)
 	off := start(t, false)
-	if code, _ := off.call(t, "POST", "/v1/tests/strobe/start", map[string]any{"code": "2468"}, token); code != 403 {
+	if code, _ := off.call(t, "POST", "/v1/tests/strobe/start", map[string]any{}, token); code != 403 {
 		t.Errorf("tests off: %d", code)
 	}
 
@@ -50,8 +55,15 @@ func TestSystemTests(t *testing.T) {
 	// Zone 10 goes on soak test.
 	r.panel.Lock(func(p *fakepanel.Panel) { p.Mem[0x141+2*9] |= 0x04 })
 	code, info := r.get(t, "/v1/tests")
-	if code != 200 || info["enabled"] != true || len(info["tests"].([]any)) != 6 {
+	if code != 200 || info["enabled"] != true {
 		t.Fatalf("GET /v1/tests: %d %v", code, info)
+	}
+	var keys []string
+	for _, x := range info["tests"].([]any) {
+		keys = append(keys, x.(map[string]any)["key"].(string))
+	}
+	if !slices.Equal(keys, []string{"bell", "strobe", "speaker", "panel_outputs", "digi_outputs"}) {
+		t.Errorf("tests offered: %v", keys)
 	}
 	soak := info["soak"].(map[string]any)
 	zones := soak["zones"].([]any)
@@ -60,124 +72,95 @@ func TestSystemTests(t *testing.T) {
 	}
 
 	startTest := func(test string, body map[string]any) (int, map[string]any) {
-		body["method"] = "keypad"
 		return r.call(t, "POST", "/v1/tests/"+test+"/start", body, token)
 	}
-	// Refused before any key: an unknown test, a code that isn't a user's, the engineer's.
-	if code, _ := startTest("fire", map[string]any{"code": "2468"}); code != 404 {
-		t.Errorf("unknown test: %d", code)
+	sent := func() (tests [][]byte, keys int) {
+		r.panel.Lock(func(p *fakepanel.Panel) { tests, keys = slices.Clone(p.Tests), len(p.Keys)+len(p.ConnectKeys) })
+		return
 	}
-	for _, c := range []string{"1111", "1234"} {
-		if code, out := startTest("strobe", map[string]any{"code": c}); code != 403 || out["code"] != "wrong_code" {
-			t.Errorf("code %s: %d %v", c, code, out)
+	for _, test := range []string{"fire", "walk"} {
+		if code, _ := startTest(test, map[string]any{}); code != 404 {
+			t.Errorf("%s: %d", test, code)
 		}
 	}
-	if code, _ := startTest("bell", map[string]any{"code": "2468", "seconds": 600}); code != 400 {
+	if code, _ := startTest("bell", map[string]any{"seconds": 600}); code != 400 {
 		t.Errorf("too long: %d", code)
 	}
-	if k := connectKeys(r); len(k) != 0 {
-		t.Fatalf("keys pressed before the checks passed: %d", len(k))
+	if tests, _ := sent(); len(tests) != 0 {
+		t.Fatalf("sent before the checks passed: %v", tests)
 	}
 
-	// Strobe: code, Menu, Menu (past the arming menu), Yes, 4, Yes, Down to Strobe, Yes.
-	code, out := startTest("strobe", map[string]any{"code": "2468", "by": "Dan"})
+	before := time.Now().Truncate(time.Second)
+	code, out := startTest("strobe", map[string]any{"by": "Dan", "seconds": 30})
 	if code != 200 {
 		t.Fatalf("start strobe: %d %v", code, out)
 	}
-	if want := keys("2", "4", "6", "8", "menu", "menu", "yes", "4", "yes", "down", "yes"); !slices.Equal(connectKeys(r), want) {
-		t.Errorf("keys % x, want % x", connectKeys(r), want)
+	run := runOf(t, out)
+	started, _ := time.Parse(time.RFC3339, run["started"].(string))
+	ends, _ := time.Parse(time.RFC3339, run["ends"].(string))
+	if started.Before(before) || ends.Sub(started) != 30*time.Second || run["by"] != "Dan" || run["user"] != nil {
+		t.Errorf("run: %v", run)
 	}
-	if running, _ := testing16(r); running != "strobe" {
-		t.Fatalf("the panel isn't testing the strobe: %q", running)
+	if tests, keys := sent(); !slices.EqualFunc(tests, [][]byte{{1, 1}}, slices.Equal) || keys != 0 {
+		t.Errorf("sent %v and %d keys", tests, keys)
 	}
-	if code, out := startTest("bell", map[string]any{"code": "2468"}); code != 409 || out["code"] != "running" {
+	if panelTesting(r) != 1 {
+		t.Fatal("the panel isn't testing the strobe")
+	}
+	if code, out := startTest("bell", map[string]any{}); code != 409 || out["code"] != "running" {
 		t.Errorf("a second test: %d %v", code, out)
 	}
 	_, info = r.get(t, "/v1/tests")
-	running := info["running"].(map[string]any)
-	if running["test"] != "strobe" || running["user"] != "Dan" || running["by"] != "Dan" {
+	if running := info["running"].(map[string]any); running["test"] != "strobe" || running["by"] != "Dan" {
 		t.Errorf("running: %v", running)
 	}
 	b, _ := json.Marshal(info)
-	if strings.Contains(string(b), "Fake Panel") || strings.Contains(string(b), "2468") {
-		t.Errorf("the banner or the code was served: %s", b)
+	if strings.Contains(string(b), "Fake Panel") {
+		t.Errorf("the banner was served: %s", b)
 	}
 
 	code, out = r.call(t, "POST", "/v1/tests/stop", map[string]any{"by": "Dan"}, token)
 	if code != 200 || runOf(t, out)["result"] != "stopped" || runOf(t, out)["stopped_by"] != "Dan" {
 		t.Fatalf("stop: %d %v", code, out)
 	}
-	if running, idle := testing16(r); running != "" || !idle {
-		t.Errorf("after stopping: testing %q, idle %v", running, idle)
+	if tests, _ := sent(); len(tests) != 2 || !slices.Equal(tests[1], []byte{0, 0}) || panelTesting(r) != 0 {
+		t.Errorf("sent %v", tests)
 	}
 	if code, out := r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token); code != 409 || out["code"] != "not_running" {
 		t.Errorf("stop again: %d %v", code, out)
 	}
 
-	// The walk test: the panel's flag confirms it, and it ends by itself.
-	code, out = startTest("walk", map[string]any{"code": "2468", "seconds": 5})
-	if code != 200 {
-		t.Fatalf("start walk: %d %v", code, out)
+	// A test ends by itself when its time is up.
+	if code, out := startTest("bell", map[string]any{"seconds": 5}); code != 200 {
+		t.Fatalf("start bell: %d %v", code, out)
 	}
-	if running, _ := testing16(r); running != "walk" {
-		t.Fatalf("not walk testing: %q", running)
-	}
-	_, info = r.get(t, "/v1/tests")
-	if !info["soak"].(map[string]any)["areas"].(map[string]any)["1"].(map[string]any)["walk_test"].(bool) {
-		t.Error("walk test flag not shown")
-	}
-	testutil.Eventually(t, 10*time.Second, "walk test timed out", func() bool {
+	testutil.Eventually(t, 10*time.Second, "bell test timed out", func() bool {
 		_, info := r.get(t, "/v1/tests")
 		return info["running"] == nil
 	})
 	_, info = r.get(t, "/v1/tests")
 	runs := info["runs"].([]any)
-	if len(runs) != 2 || runs[0].(map[string]any)["result"] != "timed_out" || runs[1].(map[string]any)["test"] != "strobe" {
+	if len(runs) != 2 || runs[0].(map[string]any)["result"] != "timed_out" || runs[1].(map[string]any)["test"] != "strobe" || panelTesting(r) != 0 {
 		t.Errorf("runs: %v", runs)
-	}
-	if running, idle := testing16(r); running != "" || !idle {
-		t.Errorf("after the walk test: testing %q, idle %v", running, idle)
 	}
 
 	// A test is stopped when an area is set.
-	if code, out := startTest("speaker", map[string]any{"code": "2468"}); code != 200 {
+	if code, out := startTest("speaker", map[string]any{}); code != 200 {
 		t.Fatalf("start speaker: %d %v", code, out)
 	}
 	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = true })
-	testutil.Eventually(t, 10*time.Second, "speaker stopped", func() bool {
-		running, _ := testing16(r)
-		return running == ""
-	})
-	testutil.Eventually(t, 5*time.Second, "run recorded", func() bool {
+	testutil.Eventually(t, 10*time.Second, "run recorded", func() bool {
 		_, info := r.get(t, "/v1/tests")
 		runs := info["runs"].([]any)
 		return info["running"] == nil && runs[0].(map[string]any)["result"] == "area_set"
 	})
-	if code, out := startTest("strobe", map[string]any{"code": "2468"}); code != 423 || out["code"] != "not_unset" {
+	if panelTesting(r) != 0 {
+		t.Error("the speaker test wasn't stopped")
+	}
+	if code, out := startTest("strobe", map[string]any{}); code != 423 || out["code"] != "not_unset" {
 		t.Errorf("start while set: %d %v", code, out)
 	}
 	r.panel.Lock(func(p *fakepanel.Panel) { p.Armed = false })
-}
-
-// A key sequence that's wrong on the real panel stops before Yes, and the keypad is left idle.
-func TestSystemTestUnexpectedScreen(t *testing.T) {
-	fastTests(t)
-	r := start(t, false, "  tests: true")
-	r.panel.Lock(func(p *fakepanel.Panel) { p.NoUserMenu = true })
-	code, out := r.call(t, "POST", "/v1/tests/bell/start", map[string]any{"code": "2468", "method": "keypad"}, token)
-	if code != 409 || out["code"] != "not_started" {
-		t.Fatalf("start: %d %v", code, out)
-	}
-	if slices.Contains(connectKeys(r), api.Keys["yes"]) {
-		t.Error("Yes was pressed on a screen that didn't offer the user menu")
-	}
-	run := runOf(t, out)
-	if run["result"] != "not_started" || len(run["screens"].([]any)) == 0 {
-		t.Errorf("run: %v", run)
-	}
-	if running, idle := testing16(r); running != "" || !idle {
-		t.Errorf("testing %q, idle %v", running, idle)
-	}
 }
 
 // Tests of sounders the house doesn't have aren't offered or run.
@@ -189,61 +172,19 @@ func TestSystemTestNotFitted(t *testing.T) {
 	for _, x := range info["tests"].([]any) {
 		keys = append(keys, x.(map[string]any)["key"].(string))
 	}
-	if !slices.Equal(keys, []string{"bell", "speaker", "panel_outputs", "digi_outputs", "walk"}) {
+	if !slices.Equal(keys, []string{"bell", "speaker", "panel_outputs", "digi_outputs"}) {
 		t.Errorf("tests offered: %v", keys)
 	}
-	for _, method := range []string{"keypad", "panel"} {
-		if code, _ := r.call(t, "POST", "/v1/tests/strobe/start", map[string]any{"code": "2468", "method": method}, token); code != 404 {
-			t.Errorf("strobe by %s: %d", method, code)
-		}
-	}
-	if k := connectKeys(r); len(k) != 0 {
-		t.Errorf("keys pressed: %d", len(k))
+	if code, _ := r.call(t, "POST", "/v1/tests/strobe/start", map[string]any{}, token); code != 404 {
+		t.Errorf("strobe: %d", code)
 	}
 }
 
-// The bell, strobe and speaker tests with the panel's test command: no keys, the area flag
-// confirms it, and the stop isn't sent while an area is in alarm.
-func TestSystemTestsByPanelCommand(t *testing.T) {
+// The stop isn't sent while an area is in alarm: it would silence the alarm too.
+func TestSystemTestAlarm(t *testing.T) {
 	fastTests(t)
 	r := start(t, false, "  tests: true")
-	startTest := func(test string, body map[string]any) (int, map[string]any) {
-		return r.call(t, "POST", "/v1/tests/"+test+"/start", body, token)
-	}
-	sent := func() (tests [][]byte, keys int) {
-		r.panel.Lock(func(p *fakepanel.Panel) { tests, keys = slices.Clone(p.Tests), len(p.Keys)+len(p.ConnectKeys) })
-		return
-	}
-	if code, _ := startTest("walk", map[string]any{"code": "2468", "method": "panel"}); code != 400 {
-		t.Errorf("walk by the panel's command: %d", code)
-	}
-	if code, _ := startTest("strobe", map[string]any{"code": "2468", "method": "radio"}); code != 400 {
-		t.Errorf("unknown method: %d", code)
-	}
-	if code, out := startTest("strobe", map[string]any{"code": "1111", "method": "panel"}); code != 403 || out["code"] != "wrong_code" {
-		t.Errorf("wrong code: %d %v", code, out)
-	}
-	if tests, _ := sent(); len(tests) != 0 {
-		t.Fatalf("sent before the checks passed: %v", tests)
-	}
-
-	code, out := startTest("strobe", map[string]any{"code": "2468", "method": "panel", "by": "Dan"})
-	if code != 200 || runOf(t, out)["method"] != "panel" {
-		t.Fatalf("start strobe: %d %v", code, out)
-	}
-	if tests, keys := sent(); !slices.EqualFunc(tests, [][]byte{{1, 1}}, slices.Equal) || keys != 0 {
-		t.Errorf("sent %v and %d keys", tests, keys)
-	}
-	code, out = r.call(t, "POST", "/v1/tests/stop", map[string]any{"by": "Dan"}, token)
-	if code != 200 || runOf(t, out)["result"] != "stopped" {
-		t.Fatalf("stop: %d %v", code, out)
-	}
-	if tests, _ := sent(); len(tests) != 2 || !slices.Equal(tests[1], []byte{0, 0}) {
-		t.Errorf("sent %v", tests)
-	}
-
-	// An alarm stops the run, but not the test: the stop would silence the alarm.
-	if code, out := startTest("speaker", map[string]any{"code": "2468", "method": "panel"}); code != 200 {
+	if code, out := r.call(t, "POST", "/v1/tests/speaker/start", map[string]any{}, token); code != 200 {
 		t.Fatalf("start speaker: %d %v", code, out)
 	}
 	r.panel.Lock(func(p *fakepanel.Panel) { p.Alarm = true })
@@ -256,7 +197,9 @@ func TestSystemTestsByPanelCommand(t *testing.T) {
 	if run["result"] != "stop_failed" || !strings.Contains(run["message"].(string), "alarm") {
 		t.Errorf("run: %v", run)
 	}
-	if tests, _ := sent(); len(tests) != 3 || !slices.Equal(tests[2], []byte{2, 5}) { // the advisory volume, 6
+	var tests [][]byte
+	r.panel.Lock(func(p *fakepanel.Panel) { tests = slices.Clone(p.Tests) })
+	if len(tests) != 1 || !slices.Equal(tests[0], []byte{2, 5}) { // the advisory volume, 6
 		t.Errorf("sent %v", tests)
 	}
 }
@@ -273,8 +216,8 @@ func TestSpeakerTestVolume(t *testing.T) {
 			t.Errorf("speaker: %v", x)
 		}
 	}
-	code, out := r.call(t, "POST", "/v1/tests/speaker/start", map[string]any{"code": "2468"}, token)
-	if code != 200 || runOf(t, out)["volume"] != nil || runOf(t, out)["method"] != "panel" {
+	code, out := r.call(t, "POST", "/v1/tests/speaker/start", map[string]any{}, token)
+	if code != 200 || runOf(t, out)["volume"] != nil {
 		t.Fatalf("start: %d %v", code, out)
 	}
 	r.panel.Lock(func(p *fakepanel.Panel) { p.Live[0x3907] = 0 })
@@ -303,17 +246,17 @@ func TestOutputTests(t *testing.T) {
 		}
 	}
 	for _, bad := range [][]int{nil, {3}, {0}, {1, 1}} {
-		if code, _ := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"code": "2468", "outputs": bad}, token); code != 400 {
+		if code, _ := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"outputs": bad}, token); code != 400 {
 			t.Errorf("outputs %v: %d", bad, code)
 		}
 	}
-	if code, _ := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"code": "2468", "outputs": []int{1}, "method": "keypad"}, token); code != 400 {
+	if code, _ := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"outputs": []int{1}, "seconds": 600}, token); code != 400 {
 		t.Errorf("by the keypad: %d", code)
 	}
-	if code, _ := r.call(t, "POST", "/v1/tests/bell/start", map[string]any{"code": "2468", "outputs": []int{1}}, token); code != 400 {
+	if code, _ := r.call(t, "POST", "/v1/tests/bell/start", map[string]any{"outputs": []int{1}}, token); code != 400 {
 		t.Errorf("bell with outputs: %d", code)
 	}
-	code, out := r.call(t, "POST", "/v1/tests/digi_outputs/start", map[string]any{"code": "2468", "outputs": []int{8, 2}}, token)
+	code, out := r.call(t, "POST", "/v1/tests/digi_outputs/start", map[string]any{"outputs": []int{8, 2}}, token)
 	if code != 200 || !slices.Equal(runOf(t, out)["outputs"].([]any), []any{2.0, 8.0}) {
 		t.Fatalf("start: %d %v", code, out)
 	}
@@ -331,7 +274,7 @@ func TestOutputTests(t *testing.T) {
 	if !slices.EqualFunc(tests, [][]byte{{4, 0x82}, {0, 0}}, slices.Equal) {
 		t.Errorf("sent %v", tests)
 	}
-	if code, out := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"code": "2468", "outputs": []int{2}}, token); code != 200 || live(0x394F) != 2 {
+	if code, out := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"outputs": []int{2}}, token); code != 200 || live(0x394F) != 2 {
 		t.Fatalf("panel output 2: %d %v %#x", code, out, live(0x394F))
 	}
 	r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token)

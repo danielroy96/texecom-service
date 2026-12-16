@@ -30,6 +30,6 @@ const (
 	CodeProtectedUser  = "protected_user"
 	CodeRunning        = "running"      // a test is already running
 	CodeNotRunning     = "not_running"  // no test is running
-	CodeNotStarted     = "not_started"  // the test didn't start; "run" has the screens it saw
+	CodeNotStarted     = "not_started"  // the test didn't start; "run" says why
 	CodeConfirmRisk    = "confirm_risk" // a risky setting would change; "risks" names them. Send again with confirm_risk
 )
