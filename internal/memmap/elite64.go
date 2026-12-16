@@ -32,6 +32,7 @@ import (
 // manual (INS176) and the Elite 24 captures, without changing it to prove it: docs/memory-map.md
 // gives the evidence for each. Inferred fields are read-only.
 var Elite64 = &Map{
+	Rules:    PremierElite,
 	Panel:    "Elite 64",
 	Firmware: "V6.06.02",
 	// 32 KB; the panel repeats it above 0x8000.

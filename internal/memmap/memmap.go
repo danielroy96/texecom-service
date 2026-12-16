@@ -192,6 +192,8 @@ type Log struct {
 
 // Map is one panel model's layout.
 type Map struct {
+	// Rules are what its numbers mean for the service's checks (RulesFor; PremierElite if unset).
+	Rules     Rules
 	Panel     string     // the model, as Connect reports it
 	Firmware  string     // the firmware it was checked on
 	Resources []Resource // in display order

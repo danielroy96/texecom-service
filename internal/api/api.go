@@ -179,11 +179,8 @@ func (s *Server) WatchChanges(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case ev := <-events:
-			if ev["type"] == "log" {
-				switch ev["code"] {
-				case 58, 59, 84, 100: // installer programming start/end, a code changed, site data changed
-					s.mem.Invalidate()
-				}
+			if code, ok := ev["code"].(int); ok && ev["type"] == "log" && s.rules().StaleConfig(code) {
+				s.mem.Invalidate()
 			}
 			if ev["type"] == "area" && s.gw.Control && (ev["state"] == "arming" || ev["state"] == "armed_away" || ev["state"] == "armed_home") {
 				go s.primeCodes() // a disarm from the app will want them
@@ -1601,6 +1598,12 @@ func (s *Server) liveProtected() [][2]int {
 		}
 	}
 	return nil
+}
+
+// rules are the connected panel's (memmap.Rules), or the Premier Elite's until its model is known.
+func (s *Server) rules() memmap.Rules {
+	m, _ := s.memmap()
+	return memmap.RulesFor(m)
 }
 
 func matchName(m memmap.Match) string {

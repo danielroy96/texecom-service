@@ -98,7 +98,7 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	}
 	areas, _ := areasField.Decode(raw).([]int)
 	authority, err := s.guardedCode("that code can't set up this user (it needs Setup Users and the user's areas)", func() (codeUser, error) {
-		return s.checkCodeFor(ctx, body.Authority, areas, "config", configSetupUsers, "set a code")
+		return s.checkCode(ctx, body.Authority, areas, s.rules().SetupUsers, "set a code")
 	}, func() {
 		s.log.Warn("setting a code from the app refused: authority code not accepted", "user", n, "by", by)
 	})

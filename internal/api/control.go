@@ -144,7 +144,7 @@ func (s *Server) disarmArea(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusConflict, "the area is already unset", map[string]any{"code": CodeNotSet}}
 	}
 	user, err := s.guardedCode("that code isn't accepted for this area", func() (codeUser, error) {
-		return s.checkCode(ctx, body.Code, []int{n}, optionDisarming, "disarm")
+		return s.checkCode(ctx, body.Code, []int{n}, s.rules().Disarming, "disarm")
 	}, func() { s.log.Warn("disarm from the app refused: code not accepted", "area", n, "by", by) })
 	if err != nil {
 		return err
@@ -185,16 +185,17 @@ type openZone struct {
 // zones count: 24-hour, fire and the like don't take part in arming. Omitted zones are skipped.
 func (s *Server) openZones(ctx context.Context, area int, mode string) (blocking, exitRoute []openZone, err error) {
 	details, states := s.panel.Zones()
+	rules := s.rules()
 	var candidates []int
 	for z, d := range details {
 		st, ok := states[z]
 		if !ok || d.Areas&(1<<(area-1)) == 0 || st.Condition() == "secure" || st.Bypassed() {
 			continue
 		}
-		switch d.Type {
-		case 1, 2: // entry/exit
+		switch {
+		case rules.ExitRoute(d.Type):
 			exitRoute = append(exitRoute, openZone{z, d.Name, st.Condition()})
-		case 3, 4: // interior, perimeter
+		case rules.Detection(d.Type):
 			candidates = append(candidates, z)
 		}
 	}
@@ -325,7 +326,9 @@ func (s *Server) usersTable(ctx context.Context, p link.Priority) (memmap.Resour
 		return memmap.Resource{}, nil, errors.New("the memory map has no users")
 	}
 	tables := map[string][]byte{}
-	for _, key := range []string{"code", "name", "areas", "options_1", "options_2", "config"} {
+	r := memmap.RulesFor(m)
+	for _, key := range slices.Compact(slices.Sorted(slices.Values([]string{"code", "name", "areas",
+		r.Disarming.Field, r.Omitting.Field, r.SetupUsers.Field, r.Duress.Field}))) {
 		f, ok := res.Field(key)
 		if !ok {
 			return memmap.Resource{}, nil, fmt.Errorf("the memory map's users have no %s", key)
@@ -340,26 +343,12 @@ func (s *Server) usersTable(ctx context.Context, p link.Priority) (memmap.Resour
 	return res, tables, nil
 }
 
-// User options 1 bits the code check asks for.
-const (
-	optionDisarming = 2
-	optionOmitting  = 3
-)
-
-// User config bit Setup Users: adding users and setting their codes.
-const configSetupUsers = 5
-
-// checkCode finds the user whose code this is, if they have the option in user options 1
-// (Disarming to unset, Omitting to omit) and every one of the areas. `what` names the action in
-// the log.
-func (s *Server) checkCode(ctx context.Context, code string, areas []int, option int, what string) (codeUser, error) {
-	return s.checkCodeFor(ctx, code, areas, "options_1", option, what)
-}
-
-// checkCodeFor finds the user whose code this is, if their `table` (options_1, config) has the
-// bit and they have every one of the areas. Every user's code is compared, so the time taken
-// doesn't say how far the search got.
-func (s *Server) checkCodeFor(ctx context.Context, code string, areas []int, table string, option int, what string) (codeUser, error) {
+// checkCode finds the user whose code this is, if they have the user option (memmap.Rules:
+// Disarming to unset, Omitting to omit, Setup Users to set codes) and every one of the areas.
+// Every user's code is compared, so the time taken doesn't say how far the search got. `what`
+// names the action in the log.
+func (s *Server) checkCode(ctx context.Context, code string, areas []int, need memmap.UserOption, what string) (codeUser, error) {
+	duress := s.rules().Duress
 	res, tables, err := s.usersTable(ctx, link.High)
 	if err != nil {
 		return codeUser{}, err
@@ -396,10 +385,10 @@ func (s *Server) checkCodeFor(ctx context.Context, code string, areas []int, tab
 	case number == 0:
 		s.log.Warn(what + " from the app: the engineer code isn't accepted here")
 		return codeUser{}, errWrongCode
-	case !has(table, option):
-		s.log.Warn(what+" from the app: this user doesn't have the option", "user", number, "option", option)
+	case !has(need.Field, need.Bit):
+		s.log.Warn(what+" from the app: this user doesn't have the option", "user", number, "option", need.Field, "bit", need.Bit)
 		return codeUser{}, errWrongCode
-	case has("options_2", 7): // Duress code: the app can't raise duress, so it doesn't use one
+	case has(duress.Field, duress.Bit): // the app can't raise duress, so it doesn't use a duress code
 		s.log.Warn(what+" from the app: a duress code was used", "user", number)
 		return codeUser{}, errWrongCode
 	}

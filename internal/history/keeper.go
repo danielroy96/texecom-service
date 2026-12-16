@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -177,11 +178,13 @@ func (k *Keeper) onEvent(ev panel.Event) {
 	if err := k.Logs.Add("system", le); err != nil {
 		k.log.Error("couldn't archive a log event", "err", err)
 	}
-	switch le.Code {
-	case 59: // installer programming end: the engineer has left the menu
-		k.changedOutside("engineer left programming")
-	case 100:
-		k.changedOutside("site data changed")
+	m, _, _ := k.memmap()
+	if memmap.RulesFor(m).OutsideChange(le.Code) {
+		reason := map[int]string{59: "engineer left programming", 100: "site data changed"}[le.Code]
+		if reason == "" {
+			reason = strings.ToLower(connect.LogEvents[le.Code])
+		}
+		k.changedOutside(reason)
 	}
 }
 

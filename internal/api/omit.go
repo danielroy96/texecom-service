@@ -111,7 +111,7 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 			return httpError{http.StatusConflict, "the zone isn't omitted", map[string]any{"code": CodeNotOmitted}}
 		}
 		user, err := s.guardedCode("that code can't "+verb+" this zone", func() (codeUser, error) {
-			return s.checkCode(ctx, body.Code, areas, optionOmitting, verb)
+			return s.checkCode(ctx, body.Code, areas, s.rules().Omitting, verb)
 		}, func() { s.log.Warn(verb+" from the app refused: code not accepted", "zone", z, "by", by) })
 		if err != nil {
 			return err
