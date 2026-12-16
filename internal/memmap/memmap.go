@@ -91,6 +91,30 @@ type Field struct {
 	// engineer, raise a tamper, start dialling). A write that changes a field with a Risk must
 	// confirm it (the API's confirm_risk), so the app asks first and no script does it unasked.
 	Risk string `json:"risk,omitempty"`
+	// OptionHelp says what each option means, by value: a zone type's behaviour, an attribute's.
+	OptionHelp map[int]string `json:"option_help,omitempty"`
+	// OptionNames link options to the setting that names what they stand for, by value: area 1's
+	// text for option A, part arm 2's text for Part 2 omit. The app shows the name with the label.
+	OptionNames map[int]Link `json:"option_names,omitempty"`
+	// UsedIf is a setting elsewhere that decides whether this one is used at all: an area's bell
+	// delay only while System config 05 is Area bell time. The app says so beside the field.
+	UsedIf *Elsewhere `json:"used_if,omitempty"`
+	// Detail marks a field few people need (a record of what the keypad was last told): the app
+	// keeps it out of the way.
+	Detail bool `json:"detail,omitempty"`
+}
+
+// Link points at a setting by resource, item number (as the panel numbers it) and field.
+type Link struct {
+	Resource string `json:"resource"`
+	Number   int    `json:"number"`
+	Field    string `json:"field"`
+}
+
+// Elsewhere is a condition on a setting in another resource: Link's field equals Equals.
+type Elsewhere struct {
+	Link
+	Equals any `json:"equals"`
 }
 
 type Condition struct {

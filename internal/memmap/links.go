@@ -1,0 +1,88 @@
+package memmap
+
+import "fmt"
+
+// finish fills in what every map shares once its resources are built: the manual's section for
+// fields with no reference of their own, the names options stand for (areas, part arms), and the
+// settings that decide whether others are used. register calls it.
+func finish(m *Map) {
+	areaCount := 0
+	if res, ok := m.Resource("areas"); ok {
+		areaCount = res.Count
+	}
+	for ri := range m.Resources {
+		res := &m.Resources[ri]
+		fields := make([]Field, len(res.Fields)) // fields can be shared with the map derived from
+		copy(fields, res.Fields)
+		res.Fields = fields
+		for fi := range res.Fields {
+			f := &res.Fields[fi]
+			if f.Ref == "" {
+				f.Ref = sectionRef(res.Key, f.Key)
+			}
+			if f.OptionNames == nil && areaCount > 0 && areaLetters(f.Options, areaCount) {
+				f.OptionNames = map[int]Link{}
+				for _, o := range f.Options {
+					f.OptionNames[o.Value] = Link{"areas", o.Value, "name"}
+				}
+			}
+			if u, ok := usedIf[res.Key+"."+f.Key]; ok && f.UsedIf == nil {
+				u := u
+				f.UsedIf = &u
+			}
+		}
+	}
+}
+
+// areaLetters: options that are the areas by letter (A, B...), as areas() makes them.
+func areaLetters(opts []Option, areas int) bool {
+	if len(opts) == 0 || len(opts) > areas {
+		return false
+	}
+	for i, o := range opts {
+		if o.Value != i+1 || o.Label != areaLabel(i) {
+			return false
+		}
+	}
+	return true
+}
+
+func areaLabel(i int) string { return areas(i + 1)[i].Label }
+
+// usedIf: settings only used while another (on another page) has a value.
+var usedIf = map[string]Elsewhere{
+	"areas.bell_delay":                   {Link{"system_config", 1, "bell_timers"}, 0},
+	"areas.bell_duration":                {Link{"system_config", 1, "bell_timers"}, 0},
+	"system_timers.global_bell_delay":    {Link{"system_config", 1, "bell_timers"}, 1},
+	"system_timers.global_bell_duration": {Link{"system_config", 1, "bell_timers"}, 1},
+}
+
+// areaTimers are Area Programming's timers by number (INS176 5.2).
+var areaTimers = map[string]int{"exit_time": 1, "entry_time": 2, "entry_2_time": 3, "second_entry_time": 4,
+	"bell_delay": 5, "bell_duration": 6, "comms_delay": 7, "part_bell_delay": 8}
+
+// manualSections: where INS176's programming chapter covers each resource, for settings with no
+// option number of their own.
+var manualSections = map[string]string{
+	"zones": "Zone setup (5.1)", "areas": "Area programming (5.2)", "suites": "Area programming (5.2)",
+	"holidays": "Global options (5.3)", "control_timers": "Global options (5.3)",
+	"keypads": "Keypad setup (5.4)", "expanders": "Expander setup (5.5)", "outputs": "System outputs (5.6)",
+	"comms": "UDL & digi options (5.7)", "arcs": "UDL & digi options (5.7)",
+	"zone_reports": "UDL & digi options (5.7)", "event_reports": "UDL & digi options (5.7)",
+	"users": "Setup users (5.8)", "wireless": "Ricochet learn (5.11)",
+}
+
+func sectionRef(resource, field string) string {
+	if n, ok := areaTimers[field]; ok && resource == "areas" {
+		return fmt.Sprintf("Area timers %d", n)
+	}
+	switch {
+	case resource == "messages" && len(field) > 9 && field[:9] == "part_arm_" && field != "part_arm_banner":
+		return "Programming part arms (5.10)"
+	case resource == "messages" && field == "location":
+		return "Engineer utilities (5.9)"
+	case resource == "messages" && (len(field) > 7 && (field[:7] == "custom_" || field[:3] == "pc_")):
+		return "System outputs (5.6)"
+	}
+	return manualSections[resource]
+}

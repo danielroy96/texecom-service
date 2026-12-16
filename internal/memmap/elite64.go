@@ -114,7 +114,7 @@ func zones() Resource {
 			Section: "Zone",
 			Help:    "Shown on the keypad (16 characters a line) and in the log."},
 		{Key: "type", Label: "Zone type", Kind: Enum, Base: 0x000, Stride: 1, Size: 1, Status: Verified,
-			Section: "Zone", Options: zoneTypes(),
+			Section: "Zone", Options: zoneTypes(), OptionHelp: zoneTypeHelp,
 			Help: "What the zone does when it opens: start the entry timer, alarm when armed, alarm at any time, and so on."},
 		{Key: "areas", Label: "Zone areas", Kind: Bitmask, Base: 0x0A0, Stride: 1, Size: 1, Status: Verified,
 			Section: "Zone", Options: areas(4),
@@ -136,12 +136,31 @@ func zones() Resource {
 			Section: "Attributes",
 			Options: []Option{{1, "Omittable"}, {2, "Force omit"}, {3, "Part 1 omit"}, {4, "Part 2 omit"},
 				{5, "Part 3 omit"}, {6, "Access"}, {7, "Entry/Exit 2"}, {8, "Guard"}},
-			Help: "Omittable: can be omitted when arming. Force omit: omitted if open at the end of the exit time, rather than failing to arm. Part n omit: left out of part arm n. Access: can be walked past during exit and entry."},
+			OptionHelp: map[int]string{
+				1: "Can be omitted by hand when arming. Without it, the zone can't be omitted.",
+				2: "Omitted automatically if it's still open at the end of the exit time, instead of the arm failing.",
+				3: "Left out when part arm 1 is chosen.", 4: "Left out when part arm 2 is chosen.", 5: "Left out when part arm 3 is chosen.",
+				6: "No fault during the exit time and no alarm during entry, so it can be walked past. At any other time it alarms.",
+				7: "Starts the Entry 2 delay when the area is part armed. When fully armed, it becomes a guard zone for the forced entry time after a Guard zone activates.",
+				8: "Alarms at once when the area is part armed (for entry/exit zones). When fully armed, it turns Entry/Exit 2 zones into guard zones for the forced entry time.",
+			},
+			OptionNames: map[int]Link{3: {"messages", 1, "part_arm_1"}, 4: {"messages", 1, "part_arm_2"}, 5: {"messages", 1, "part_arm_3"}},
+			Help:        "How the zone behaves when arming and in part arms. Each option is explained beside it."},
 		{Key: "attributes_2", Label: "Zone attributes 2", Kind: Bitmask, Base: 0x141, Stride: 2, Size: 1, Status: Verified,
 			Section: "Attributes",
 			Options: []Option{{1, "Double knock"}, {2, "Beam pair"}, {3, "On test"}, {4, "Activity"},
 				{5, "Reset"}, {6, "Auto re-arm"}, {7, "Quick response"}, {8, "Engineer alarm"}},
-			Help: "Double knock: alarms only on two activations within the double-knock window, or one that lasts it."},
+			OptionHelp: map[int]string{
+				1: "Alarms only when it activates twice within the double knock delay (System timers), or stays active for all of it.",
+				2: "Alarms only when another Beam pair zone in the same area activates within the beam pair time.",
+				3: "Put on soak test for the soak test time: activations are logged, not alarmed.",
+				4: "Shows an activity fault when arming if it hasn't activated within the activity delay.",
+				5: "Not watched while detectors are being reset at the start of the exit time (their power is cut).",
+				6: "Re-arms after the bell duration only until the re-arm limit; after that it's locked out. Without it, the zone always re-arms.",
+				7: "Responds in the zone response time (System timers) instead of the fixed 250 ms.",
+				8: "Alarms when the engineer has armed the area. Without it, it doesn't.",
+			},
+			Help: "Detection options: how many activations make an alarm, testing and re-arming."},
 		{Key: "wireless", Label: "Wireless", Kind: Bool, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x80, Status: Verified, ReadOnly: true,
 			Section: "Device",
 			Help:    "A Ricochet wireless device is learned to this zone. Set by learning a device, not here."},
@@ -368,7 +387,7 @@ func users() Resource {
 		// Seen on 2026-12-05: saving Standard on user 5 at the keypad wrote 0x5AE9 00 -> 03. Read-only: it
 		// only records what the keypad was last told; the options above are what count.
 		{Key: "type_chosen", Label: "Type last chosen at the keypad", Kind: Enum, Base: 0x5AE4, Stride: 1, Size: 1,
-			Status: Verified, ReadOnly: true, Section: "User",
+			Status: Verified, ReadOnly: true, Detail: true, Section: "User",
 			Options: []Option{{0, "Never chosen"}, {2, "Manager"}, {3, "Standard"}, {255, "Fixed (engineer, master)"}},
 			Help:    "The user type last picked on the keypad's Setup Users menu. 0 means it was never picked there."},
 	}}
@@ -477,6 +496,32 @@ func messages() Resource {
 			"The name of PC control output "+n+", for picking it at a keypad or in Wintex."))
 	}
 	return Resource{Key: "messages", Label: "Text", Count: 1, First: 1, Fields: fields}
+}
+
+// zoneTypeHelp is INS176's description of each zone type (5.1), in short.
+var zoneTypeHelp = map[int]string{
+	0:  "Not monitored at all.",
+	1:  "The main entry/exit door. Opening it while armed starts the entry delay; it's the way out during the exit time.",
+	2:  "Another entry/exit door with its own (Entry 2) delay, such as a back or garage door.",
+	3:  "Alarms when armed. Inside detectors off the entry route.",
+	4:  "Detectors on the entry/exit route: can be walked past during entry and exit, and alarm at any other time while armed.",
+	5:  "Alarms (internal sounders) at any time; a full intruder alarm when armed.",
+	6:  "A silent alarm when disarmed; a full intruder alarm when armed.",
+	7:  "Panic or hold-up alarm at any time, armed or not.",
+	8:  "Silent panic or hold-up alarm at any time.",
+	9:  "Smoke detectors: a fire alarm with the fire tone at any time, and the bell pulses.",
+	10: "A silent alarm at any time, reported as medical.",
+	11: "A silent alarm at any time, reported as a gas alarm.",
+	12: "A silent alarm at any time, reported as auxiliary.",
+	13: "Tamper loops: an internal alarm when disarmed, an intruder alarm when armed.",
+	14: "A button outside the door that finishes arming (with the Exit terminator arming mode).",
+	15: "A key switch: open and close once to arm its areas, again to disarm.",
+	16: "A key switch: arms its areas while open, disarms when closed.",
+	17: "While open, keypads in its areas ignore every key.",
+	18: "While open, omits other zones in its areas that have the Omittable attribute.",
+	19: "Works as its own custom attributes say.",
+	20: "Multi-action PA buttons or confirmed PA, with the local sounders.",
+	21: "Multi-action PA buttons or confirmed PA, silent.",
 }
 
 func zoneTypes() []Option {

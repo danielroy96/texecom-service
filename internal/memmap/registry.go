@@ -12,7 +12,10 @@ const (
 // registry holds every known map, each registered from its model's file.
 var registry []*Map
 
-func register(m *Map) { registry = append(registry, m) }
+func register(m *Map) {
+	finish(m)
+	registry = append(registry, m)
+}
 
 // Registered returns the known maps, for diagnostics and tests.
 func Registered() []*Map { return registry }
