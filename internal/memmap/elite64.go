@@ -339,7 +339,7 @@ func users() Resource {
 	// Areas, options and config checked at the keypad on user 5 (2026-12-05, docs/memory-map.md).
 	// Writable since alarm roadmap 18 (2026-12-06): users are managed from the app. Codes have their
 	// own write path (POST /v1/users/{n}/code), never this one: the code field is a Secret.
-	return Resource{Key: "users", Label: "Users", Count: 50, First: 0, Fields: []Field{
+	return Resource{Key: "users", Label: "Users", Count: 50, First: 0, Presets: userPresets(), Fields: []Field{
 		{Key: "name", Label: "User name text", Kind: Text, Base: 0x4000, Stride: 8, Size: 8, Status: Verified,
 			Section: "User", Help: "Shown when the code is used and in the log. User 0 is the engineer and user 1 the master user."},
 		{Key: "code", Label: "User code", Kind: Secret, Base: 0x4190, Stride: 3, Size: 3, Status: Verified,
@@ -416,25 +416,51 @@ func userType(v map[string]any) any {
 		return n
 	}
 	o1, o2, cfg := bits("options_1"), bits("options_2"), bits("config")
-	for _, t := range []struct {
-		name        string
-		o1, o2, cfg int
-	}{
-		{"Engineer", 0x8F, 0xB3, 0xFF},
-		{"Master", 0x87, 0xB1, 0x3F},
-		{"Manager", 0x87, 0xA1, 0x2F},
-		{"Standard", 0x87, 0x81, 0x23},
-		{"Local", 0xB7, 0x81, 0x23},
-		{"Duress", 0x87, 0xC0, 0x00},
-		{"Arm only", 0x01, 0x81, 0x20},
-		{"Door strike", 0x00, 0x10, 0x00},
-		{"Vacation", 0x87, 0x89, 0x20},
-	} {
+	for _, t := range userTypes {
 		if o1 == t.o1 && o2 == t.o2 && cfg == t.cfg {
 			return t.name
 		}
 	}
 	return "Custom"
+}
+
+// userTypes are the keypad's user types (INS176 5.8, "User Types"), as option bytes from the
+// manual's "User Functions and Options" table. help is the manual's description, shortened.
+var userTypes = []struct {
+	name, help  string
+	o1, o2, cfg int
+	preset      bool // offered to the app: the engineer and master types are the keypad's own
+}{
+	{"Engineer", "", 0x8F, 0xB3, 0xFF, false},
+	{"Master", "", 0x87, 0xB1, 0x3F, false},
+	{"Manager", "Arms, disarms, omits, silences and resets their areas, and has every user menu option but Setup Users.", 0x87, 0xA1, 0x2F, true},
+	{"Standard", "Arms and disarms all their areas from any keypad, omits, silences and resets; no Setup Users, System Tests or Change Timers.", 0x87, 0x81, 0x23, true},
+	{"Local", "As Standard, but arms only the keypad's areas, and disarms only those or an area in entry or alarm.", 0xB7, 0x81, 0x23, true},
+	{"Duress", "As Standard, but every use raises a duress alarm. The app never accepts a duress code.", 0x87, 0xC0, 0x00, true},
+	{"Arm only", "Only arms or resets their areas, and views the log.", 0x01, 0x81, 0x20, true},
+	{"Door strike", "No user functions: their code opens the doors in Door control.", 0x00, 0x10, 0x00, true},
+	{"Vacation", "As Standard, but deleted the first time the master code disarms.", 0x87, 0x89, 0x20, true},
+}
+
+// userPresets offers the user types an app may give a user.
+func userPresets() []Preset {
+	list := func(mask int) []int {
+		out := []int{}
+		for b := range 8 {
+			if mask&(1<<b) != 0 {
+				out = append(out, b+1)
+			}
+		}
+		return out
+	}
+	var out []Preset
+	for _, t := range userTypes {
+		if t.preset {
+			out = append(out, Preset{Name: t.name, Help: t.help,
+				Values: map[string]any{"options_1": list(t.o1), "options_2": list(t.o2), "config": list(t.cfg)}})
+		}
+	}
+	return out
 }
 
 func keypads() Resource {

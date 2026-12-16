@@ -155,6 +155,16 @@ type Resource struct {
 	// Names, when set, name each item (outputs come in banks: "Digi output 3").
 	Names  []string `json:"names,omitempty"`
 	Fields []Field  `json:"fields"`
+	// Presets are named sets of values an item can be given in one go (the keypad's user types),
+	// for the app to offer. Applying one is an ordinary write of those fields.
+	Presets []Preset `json:"presets,omitempty"`
+}
+
+// Preset is a named set of field values (the manual's name and description).
+type Preset struct {
+	Name   string         `json:"name"`
+	Help   string         `json:"help"`
+	Values map[string]any `json:"values"`
 }
 
 func (r Resource) Field(key string) (Field, bool) {

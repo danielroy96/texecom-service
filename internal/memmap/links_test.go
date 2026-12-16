@@ -36,3 +36,16 @@ func TestFinishLinksAndRefs(t *testing.T) {
 		}
 	}
 }
+
+// Each user preset reads back as its own user type.
+func TestUserPresetsAreTheirTypes(t *testing.T) {
+	users, _ := Elite64.Resource("users")
+	if len(users.Presets) != 7 {
+		t.Fatalf("%d presets", len(users.Presets))
+	}
+	for _, p := range users.Presets {
+		if got := userType(p.Values); got != p.Name {
+			t.Errorf("preset %s reads as %v", p.Name, got)
+		}
+	}
+}
