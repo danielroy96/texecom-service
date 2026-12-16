@@ -236,10 +236,15 @@ func TestRestoreUndoesAsOneAndCompareSeesItsWrites(t *testing.T) {
 	if len(plan) != 2 {
 		t.Fatalf("plan %v", plan)
 	}
-	code, out := r.call(t, "POST", "/v1/backups/restore", map[string]any{"plan": plan, "by": "test"}, token)
+	// In two parts, as the app sends a long plan: the second continues the first's group.
+	code, out := r.call(t, "POST", "/v1/backups/restore", map[string]any{"plan": plan[:1], "by": "test"}, token)
 	group, _ := out["group"].(string)
 	if code != 200 || group == "" {
 		t.Fatalf("restore: %d %v", code, out)
+	}
+	code, out = r.call(t, "POST", "/v1/backups/restore", map[string]any{"plan": plan[1:], "by": "test", "group": group}, token)
+	if code != 200 || out["group"] != group {
+		t.Fatalf("restore, part 2: %d %v (group %s)", code, out, group)
 	}
 	// Straight after (no new snapshot yet): nothing left to put back.
 	if code, cmp := r.post(t, "/v1/backups/compare?name=Shop.tdf", file); code != 200 || len(cmp["plan"].([]any)) != 0 {

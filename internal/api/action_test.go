@@ -38,3 +38,10 @@ func TestActionLockAnswersBusy(t *testing.T) {
 	}
 	r3()
 }
+
+// A group that isn't a restore's is ignored.
+func TestRestoreTakesOnlyARestoreGroup(t *testing.T) {
+	if restoreGroup.MatchString("undo-5") || restoreGroup.MatchString("restore-1; x") || !restoreGroup.MatchString("restore-1765000000000") {
+		t.Error("restoreGroup")
+	}
+}

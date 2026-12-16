@@ -217,6 +217,9 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 		Plan        []planItem `json:"plan"`
 		By          string     `json:"by"`
 		ConfirmRisk bool       `json:"confirm_risk"`
+		// Group continues an earlier request's restore (an app sending a long plan in parts), so
+		// the whole restore undoes as one. Only a restore group is taken.
+		Group string `json:"group"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -272,6 +275,9 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 	defer release()
 	ctx := r.Context()
 	group := fmt.Sprintf("restore-%d", time.Now().UnixMilli()) // its writes undo together
+	if restoreGroup.MatchString(body.Group) {
+		group = body.Group
+	}
 	done := []map[string]any{}
 	for n, p := range body.Plan {
 		// Before every item: a restore takes a while, and someone may set the alarm meanwhile.
@@ -486,3 +492,5 @@ func wintexAccount(sn history.Snapshot, data []byte) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
+
+var restoreGroup = regexp.MustCompile(`^restore-\d{1,19}$`)
