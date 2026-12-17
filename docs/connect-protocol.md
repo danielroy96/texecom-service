@@ -54,7 +54,7 @@ The service-name column gives the constant in `internal/connect`, where there is
 | 13 | LCD display | 6 | none | 32 bytes of the keypad screen (RAM 0x0C0A) | `CmdGetLCDDisplay` |
 | 14 | Set LCD display | 38 | **exactly 32 bytes of text** (32 zero bytes clear it) | ACK; the panel message, RAM 0x101A (below) | `CmdSetLCDDisplay` |
 | 15 | Log pointer | 6 | none | 2 bytes, the event log's next slot (RAM 0x1064) | `CmdGetLogPointer`: system log |
-| 16 | **Log entries** | 9 | log slot (2 bytes, little-endian, ≤ the last slot), count (≤ 10) | 8 bytes an entry, raw, from slot onwards (event log at config 0x2000) | `CmdGetLogEvents`: system log |
+| 16 | **Log entries** | 9 | log slot (2 bytes, little-endian, ≤ the last slot), count (≤ 10) | 8 bytes an entry, raw, from slot onwards (event log at config 0x2000). Other models (their firmware, 2026-12-17): the Elite 168 sends 9 (the record, then its second area byte from 0xBE80), the Elite 640 its 16-byte records as stored (0x20000) | `CmdGetLogEvents`: system log, at the model's entry size (`memmap.Log.EntrySize`) |
 | 17 | **Log entry as text** | 8 | log slot (2 bytes) | the entry as the panel's text (length set by the panel) | not yet |
 | 18 | PC control outputs | 6 | none | 2 bytes: PC control outputs (RAM 0x394E, bit n−1 = PC output n), X-10 outputs (0x3958) | `CmdGetPCOutputs` |
 | 19 | Set PC control outputs | 10 | value, mask, value 2, mask 2 | ACK | `CmdSetPCOutputs`: one PC output, X-10 half zero only |

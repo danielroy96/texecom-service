@@ -127,6 +127,11 @@ func TestElite640LogsAndTypedCodes(t *testing.T) {
 		}
 		copy(mem[0x33A80:], []byte{3, 0x42, 0x2C, 0x01, 0x01, 0x10, 0x8C, 0x67, 0x05, 0, 0, 0, 0, 0, 0, 0})
 		mem[0xE98E] = 1
+		for i := 0x20000; i < 0x20000+5000*16; i++ {
+			mem[i] = 0xFF
+		}
+		copy(mem[0x20000+16*7:], []byte{9, 0x41, 0x58, 0x02, 0x01, 0x10, 0x8C, 0x67, 0, 0, 0, 0, 0, 0, 0, 0x80})
+		mem[0xEFFE] = 8
 		p.Mem = mem
 		copy(p.Live[0x249D:], "2468----")
 	}, nil, false)
@@ -138,6 +143,13 @@ func TestElite640LogsAndTypedCodes(t *testing.T) {
 	}
 	if e := entries[0].(map[string]any); e["parameter"] != float64(300) || e["areas"] != float64(5) {
 		t.Errorf("entry %v", e)
+	}
+
+	// The system log: slot 7 holds the newest entry, parameter 600 (zone 600), area 64.
+	code, sys := r.get(t, "/v1/log")
+	entries, _ = sys["entries"].([]any)
+	if code != 200 || len(entries) != 1 || entries[0].(map[string]any)["parameter"] != float64(600) {
+		t.Errorf("system log: %d %v", code, sys)
 	}
 
 	code, out := r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "live", "address": 0x2490, "length": 0x20}, token)

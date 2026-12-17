@@ -656,9 +656,15 @@ copies) gave 99 field placements. Compared with the derived maps:
   and user numbers pass 255), the 64's packed time, then a 64-bit area mask. System log 0x20000,
   5,000 entries (`main` sets the last slot, 0x1387; 10,000 with a log memory fitted, as on the 64),
   pointer 0xEFFE; alarm log 0x33880, 32 entries, a one-byte pointer at 0xEFDC; mandatory log
-  0x33A80, 500 entries, pointer 0xE98E. Read over UDL: what Connect's Get Log Events returns for a
-  16-byte record isn't known. Areas 54–64 are past what a JSON number carries exactly, so the
-  API's `areas` for those is approximate in a browser (the dashboard doesn't show log areas).
+  0x33A80, 500 entries, pointer 0xE98E. Areas 54–64 are past what a JSON number carries exactly,
+  so the API's `areas` for those is approximate in a browser (the dashboard doesn't show log
+  areas).
+- **Connect's log commands on other models.** Get Log Pointer (15) and Get Log Events (16) read
+  the system log on every model, as on the 64 (its handler at 0xF94AE; the 640's at 0xD5D7D). Each
+  entry is read by one routine (the 64's FUN_0E411E, 8 bytes; the 168's FUN_0E431C, which adds the
+  area byte from 0xBE80: 9 bytes; the 640's FUN_0B7ED6, 16 bytes), so an answer is count × that
+  size. The service reads the system log over Connect at each model's size
+  (`memmap.Log.EntrySize`), and the fake panel answers the same way.
 - **Live memory moves on every model**, so the 64's RAM addresses were wrong on the 24 and 48,
   which used them (a timer write would have landed in the wrong RAM). Found by matching the code
   around each 64 address in the other images:

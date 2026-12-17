@@ -385,7 +385,7 @@ func TestDerivedLiveAndLogs(t *testing.T) {
 	} {
 		l, _ := m640.Log(want.Key)
 		if l.Pointer != want.Pointer || l.PointerLen() != want.PointerLen() || l.Base != want.Base ||
-			l.Entries != want.Entries || l.RecordSize != 16 || l.Connect {
+			l.Entries != want.Entries || l.RecordSize != 16 || l.Connect != (want.Key == "system") {
 			t.Errorf("Elite 640 %s log %+v", want.Key, l)
 		}
 	}

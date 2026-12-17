@@ -58,9 +58,18 @@ func (c *connectLog) LogPointer(context.Context, link.Priority) (int, error) {
 	return int(c.mem[c.lg.Pointer]) | int(c.mem[c.lg.Pointer+1])<<8, nil
 }
 
+// LogEvents answers as the model's firmware does: each stored record, with its second area byte
+// after it where the log keeps that apart (memmap.Log.EntrySize).
 func (c *connectLog) LogEvents(_ context.Context, _ link.Priority, slot, n int) ([]byte, error) {
 	c.calls++
-	return c.mem[c.lg.Base+8*slot : c.lg.Base+8*(slot+n)], nil
+	var out []byte
+	for k := slot; k < slot+n; k++ {
+		out = append(out, c.mem[c.lg.Base+c.lg.RecordSize*k:c.lg.Base+c.lg.RecordSize*(k+1)]...)
+		if c.lg.HighAreas != 0 {
+			out = append(out, c.mem[c.lg.HighAreas+k])
+		}
+	}
+	return out, nil
 }
 
 // The system log is read over Connect, ten entries a request, in the same order as over UDL; if
@@ -139,5 +148,46 @@ func TestReadPanelLogWideAreas(t *testing.T) {
 	}
 	if len(recs) != 1 || recs[0].Code != 7 || recs[0].Parameter != 300 || uint64(recs[0].Areas) != 1<<63 {
 		t.Errorf("640: %+v", recs)
+	}
+}
+
+// Over Connect, the Elite 168 returns 9 bytes an entry (its firmware appends the second area byte)
+// and the Elite 640 its 16-byte records: each decodes as it does over UDL.
+func TestReadLogOverConnectWideEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lg   memmap.Log
+		rec  []byte
+		high byte
+	}{
+		{"168", memmap.Log{Key: "system", Pointer: 0x10, Base: 0x20, Entries: 12, RecordSize: 8, HighAreas: 0x200, Connect: true},
+			[]byte{5, 3, 9, 0x01, 0x01, 0x10, 0x8C, 0x67}, 0x80},
+		{"640", memmap.Log{Key: "system", Pointer: 0x10, Base: 0x20, Entries: 12, RecordSize: 16, Connect: true},
+			[]byte{5, 3, 0x2C, 0x01, 0x01, 0x10, 0x8C, 0x67, 0x01, 0, 0, 0, 0, 0, 0x80, 0}, 0},
+	} {
+		mem := make(memBytes, 0x300)
+		mem[0x10] = 3
+		for k := range tc.lg.Entries {
+			copy(mem[tc.lg.Base+tc.lg.RecordSize*k:], tc.rec)
+			mem[tc.lg.Base+tc.lg.RecordSize*k] = byte(k + 1)
+			mem[0x200+k] = tc.high
+		}
+		want, err := ReadPanelLog(context.Background(), mem, tc.lg, link.Low, 0)
+		if err != nil || len(want) != tc.lg.Entries {
+			t.Fatalf("%s over UDL: %v %v", tc.name, want, err)
+		}
+		src := &connectLog{mem: mem, lg: tc.lg}
+		got, err := ReadLog(context.Background(), src, nil, tc.lg, link.Low, 0)
+		if err != nil || src.calls != 2 {
+			t.Fatalf("%s over Connect: %d requests, %v", tc.name, src.calls, err)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s entry %d: %v over Connect, %v over UDL", tc.name, i, got[i], want[i])
+			}
+		}
+		if tc.name == "168" && got[0].Areas != 0x8001 || tc.name == "640" && (got[0].Parameter != 300 || got[0].Areas != 1|1<<55) {
+			t.Errorf("%s: %+v", tc.name, got[0])
+		}
 	}
 }

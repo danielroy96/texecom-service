@@ -51,7 +51,7 @@ type LogSource interface {
 // (memmap.Log.Connect) is read that way when src isn't nil, so no UDL login is needed; if that
 // fails, or for the other logs, it's read over UDL (ReadPanelLog).
 func ReadLog(ctx context.Context, src LogSource, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration) ([]Record, error) {
-	if src != nil && lg.Connect && lg.RecordSize == 8 {
+	if src != nil && lg.Connect {
 		records, err := readLogConnect(ctx, src, lg, p)
 		if err == nil {
 			return records, nil
@@ -72,18 +72,20 @@ func readLogConnect(ctx context.Context, src LogSource, lg memmap.Log, p link.Pr
 	if next < 0 || next >= lg.Entries {
 		return nil, fmt.Errorf("log pointer %d out of range", next)
 	}
-	data := make([]byte, 0, lg.Entries*lg.RecordSize)
+	size := lg.EntrySize()
+	data := make([]byte, 0, lg.Entries*size)
 	for slot := 0; slot < lg.Entries; slot += connect.MaxLogEvents {
 		n := min(connect.MaxLogEvents, lg.Entries-slot)
 		b, err := src.LogEvents(ctx, p, slot, n)
 		if err != nil {
 			return nil, err
 		}
-		if len(b) != n*lg.RecordSize {
-			return nil, fmt.Errorf("log entries from slot %d: %d bytes, want %d", slot, len(b), n*lg.RecordSize)
+		if len(b) != n*size {
+			return nil, fmt.Errorf("log entries from slot %d: %d bytes, want %d", slot, len(b), n*size)
 		}
 		data = append(data, b...)
 	}
+	lg.RecordSize = size
 	return orderLog(lg, next, data), nil
 }
 

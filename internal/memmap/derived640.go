@@ -39,8 +39,10 @@ import "slices"
 // Logs (the log routine, 0xC9ABE, and the factory reset's clears, 0x66A0B): 16-byte records (see
 // connect.DecodeLogRecord) in the second EEPROM. The system log is 5,000 entries from 0x20000
 // (main sets its last slot, 0x1387), pointer 0xEFFE; the alarm log 32 from 0x33880, a one-byte
-// pointer at 0xEFDC; the mandatory log 500 from 0x33A80, pointer 0xE98E. Connect's Get Log Events
-// isn't used for them: what it returns for a 16-byte record isn't known.
+// pointer at 0xEFDC; the mandatory log 500 from 0x33A80, pointer 0xE98E. Connect's Get Log Pointer
+// and Get Log Events read the system log as on the 64 (the handler at 0xD5D7D: the RAM pointer
+// 0x3022, and FUN_0B7ED6 reading each entry from 0x20000), returning the 16-byte records as
+// stored, up to 10 a request.
 var family640 = layout{
 	relocatesAll:  true,
 	configSize:    0x40000,
@@ -364,7 +366,7 @@ func logs640() []Log {
 	for i, l := range logs {
 		p := at[l.Key]
 		logs[i].Pointer, logs[i].PointerSize, logs[i].Base, logs[i].Entries = p.Pointer, p.PointerSize, p.Base, p.Entries
-		logs[i].RecordSize, logs[i].Connect = 16, false
+		logs[i].RecordSize = 16 // Connect stays as on the 64: the system log's
 	}
 	return logs
 }

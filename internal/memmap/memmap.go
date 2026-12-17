@@ -518,6 +518,16 @@ func sorted(l []int) []int {
 // LogRanges are the [start, end) addresses of the logs and their pointers, and the other
 // ranges the panel changes by itself (Volatile): config snapshots leave them out.
 // PointerLen is the width of the log's pointer in bytes.
+// EntrySize is the bytes Connect's Get Log Events returns an entry, and what a record decodes
+// from: the stored record, and its second area byte where the panel keeps that apart (the Elite
+// 168's firmware appends it: 9 bytes). The Elite 640 serves its 16-byte records as stored.
+func (l Log) EntrySize() int {
+	if l.HighAreas != 0 {
+		return l.RecordSize + 1
+	}
+	return l.RecordSize
+}
+
 func (l Log) PointerLen() int {
 	if l.PointerSize == 0 {
 		return 2

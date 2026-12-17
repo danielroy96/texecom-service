@@ -408,17 +408,24 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		// No ZONE message: the real panel sends none for a bypass over Connect (2026-12-09).
 		p.addLog(p.Mem[zoneTypes+z-1], group, byte(z), p.Mem[zoneAreas+z-1])
 	case connect.CmdGetLogPointer:
-		reply(p.Mem[systemLogPointer], p.Mem[systemLogPointer+1])
+		lg := p.systemLog()
+		reply(p.Mem[lg.Pointer], p.Mem[lg.Pointer+1])
 	case connect.CmdGetLogEvents:
-		if len(body) != 3 || int(body[2]) > connect.MaxLogEvents || int(binary.LittleEndian.Uint16(body)) >= systemLogEntries {
+		// As the model's firmware serves them: its stored record, with the second area byte after
+		// it where the model keeps that apart (the Elite 168, 9 bytes); 16 bytes on the Elite 640.
+		lg := p.systemLog()
+		if len(body) != 3 || int(body[2]) > connect.MaxLogEvents || int(binary.LittleEndian.Uint16(body)) >= lg.Entries {
 			ack(false)
 			return
 		}
 		slot, n := int(binary.LittleEndian.Uint16(body)), int(body[2])
 		var out []byte
 		for i := range n {
-			k := (slot + i) % systemLogEntries
-			out = append(out, p.Mem[systemLog+8*k:systemLog+8*k+8]...)
+			k := (slot + i) % lg.Entries
+			out = append(out, p.Mem[lg.Base+lg.RecordSize*k:lg.Base+lg.RecordSize*(k+1)]...)
+			if lg.HighAreas != 0 {
+				out = append(out, p.Mem[lg.HighAreas+k])
+			}
 		}
 		reply(out...)
 	case connect.CmdGetPCOutputs:
@@ -1056,4 +1063,20 @@ func (p *Panel) ricochetLive() {
 	for k, m := range msgs {
 		copy(p.Live[0x261C+11*k:], m)
 	}
+}
+
+// systemLog is the system log of the model the panel says it is (Identity), from its memory map;
+// the Elite 64's when the model has none.
+func (p *Panel) systemLog() memmap.Log {
+	id := Ident
+	if p.Identity != "" {
+		id = p.Identity
+	}
+	info := connect.ParseIdentification([]byte(id))
+	if m, _ := memmap.Resolve(info.Model, info.Firmware); m != nil {
+		if lg, ok := m.Log("system"); ok {
+			return lg
+		}
+	}
+	return memmap.Log{Pointer: systemLogPointer, Base: systemLog, Entries: systemLogEntries, RecordSize: 8}
 }
