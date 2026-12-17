@@ -41,7 +41,7 @@ flowchart LR
 |---|---|---|---|
 | Premier Elite 64 | V6.06 | Yes | Checked on a real panel: read and change |
 | Premier Elite 64 | other versions | Yes | Read only |
-| Premier Elite 24, 48, 88, 168, 640 | V6.06 | Yes | Placed from Wintex's own tables: read, and change only with `writes_unverified` |
+| Premier Elite 12, 24, 48, 88, 168, 640 | V6.06 | Yes | Placed from Wintex's own tables and checked against each model's firmware: read, and change only with `writes_unverified` |
 | Any other Premier Elite | | Should work | Not yet |
 
 Got a panel other than an Elite 64? A snapshot diff after changing one setting at the keypad is

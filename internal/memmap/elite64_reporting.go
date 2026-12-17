@@ -56,17 +56,7 @@ func zoneReports() Resource {
 
 func eventReports() Resource {
 	n := reportEvents64
-	cid, alarm, restore := make([]int, n), make([]int, n), make([]int, n)
-	for e := range n {
-		if e < reportSpill {
-			cid[e] = 0x1B80 + reportZoneTypes + e
-			alarm[e] = 0x1C20 + 2*(reportZoneTypes+e)
-		} else {
-			cid[e] = 0x5950 + e - reportSpill
-			alarm[e] = 0x5982 + 2*(e-reportSpill)
-		}
-		restore[e] = alarm[e] + 1
-	}
+	cid, alarm, restore := eventReportAddrs(0x1B80, 0x1C20, 0x5950, 0x5982)
 	return Resource{Key: "event_reports", Label: "Event report codes", Count: n, First: 0, Names: reportEvents[:n], Fields: []Field{
 		reportField("contact_id", "Contact ID", "Contact ID", contactIDCodes, Field{Addrs: cid,
 			Help: "The Contact ID event code sent for this event, and for its restore where it has one."}),
@@ -77,9 +67,23 @@ func eventReports() Resource {
 	}}
 }
 
-// reportCodeFields are the report-code settings, which the derived models don't place yet.
-var reportCodeFields = []string{
-	"zone_reports.contact_id", "zone_reports.contact_id_bypass", "zone_reports.sia_alarm", "zone_reports.sia_restore",
-	"zone_reports.sia_bypass", "zone_reports.sia_unbypass",
-	"event_reports.contact_id", "event_reports.sia_alarm", "event_reports.sia_restore",
+// eventReportAddrs places each event's report codes: the first reportSpill events follow the zone
+// types in the Contact ID table (one byte an event, from cidTable) and the SIA table (two bytes,
+// alarm then restore, from siaTable); the rest are in a second pair of tables (spillCID,
+// spillSIA). The Elite 64's tables are 0x1B80, 0x1C20, 0x5950 and 0x5982; the firmware keeps
+// this shape on every model (derived.go).
+func eventReportAddrs(cidTable, siaTable, spillCID, spillSIA int) (cid, alarm, restore []int) {
+	n := reportEvents64
+	cid, alarm, restore = make([]int, n), make([]int, n), make([]int, n)
+	for e := range n {
+		if e < reportSpill {
+			cid[e] = cidTable + reportZoneTypes + e
+			alarm[e] = siaTable + 2*(reportZoneTypes+e)
+		} else {
+			cid[e] = spillCID + e - reportSpill
+			alarm[e] = spillSIA + 2*(e-reportSpill)
+		}
+		restore[e] = alarm[e] + 1
+	}
+	return cid, alarm, restore
 }

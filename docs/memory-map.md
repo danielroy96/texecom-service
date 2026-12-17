@@ -463,6 +463,8 @@ Wintex's list has it), and the gaps between tables (0x1BFD, 0x1C16, 0x1D1A, 0x1D
 as `zone_reports` and `event_reports`, writable behind a risk to confirm: a wrong report code sends
 the alarm receiving centre the wrong alarm. The code
 tables themselves aren't served; the options are their default contents.
+On the other models the code tables and the last 14 events move: see Firmware, "Other models'
+firmware".
 
 The menu's items, from text entry 0x4830, and their editors: Reset Digi?, Start Test Call (0xD3796),
 MSN/Pre-Dial No., Program Digi (0xC7F9E), Connect App (0xD4658, reads the ARC settings to find the
@@ -608,7 +610,74 @@ keypad change moves. No `.def` is kept in this repo.
 and 48 have 48-slot zone tables, the 88 and 168 rebuild the user tables for 200 users from
 0x4000), so their addresses aren't this table's: they come from Wintex's per-model address setup
 (Wintex.exe 0x537F5C) and are listed in `internal/memmap/derived.go`; the Elite 640, which moves
-every block, in `derived640.go`.
+every block, in `derived640.go`. Each was then checked against its own firmware (below).
+
+**Other models' firmware (2026-12-17).** The Flasher holds V6.06.03 for every model
+(`p12`/`p24`/`p48`/`p64`/`p88`/`p168`/`p640_V6_06_03_LS1_BL_V0_1.mot`), all loaded in Ghidra as the
+Elite 64's is. The 12 to 168 are the Elite 64's code built per model: the same functions, shifted
+by a constant near the EEPROM routines (12 −0x196, 24 −0x2B4, 48 −0x36, 88 +0xD8, 168 +0xB4), and
+the same five accessors (the 24's: 0xB75E8 fill, 0xB763A and 0xB768E reads, 0xB778E read, 0xB7872
+write). The 640 is a different build: application 0x40000–0xDC000, two 128 KB EEPROMs as one
+256 KB space, the address a 32-bit stack argument (accessors 0x7F3B2 fill, 0x7F418, 0x7F482,
+0x7F638, 0x7F68A write).
+
+Method: list every EEPROM call's constant address in each image (`EepromMapM16C`, 2,376–2,423
+calls) and align the call sequence with the Elite 64's; each matched pair gives a 64 address's
+address on that model. For the 12 to 168 the alignment pairs every call (380 distinct addresses,
+none ambiguous); for the 640, pairing its 11 factory-default routines with the 64's (0xA41BA and
+copies) gave 99 field placements. Compared with the derived maps:
+
+- **Every Wintex placement agrees** (224 on the 24/48, 222 on the 88/168, 99 on the 640), the 640's
+  three corrections to Wintex's records included (0x5A28 → 0xAF81, 0x5AE1 → 0xB03B, 0x1077 →
+  0x8317, 0xC47 → 0x8318: the 64's FUN_0D3B4E and the 640's FUN_0A45D0 are the same code).
+- **Where Wintex disagreed with itself**, the firmware settles it: suite text (0x5E8), the ARC client
+  IDs (0xD58), the system-config bytes 0x1070–0x107F, 0xC47 and custom output 1's text (0x1F80)
+  stay at the 64's addresses on the 12 to 168, although Wintex's relocation table moves those
+  ranges; on the 640 they're where `derived640.go` has them. They're now writable (`derived`).
+- **A bug, fixed**: the 88 and 168 keep custom outputs 3 and 4 (the 64's 0x0B40–0x0B8F, records and
+  attributes) at 0x37B0–0x37FF. The output bank table (0xA030C on both, attributes at +0x18) says
+  so, and the default images agree (0x0B40 is 0xFF there; 0x37B0 holds the 64's 0x0B40 defaults).
+- **Placed for the first time**: the PC output texts (0x120 on the 12/24/48, 0x3F0 on the 88/168,
+  0x9DC2 on the 640; Wintex reads 0x120 on pytexalarm's real Elite 24) and the report codes. The
+  zone types' tables and the first 103 events stay at the 64's addresses on the 12 to 168; the
+  last 14 events move with their tables: Contact ID 0x6149 and SIA 0x617B on the 12/24/48, 0x5D1D
+  and 0x5D4F on the 88/168. The 640's are 0xAB35 (Contact ID; bypass 0xABB5), 0xABCD (SIA; bypass
+  0xACC9) and 0xE30E/0xE340. Each model's code tables hold the 64's codes, so the index options
+  carry over; every index matches the model's Wintex V6 defaults.
+- **Logs** (the log routine, the 64's 0xF02C2; the length is set in `main`): the 12 has a 250-entry
+  system log (0x2000), the 24 and 48 the 64's 500. The 88 and 168 move them: system log 0x8000
+  (1,000 and 2,000 entries), mandatory 0x5F40 (500), alarm 0x3500 (32). The 168 keeps a ninth
+  byte per entry in tables of its own (0x3600, 0x6EE0, 0xBE80, the high byte of the event's
+  number), served as volatile. Pointers are the 64's on all of them. The 640's logs hold 16-byte
+  records (alarm 0x33880, mandatory 0x33A80, system 0x20000; pointers 0xEFDC, 0xE98E, 0xEFFE): not
+  placed yet.
+- **Live memory moves on every model**, so the 64's RAM addresses were wrong on the 24 and 48,
+  which used them (a timer write would have landed in the wrong RAM). Found by matching the code
+  around each 64 address in the other images:
+
+  | Model | Screen | Lights | Timer control | Tests running, volume |
+  | --- | --- | --- | --- | --- |
+  | Elite 64 | 0x0C0A | 0x0C2B | 0x394D | 0x38F7, 0x3907 |
+  | Elite 12 | 0x0B64 | 0x0B85 | 0x308F | 0x3039, 0x3049 |
+  | Elite 24 | 0x0B7C | 0x0B9D | 0x3338 | 0x32DF, 0x32EF |
+  | Elite 48 | 0x0BEA | 0x0C0B | 0x3645 | 0x35EF, 0x35FF |
+  | Elite 88 | 0x0CDE | 0x0CFF | 0x3DA8 | 0x3D47, 0x3D57 |
+  | Elite 168 | 0x0EA6 | 0x0EC7 | 0x47E2 | 0x4784, 0x4794 |
+
+  Timer and test bytes match at five or more places each; the screen and lights at one each, the
+  lights 0x21 past the screen on every model as on the 64. Not found, so dropped on derived models:
+  the wired-device block, the Ricochet tables and the wired keypads' screens. Nor is the range a
+  typed code shows in (`LiveProtected`): derived maps keep the 64's 0x0C9F–0x0CA6, which does
+  no harm, but the raw live reader can't be trusted to hide a typed code on them yet. The 640's
+  live memory isn't placed.
+- **Still open**: the 640's outputs (each output's record grows unevenly), door access on the 640
+  (8 bytes a user), the 640's keypad zones, and the 640's logs.
+
+**The Elite 12** is the Elite 24's firmware with smaller capacities: its EEPROM calls give the same
+addresses but for four capacity constants (first wireless zone 5, not 9; expander offsets), so it
+takes the 24's layout. Capacities from Wintex's case for it (panel type 0x12) and Texecom's
+specification: 12 zones (4 wired, 8 wireless), 2 areas, 2 suites, 8 users, 2 keypads, 1 expander,
+8 wireless devices. Connect names it "Elite 12" (the firmware's model string).
 
 What it gave so far:
 

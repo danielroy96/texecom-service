@@ -45,7 +45,7 @@ take one byte more), encrypted with the key, except the account reference.
 | 0x11B | string[8] | Postcode |
 | 0x124 | string[15] | Telephone |
 | 0x134 | string[15] | Fax |
-| 0x150 | byte | Panel type: Wintex's model code (`FUN_00537F5C`: 0x0D Elite 24, 0x0E Elite 48, 0x0F Elite 88, 0x10 Elite 168, 0x11 Elite 640, 0x13 Elite 64) |
+| 0x150 | byte | Panel type: Wintex's model code (`FUN_00537F5C`: 0x12 Elite 12, 0x0D Elite 24, 0x0E Elite 48, 0x0F Elite 88, 0x10 Elite 168, 0x11 Elite 640, 0x13 Elite 64) |
 | 0x152 | string[8] | Software version; the part before the separator is its version level |
 | 0x15D, 0x16E, 0x17E, 0x193, 0x1A5, 0x1B1, 0x1CB, 0x1D2 | string[16], [15], [7], [16], [11], [25], [5], [5] | Panel details (serial number, panel phone number, modem, Radio-Pad, network host and port): order not yet tied to the form |
 | 0x1A4 | byte | A flag (0 or 1) |

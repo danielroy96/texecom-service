@@ -10,7 +10,7 @@ const CIFSize = 0x230
 
 // Wintex's panel type codes (the .cif's byte at 0x150; the switch in Wintex's 0x537F5C).
 var panelTypes = map[string]byte{
-	"Elite 24": 0x0D, "Elite 48": 0x0E, "Elite 88": 0x0F, "Elite 168": 0x10, "Elite 640": 0x11, "Elite 64": 0x13,
+	"Elite 12": 0x12, "Elite 24": 0x0D, "Elite 48": 0x0E, "Elite 88": 0x0F, "Elite 168": 0x10, "Elite 640": 0x11, "Elite 64": 0x13,
 }
 
 // PanelType is Wintex's code for a model, as this service names it ("Elite 64").

@@ -74,7 +74,7 @@ Each field has a status, and the status decides whether it can be written:
 
 - `verified`: checked on the test panel (changed at the keypad and memory diffed, or matched to
   what Connect reports). Writable.
-- `derived`: placed on another model (Elite 24/48/88/168/640) from Wintex's own tables, never
+- `derived`: placed on another model (Elite 12/24/48/88/168/640) from Wintex's own tables, never
   checked on that panel. Writable, so others can test it, and marked as unverified in the schema.
 - `inferred`: decoded but not checked. Read-only.
 

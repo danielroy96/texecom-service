@@ -19,11 +19,17 @@ package memmap
 // follow their anchor (0x5AE1 -> 0xB03B); and the system-config byte the 64 keeps at 0x1077 is at
 // 0x8317 on the 640, with the 64's 0xC47 byte after it at 0x8318.
 //
+// The 640's firmware (V6.06.03; a different build, its config address a 32-bit stack argument) was
+// checked by pairing its 11 factory-default routines with the Elite 64's: it agrees with every
+// placement above, the three corrections included, and with suite text (0x74C0), the ARC client
+// IDs (0xD7C6), the ARC zones 9-16 fields, custom output 1's text (0x9E42), and the 0x1077 and 0xC47
+// bytes, which were read-only before it. It also places the PC output texts (0x9DC2) and the
+// report codes: zone types' Contact ID 0xAB35 (bypass 0xABB5), SIA 0xABCD (bypass 0xACC9), events
+// after the zone types as on the 64, and the last 14 events at 0xE30E (Contact ID) and 0xE340 (SIA).
+//
 // Dropped: outputs (each output's record grows unevenly, so no output's address can be derived),
-// door access (8 bytes a user here, layout unknown), the keypads' zone numbers (640 zones don't fit
-// a byte), and the PC output texts. Read-only as on the other older models: suite text, ARC
-// client IDs, the 0x1077/0xC47 bytes, and the two ARC zones 9-16 fields Wintex's records disagree
-// on.
+// door access (8 bytes a user here, layout unknown) and the keypads' zone numbers (640 zones don't
+// fit a byte). The logs and live memory aren't placed yet: the 640's logs hold 16-byte records.
 var family640 = layout{
 	relocatesAll: true,
 	configSize:   0x40000,
@@ -300,17 +306,24 @@ var family640 = layout{
 		"arcs.open_close":                     {addrs: []int{0x9F70, 0x9F71, 0x9F72, 0xB6FF, 0xB700}},
 		"arcs.reporting_9_16":                 {addrs: []int{0xAF81, 0xAF82, 0xAF83, 0xB747, 0xB748}},
 		"arcs.restoring_9_16":                 {addrs: []int{0xAF84, 0xAF85, 0xAF86, 0xB749, 0xB74A}},
+		"messages.pc_output_1":                {base: 0x9DC2},
+		"messages.pc_output_2":                {base: 0x9DD2},
+		"messages.pc_output_3":                {base: 0x9DE2},
+		"messages.pc_output_4":                {base: 0x9DF2},
+		"zone_reports.contact_id":             {base: 0xAB35},
+		"zone_reports.contact_id_bypass":      {base: 0xABB5},
+		"zone_reports.sia_alarm":              {base: 0xABCD},
+		"zone_reports.sia_restore":            {base: 0xABCE},
+		"zone_reports.sia_bypass":             {base: 0xACC9},
+		"zone_reports.sia_unbypass":           {base: 0xACCA},
+		"event_reports.contact_id":            {addrs: eventReports640.cid},
+		"event_reports.sia_alarm":             {addrs: eventReports640.alarm},
+		"event_reports.sia_restore":           {addrs: eventReports640.restore},
 	},
-	inferred: []string{
-		"suites.name", "arcs.client_id", "arcs.reporting_9_16", "arcs.restoring_9_16",
-		"system_config.open_zones", "system_config.remote_arming", "system_config.battery_replacement",
-		"system_options.speaker_tones",
-	},
-	dropped: append([]string{
+	dropped: []string{
 		"outputs.function", "outputs.group", "outputs.system_type", "outputs.area_type", "outputs.zone_group", "outputs.timer", "outputs.pc_output", "outputs.door", "outputs.areas", "outputs.attributes",
 		"users.doors", "keypads.zone_1", "keypads.zone_2",
-		"messages.pc_output_1", "messages.pc_output_2", "messages.pc_output_3", "messages.pc_output_4",
-	}, reportCodeFields...),
+	},
 	// Each matched to the Elite 64's defaults around it in the 640's default image.
 	protected: [][2]int{
 		{0xA1DC, 0xA1EC},   // the UDL password (0x1668 on the 64)
@@ -320,3 +333,9 @@ var family640 = layout{
 		{0x15BC0, 0x15C20}, // the second code table (0x5E49; 0x4898 on the 168)
 	},
 }
+
+// eventReports640 is where the 640 keeps each event's report codes (family640).
+var eventReports640 = func() (r struct{ cid, alarm, restore []int }) {
+	r.cid, r.alarm, r.restore = eventReportAddrs(0xAB35, 0xABCD, 0xE30E, 0xE340)
+	return r
+}()

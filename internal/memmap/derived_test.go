@@ -1,6 +1,7 @@
 package memmap_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ func TestDerivedModelsResolve(t *testing.T) {
 		model                                           string
 		zones, areas, suites, users, keypads, expanders int
 	}{
+		{"Elite 12", 12, 2, 2, 8, 2, 1}, // Wintex's capacities (panel type 0x12)
 		{"Elite 24", 24, 2, 2, 25, 4, 2},
 		{"Elite 48", 48, 4, 4, 50, 4, 4},
 		{"Elite 88", 88, 8, 8, 100, 8, 8},
@@ -95,6 +97,15 @@ func TestDerivedLayouts(t *testing.T) {
 		{"Elite 24", "zones.attributes_1", 0x0C0, 2}, {"Elite 24", "zones.group", 0x708, 1},
 		{"Elite 24", "zones.name", 0x5400, 32}, {"Elite 24", "users.code", 0x4190, 3},
 		{"Elite 48", "zones.areas", 0x060, 1}, {"Elite 48", "users.config", 0x43B6, 1},
+		{"Elite 12", "zones.areas", 0x060, 1}, {"Elite 12", "zones.name", 0x5400, 32},
+
+		// From the firmware (2026-12-17): the PC output texts and the zone types' report codes.
+		{"Elite 12", "messages.pc_output_1", 0x120, 0}, {"Elite 48", "messages.pc_output_4", 0x150, 0},
+		{"Elite 88", "messages.pc_output_1", 0x3F0, 0}, {"Elite 168", "messages.pc_output_4", 0x420, 0},
+		{"Elite 640", "messages.pc_output_1", 0x9DC2, 0},
+		{"Elite 24", "zone_reports.sia_alarm", 0x1C20, 2}, {"Elite 168", "zone_reports.contact_id", 0x1B80, 1},
+		{"Elite 640", "zone_reports.contact_id", 0xAB35, 1}, {"Elite 640", "zone_reports.contact_id_bypass", 0xABB5, 1},
+		{"Elite 640", "zone_reports.sia_alarm", 0xABCD, 2}, {"Elite 640", "zone_reports.sia_unbypass", 0xACCA, 2},
 
 		{"Elite 88", "zones.chime", 0x0A8, 1}, {"Elite 88", "zones.areas", 0x150, 1},
 		{"Elite 88", "zones.wiring", 0x1F8, 1}, {"Elite 88", "zones.attributes_2", 0x2A1, 2},
@@ -166,7 +177,7 @@ func TestDerivedFieldsDontCollide(t *testing.T) {
 	for _, tc := range []struct {
 		model string
 		size  int
-	}{{"Elite 24", 0x8000}, {"Elite 48", 0x8000}, {"Elite 88", 0x10000}, {"Elite 168", 0x10000}, {"Elite 640", 0x40000}} {
+	}{{"Elite 12", 0x8000}, {"Elite 24", 0x8000}, {"Elite 48", 0x8000}, {"Elite 88", 0x10000}, {"Elite 168", 0x10000}, {"Elite 640", 0x40000}} {
 		m, _ := memmap.Resolve(tc.model, "V6.06.02")
 		if m.ConfigBytes() != tc.size {
 			t.Errorf("%s ConfigBytes = %#x, want %#x", tc.model, m.ConfigBytes(), tc.size)
@@ -189,6 +200,25 @@ func TestDerivedFieldsDontCollide(t *testing.T) {
 						}
 						owner[b] = append(owner[b], r.Key+"."+f.Key)
 					}
+				}
+			}
+		}
+		// The logs (and the 168's log bytes in volatile) are config memory too. The 640's logs
+		// aren't placed yet (it keeps the Elite 64's), so they're left out there.
+		if tc.model != "Elite 640" {
+			ranges := map[string][2]int{}
+			for _, l := range m.Logs {
+				ranges["log."+l.Key] = [2]int{l.Base, l.Base + l.Entries*l.RecordSize}
+			}
+			for i, v := range m.Volatile {
+				ranges[fmt.Sprintf("volatile.%d", i)] = v
+			}
+			for k, rg := range ranges {
+				if rg[1] > tc.size {
+					t.Errorf("%s %s ends at %#x, past the %#x-byte config memory", tc.model, k, rg[1], tc.size)
+				}
+				for b := rg[0]; b < rg[1]; b++ {
+					owner[b] = append(owner[b], k)
 				}
 			}
 		}
@@ -245,5 +275,105 @@ func TestDeriveDoesNotMutateBase(t *testing.T) {
 	name, _ := bz.Field("name")
 	if name.Status != memmap.Verified {
 		t.Errorf("Elite 64 zone name status = %q, want verified (base must not be mutated)", name.Status)
+	}
+}
+
+// itemAddr is where item i of field key ("resource.field") is on model.
+func itemAddr(t *testing.T, model, key string, i int) int {
+	t.Helper()
+	m, q := memmap.Resolve(model, "V6.06.02")
+	if q != memmap.MatchExact {
+		t.Fatalf("%s should resolve exact, got %v", model, q)
+	}
+	res, k, _ := strings.Cut(key, ".")
+	r, _ := m.Resource(res)
+	f, ok := r.Field(k)
+	if !ok {
+		t.Fatalf("%s has no %s", model, key)
+	}
+	return f.Addr(i)
+}
+
+// TestDerivedFirmwareAddrs checks the placements the models' firmware settled (V6.06.03, read
+// 2026-12-17; docs/memory-map.md, "Other models"), item by item.
+func TestDerivedFirmwareAddrs(t *testing.T) {
+	for _, tc := range []struct {
+		model, field string
+		item, addr   int
+	}{
+		// Custom outputs 3 and 4 (items 78-93): at the Elite 64's 0x0B40 on the 32 KB models, at
+		// 0x37B0 on the 88 and 168, attributes too. Output 77 stays put.
+		{"Elite 48", "outputs.function", 78, 0x0B40}, {"Elite 12", "outputs.attributes", 86, 0x0B88},
+		{"Elite 88", "outputs.function", 78, 0x37B0}, {"Elite 88", "outputs.group", 78, 0x37B1},
+		{"Elite 88", "outputs.function", 86, 0x37D0}, {"Elite 88", "outputs.attributes", 78, 0x37F0},
+		{"Elite 168", "outputs.attributes", 86, 0x37F8}, {"Elite 168", "outputs.function", 93, 0x37EC},
+		{"Elite 168", "outputs.function", 77, itemAddr(t, "Elite 64", "outputs.function", 77)},
+
+		// Event report codes: the first 103 events as on the Elite 64, the last 14 moved.
+		{"Elite 24", "event_reports.contact_id", 102, 0x1BFC}, {"Elite 24", "event_reports.contact_id", 103, 0x6149},
+		{"Elite 12", "event_reports.sia_alarm", 103, 0x617B}, {"Elite 48", "event_reports.sia_restore", 116, 0x6196},
+		{"Elite 88", "event_reports.contact_id", 103, 0x5D1D}, {"Elite 168", "event_reports.sia_alarm", 103, 0x5D4F},
+		{"Elite 640", "event_reports.contact_id", 0, 0xAB4B}, {"Elite 640", "event_reports.sia_alarm", 102, 0xACC5},
+		{"Elite 640", "event_reports.contact_id", 103, 0xE30E}, {"Elite 640", "event_reports.sia_restore", 116, 0xE35B},
+	} {
+		if got := itemAddr(t, tc.model, tc.field, tc.item); got != tc.addr {
+			t.Errorf("%s %s item %d at %#x, want %#x", tc.model, tc.field, tc.item, got, tc.addr)
+		}
+	}
+
+	// The fields Wintex disagreed with itself about are settled by the firmware: placed and
+	// writable (derived) on every model.
+	for _, model := range []string{"Elite 12", "Elite 24", "Elite 48", "Elite 88", "Elite 168", "Elite 640"} {
+		m, _ := memmap.Resolve(model, "V6.06.02")
+		for _, key := range []string{
+			"suites.name", "arcs.client_id", "system_config.open_zones", "system_config.remote_arming",
+			"system_config.battery_replacement", "system_options.speaker_tones", "messages.custom_output_1",
+			"arcs.reporting_9_16", "arcs.restoring_9_16", "messages.pc_output_1", "event_reports.contact_id",
+		} {
+			res, k, _ := strings.Cut(key, ".")
+			r, _ := m.Resource(res)
+			if f, ok := r.Field(k); !ok || f.Status != memmap.Derived {
+				t.Errorf("%s %s: present %v, status %q; want derived", model, key, ok, f.Status)
+			}
+		}
+	}
+}
+
+// TestDerivedLiveAndLogs checks each model's live memory and logs, from its firmware: the Elite
+// 64's RAM addresses must never be used on another model (a timer write there would land in the
+// wrong RAM).
+func TestDerivedLiveAndLogs(t *testing.T) {
+	for _, tc := range []struct {
+		model                       string
+		display, timers, testsRun   int
+		systemBase, systemN, alarmN int
+	}{
+		{"Elite 12", 0x0B64, 0x308F, 0x3039, 0x2000, 250, 20},
+		{"Elite 24", 0x0B7C, 0x3338, 0x32DF, 0x2000, 500, 20},
+		{"Elite 48", 0x0BEA, 0x3645, 0x35EF, 0x2000, 500, 20},
+		{"Elite 88", 0x0CDE, 0x3DA8, 0x3D47, 0x8000, 1000, 32},
+		{"Elite 168", 0x0EA6, 0x47E2, 0x4784, 0x8000, 2000, 32},
+	} {
+		m, _ := memmap.Resolve(tc.model, "V6.06.02")
+		if m.Display != tc.display || m.KeypadLEDs != tc.display+0x21 || m.TimerControl != tc.timers {
+			t.Errorf("%s display %#x, lights %#x, timers %#x; want %#x, %#x, %#x", tc.model,
+				m.Display, m.KeypadLEDs, m.TimerControl, tc.display, tc.display+0x21, tc.timers)
+		}
+		if m.PanelTests == nil || m.PanelTests.Running != tc.testsRun || m.PanelTests.Volume != tc.testsRun+0x10 {
+			t.Errorf("%s panel tests %+v, want running %#x", tc.model, m.PanelTests, tc.testsRun)
+		}
+		if m.Network.Base != 0 || m.Ricochet.Slots != 0 || m.WiredKeypads != nil {
+			t.Errorf("%s keeps live memory its firmware didn't settle", tc.model)
+		}
+		sys, _ := m.Log("system")
+		alarm, _ := m.Log("alarm")
+		if sys.Base != tc.systemBase || sys.Entries != tc.systemN || alarm.Entries != tc.alarmN || sys.Pointer != 0x1FFE {
+			t.Errorf("%s system log %#x x %d, alarm log x %d; want %#x x %d, x %d", tc.model,
+				sys.Base, sys.Entries, alarm.Entries, tc.systemBase, tc.systemN, tc.alarmN)
+		}
+	}
+	m640, _ := memmap.Resolve("Elite 640", "V6.06.02")
+	if m640.TimerControl != 0 || m640.Display != 0 || m640.PanelTests != nil {
+		t.Error("the Elite 640's live memory isn't known: it should be dropped")
 	}
 }
