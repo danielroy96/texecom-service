@@ -12,7 +12,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/link"
 )
 
-// Keypad messages (alarm roadmap 14), behind gateway.keypad.
+// Keypad messages, behind gateway.keypad.
 //
 //	POST /v1/keypad/message  {"text": "Window latch\nUse back door", "by": "<who>"}
 //	POST /v1/keypad/message  {"clear": true}

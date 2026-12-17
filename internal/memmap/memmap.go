@@ -85,7 +85,7 @@ type Field struct {
 	// IsSet decides, for a Secret, whether a value is set. The bytes never leave the service.
 	IsSet func([]byte) bool `json:"-"`
 	// ReadOnly keeps a verified field from being written: for settings whose change needs a
-	// decision first (what users' codes can do: alarm roadmap 18).
+	// decision first.
 	ReadOnly bool `json:"-"`
 	// Risk says what a change could do that's hard to see or undo (cut remote access, lock out the
 	// engineer, raise a tamper, start dialling). A write that changes a field with a Risk must

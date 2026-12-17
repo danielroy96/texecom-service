@@ -17,7 +17,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
-// The panel's own tests from the app (alarm roadmap 16), behind gateway.tests.
+// The panel's own tests from the app, behind gateway.tests.
 //
 //	GET  /v1/tests                what can run, what's running, recent runs, and soak test
 //	POST /v1/tests/{test}/start   {"seconds": 60, "by": "<who>", "outputs": [1, 2]}
@@ -34,7 +34,7 @@ import (
 //
 // The speaker test's argument is the advisory volume, and its stop writes the advisory volume
 // back to the speaker's live volume: in the V6.06.03 firmware the argument sets that, and the
-// stop doesn't put it back (on the lab's V6.06.02 panel it changed nothing, and no volume
+// stop doesn't put it back (on the test panel it changed nothing, and no volume
 // sounded different, so there's no volume to choose).
 //
 // A run stops when asked, when its time is up (default and most per test), or when any area

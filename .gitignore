@@ -9,3 +9,4 @@ config.yml
 /fake-panel
 .DS_Store
 .idea
+CLAUDE.local.md

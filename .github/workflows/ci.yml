@@ -1,8 +1,6 @@
 # Checks every push and pull request. On main, once the checks pass, it builds the image and
-# pushes ghcr.io/<owner>/<repo>:main and :sha-<commit> (from the lab repo's
-# docs/templates/app-build.yml; lab ADR 0003, docs/apps.md). Komodo on the lab notices the new
-# :main digest and redeploys, so nothing that fails the checks is deployed. The repo needs no
-# secrets: GITHUB_TOKEN can push to this repo's own package.
+# pushes ghcr.io/<owner>/<repo>:main and :sha-<commit>, so nothing that fails the checks is
+# published. The repo needs no secrets: GITHUB_TOKEN can push to this repo's own package.
 name: CI
 
 on:
@@ -16,7 +14,6 @@ permissions:
 
 jobs:
   test:
-    # GitHub-hosted only: app repos never use the lab's self-hosted runner (lab ADR 0003).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -47,7 +44,7 @@ jobs:
   image:
     needs: [test, gitleaks]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest # GitHub-hosted, never the lab's self-hosted runner (ADR 0003)
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write

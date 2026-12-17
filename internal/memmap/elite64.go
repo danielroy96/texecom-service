@@ -50,7 +50,7 @@ var Elite64 = &Map{
 	// by driving the engineer menu from the virtual keypad.
 	Display: 0x0C0A,
 	// The wired keypad's screen: it showed "Alarm Engineer / Working On Site." while the virtual
-	// keypad was in the engineer menu (2026-12-04, the lab's one wired keypad). Where a second
+	// keypad was in the engineer menu (2026-12-04, the test panel's one wired keypad). Where a second
 	// wired keypad's screen goes isn't known.
 	WiredKeypads: []int{0x0EAF},
 	// The keypad's lights: the virtual keypad's frame is 0x0C08-0x0C2C (its screen at 0x0C0A, then
@@ -337,7 +337,7 @@ func users() Resource {
 	config := []Option{{1, "Change code"}, {2, "Chime zones"}, {3, "Change timers"}, {4, "System tests"},
 		{5, "Setup users"}, {6, "Engineer access"}, {7, "Add engineer code"}, {8, "NVM locking"}}
 	// Areas, options and config checked at the keypad on user 5 (2026-12-05, docs/memory-map.md).
-	// Writable since alarm roadmap 18 (2026-12-06): users are managed from the app. Codes have their
+	// Writable since 2026-12-06: users are managed from the app. Codes have their
 	// own write path (POST /v1/users/{n}/code), never this one: the code field is a Secret.
 	return Resource{Key: "users", Label: "Users", Count: 50, First: 0, Presets: userPresets(), Fields: []Field{
 		{Key: "name", Label: "User name text", Kind: Text, Base: 0x4000, Stride: 8, Size: 8, Status: Verified,
@@ -585,7 +585,7 @@ func tones() []Option {
 // nibble first; any digits before them (a 5- or 6-digit code) are the third byte, right-aligned
 // behind the D filler. So 1234 is 12 34 DD, 51234 is 12 34 D5 and 561234 is 12 34 56; FF EE DD
 // is unprogrammed. Found on the Elite 64 (V6.06.02) on 2026-12-07 with codes of 4, 5 and 6
-// digits set at the keypad (alarm roadmap 18, /v1/codes/probe).
+// digits set at the keypad (/v1/codes/probe).
 
 // CodeDigits reads stored code bytes as the code's digits: "" for an unprogrammed code, or for
 // bytes that aren't a code.

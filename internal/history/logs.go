@@ -2,7 +2,7 @@
 // has overwritten it (the system log holds 500, the alarm log 20), and snapshots of the panel's
 // settings, so a change can be shown as "what changed since…".
 //
-// Both live in the service's data directory (config data_dir), which is a volume on the lab VM.
+// Both live in the service's data directory (config data_dir), a volume in the container.
 // Snapshots have every secret zeroed, but they're still the whole configuration: keep them off
 // Git.
 package history

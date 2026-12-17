@@ -541,8 +541,8 @@ var userMenu = map[int]string{0: "Exit Menu", 1: "View Event Log", 2: "Change Co
 // (as the installation manual's screens suggest), and Yes opens it; in the user menu a digit picks
 // an item and Yes opens it. System Tests (4) lists tests, Down steps, Yes starts one and Menu
 // stops it; Walk Test (5) asks for areas, then Yes starts it. Menu goes back a level and Reset
-// back to the idle screen. These are the sequences alarm roadmaps 09 and 16 expect, still to be
-// checked on the real panel.
+// back to the idle screen. These are the sequences the service expects, still to be checked on
+// the real panel.
 func (p *Panel) virtualKey(k byte) {
 	digit := map[byte]byte{0x01: '1', 0x02: '2', 0x03: '3', 0x04: '4', 0x05: '5', 0x06: '6', 0x07: '7', 0x08: '8', 0x09: '9', 0x0A: '0'}
 	if p.userMenuKey(k, digit[k]) {
@@ -903,7 +903,7 @@ func put(mem []byte, addr int, s string, size int) {
 	copy(mem[addr:addr+size], append([]byte(s), bytes.Repeat([]byte{' '}, size)...))
 }
 
-// Fixture is config memory shaped like the lab panel's (Elite 64, V6.06.02), with made-up
+// Fixture is config memory shaped like the test panel's (Elite 64, V6.06.02), with made-up
 // codes and the given UDL password in its real place.
 func Fixture(password string) []byte {
 	m := make([]byte, udl.ConfigSize)

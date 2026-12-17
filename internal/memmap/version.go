@@ -53,7 +53,7 @@ func (v Version) Compare(o Version) int {
 }
 
 // SameSeries reports whether two versions share a major.minor (e.g. V6.06.02 and V6.06.03). A map
-// verified on one patch of a series is trusted for the others: the lab's V6.06.02 and the V6.06.03
+// verified on one patch of a series is trusted for the others: the test panel's V6.06.02 and the V6.06.03
 // it was read from share their layout and protocol.
 func (v Version) SameSeries(o Version) bool {
 	return v.Major == o.Major && v.Minor == o.Minor

@@ -12,7 +12,7 @@ import (
 )
 
 // Write is one write to the panel's config memory, recorded before it's sent: the bytes there
-// before and the bytes sent, so any write can be undone exactly (alarm roadmap 12). Only
+// before and the bytes sent, so any write can be undone exactly. Only
 // writable fields are ever written, so neither holds a secret.
 type Write struct {
 	ID       int64    `json:"id"`

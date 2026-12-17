@@ -15,11 +15,11 @@ Use the cheapest source that settles it, and note which you used:
 
 | Source | Gives | Where |
 |---|---|---|
-| Installation manual INS176 | Names, menu numbers, options, defaults | Dan's copy (ask), or `~/.cache/texecom-re/manuals/ins176.txt` on his Mac |
-| Wintex `.def` defaults | Address, width and default for every model and version (`panel address = .def offset − 0x24`) | `~/.cache/texecom-re/wintex/app/Defaults/` |
-| Panel firmware in Ghidra | The keypad menu code that edits it: exact address, mask and option order | `firmware-re` skill (Dan's Mac) |
-| Wintex.exe in Ghidra | How Wintex lays out and labels it, per model | `firmware-re` skill |
-| The live panel | Proof: change it at the keypad, diff memory | `texecom-live-panel` skill (Dan's Mac, Dan signs the engineer in) |
+| Installation manual INS176 | Names, menu numbers, options, defaults | Texecom's installer documentation (ask the user for a copy) |
+| Wintex `.def` defaults | Address, width and default for every model and version (`panel address = .def offset − 0x24`) | Wintex's install folder, `Defaults/` |
+| Panel firmware in Ghidra | The keypad menu code that edits it: exact address, mask and option order | A firmware image, if the user has one and a skill for it |
+| Wintex.exe in Ghidra | How Wintex lays out and labels it, per model | Ghidra, on the user's own copy of Wintex |
+| The live panel | Proof: change it at the keypad, diff memory | The user's own panel, with the user signing the engineer in |
 
 Addresses from pialarm's Wintex captures are for an Elite 24 V4, and are often wrong for the
 Elite 64 V6. Treat them as leads only.
@@ -43,10 +43,10 @@ look for it (see "Grouping" below):
 - Secrets (codes, tag and fob IDs, passwords, PINs) are `Kind: Secret` with `IsSet`, and their
   range must be covered by `Protected` or a secret field (`TestSecretRangesCoverEveryCode`).
 
-## 3. Verify it on the panel (Dan's lab only)
+## 3. Verify it on a real panel
 
-With the `texecom-live-panel` skill: snapshot config memory, change the setting at the keypad (Dan
-signs the engineer in; you drive the virtual keypad only with the screen checked before each key),
+Only with the user, on their own panel: snapshot config memory, change the setting at the keypad
+(the user signs the engineer in; you drive the virtual keypad only with the screen checked before each key),
 snapshot again, diff. Every changed byte should be one you predicted. Ignore the bytes every
 programming session changes: the mandatory log and its pointer at 0x1FC8, the Ricochet records
 near 0x5520, new log entries. Then set it back, and check memory matches the first snapshot. Then
@@ -75,8 +75,7 @@ between models needs its placement there, or it's dropped on those models. Verif
 
 - `docs/memory-map.md`: the address, layout, status and **the evidence** (what you changed, which
   bytes moved, the firmware routine), dated.
-- The lab repo's `docs/alarm-roadmap/coverage.md` and the task file, if one covers it.
-- If the field changes what the app can do, the dashboard README's feature list.
+- If the field changes what the app can do, the dashboard's docs.
 
 ## Grouping
 

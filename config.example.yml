@@ -40,7 +40,7 @@ zones:
     device_class: door
     entity_id: binary_sensor.alarm_front_door
 
-# The gateway API (README). It only starts when GATEWAY_TOKEN is set.
+# The gateway API (docs/api.md, docs/configuration.md). It only starts when GATEWAY_TOKEN is set.
 gateway:
   port: 8710
   # UDL writes to the panel's config memory, from the app's settings pages. Each is journalled
@@ -76,7 +76,7 @@ gateway:
   tests: false
   # Sounders this house doesn't have, so their tests aren't offered: bell, strobe, speaker.
   # tests_not_fitted: [strobe]
-  # Lets texecom-dashboard set or clear a panel user's code (alarm roadmap 18), write only: the
+  # Lets texecom-dashboard set or clear a panel user's code, write only: the
   # code is never read back out, logged or kept. Needs writes too, and the code of a panel user
   # with Setup Users who has the user's areas, as at the keypad. Never the engineer or master code.
   codes: false

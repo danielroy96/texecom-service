@@ -1,7 +1,7 @@
 package memmap
 
 // Ricochet live state, decoded from the V6.06 firmware's Ricochet diagnostics screen (0x0E1C18)
-// and checked against the lab's four devices on 2026-12-09 (docs/memory-map.md, Wireless).
+// and checked against the test panel's four devices on 2026-12-09 (docs/memory-map.md, Wireless).
 
 // RicochetLive is where live memory holds each wireless device's state. Both tables are indexed
 // by zone - 9. The addresses are as UDL's live reads return them: 2 bytes above the firmware's

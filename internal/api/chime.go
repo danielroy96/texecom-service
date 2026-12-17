@@ -11,7 +11,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/link"
 )
 
-// Chime from the app (alarm roadmap 10).
+// Chime from the app.
 //
 //	GET  /v1/chime            {"mapped": true, "areas": {"1": true}}
 //	POST /v1/areas/{n}/chime  {"on": true, "by": "<who>"}  (gateway.chime)

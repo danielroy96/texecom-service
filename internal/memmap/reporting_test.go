@@ -7,7 +7,7 @@ import (
 )
 
 // Report codes are indexes into the code tables, placed as Wintex's editor reads them. The bytes
-// here are what the lab's Elite 64 holds for these rows (its defaults).
+// here are what the test Elite 64 holds for these rows (its defaults).
 func TestReportCodes(t *testing.T) {
 	mem := make([]byte, 0x8000)
 	mem[0x1B80+9], mem[0x1C00+9] = 4, 115                   // Fire: 110 Fire Alarm, 571 Fire Bypass

@@ -13,7 +13,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
-// Control timers switched by hand (alarm roadmap 13): Wintex's timer control, and the keypad's
+// Control timers switched by hand: Wintex's timer control, and the keypad's
 // own timer toggles (firmware 0xD25C0).
 //
 // Control timers 1-4 turn on and off on their schedule (the control_timers settings); their state

@@ -241,7 +241,7 @@ type OutputEvent struct {
 type OtherMessage struct{ Payload []byte }
 
 // OutputLocationName names an output location: the panel's own outputs, then network devices as
-// network<<4 | device. Unchecked on the Elite 64 (alarm roadmap 13).
+// network<<4 | device. Unchecked on the Elite 64.
 func OutputLocationName(loc int) string {
 	names := []string{"Panel outputs", "Digi outputs", "Digi channels 1-8", "Digi channels 9-16",
 		"Redcare outputs", "Custom output 1", "Custom output 2", "Custom output 3", "Custom output 4", "X-10 outputs"}
@@ -255,7 +255,7 @@ func OutputLocationName(loc int) string {
 }
 
 // AreaStates maps AREA message states to Home Assistant alarm_control_panel states. On the
-// lab's Elite 64 (2026-12-06), part set 1 sends 4 then 6, and part sets 2 and 3 end on 7 and 8,
+// test Elite 64 (2026-12-06), part set 1 sends 4 then 6, and part sets 2 and 3 end on 7 and 8,
 // from a keypad or Connect; 6-8 aren't in the decoders this follows. All part sets are
 // armed_home: Home Assistant can only full set here, so which part set doesn't change anything.
 var AreaStates = map[byte]string{

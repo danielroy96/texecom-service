@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The lab's panel, quiet and unset (2026-12-05).
+// The test panel, quiet and unset (2026-12-05).
 func TestSystemFlagsSet(t *testing.T) {
 	got := SystemFlagsSet([]byte{0x00, 0x20, 0x08, 0x00, 0x00, 0x00, 0x80, 0x00})
 	if !slices.Equal(got, []int{13, 19, 55}) {

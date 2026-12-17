@@ -13,7 +13,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/panel"
 )
 
-// The outputs and which are on (alarm roadmap 13): Wintex's "Zones & Outputs" status.
+// The outputs and which are on: Wintex's "Zones & Outputs" status.
 //
 //	GET /v1/outputs
 //
@@ -24,7 +24,7 @@ import (
 // type from the outputs resource) is matched to its location and bit through the memory map's
 // OutputBits, which are inferred.
 //
-// PC control outputs (alarm roadmap 13), 1-8, are bits the panel keeps in RAM 0x394E: an output
+// PC control outputs, 1-8, are bits the panel keeps in RAM 0x394E: an output
 // set to the PC control type follows its bit. "pc_outputs" reads them fresh with Connect's
 // command 18, each with its name (PC output text, 1-4) and the outputs that follow it. Behind
 // gateway.control:

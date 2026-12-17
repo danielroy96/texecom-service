@@ -12,7 +12,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/link"
 )
 
-// Omitting and reinstating zones from the app (alarm roadmap 09), behind gateway.control.
+// Omitting and reinstating zones from the app, behind gateway.control.
 //
 //	POST /v1/zones/{n}/omit       {"code": "1234", "by": "<who>"}
 //	POST /v1/zones/{n}/reinstate  {"code": "1234", "by": "<who>"}

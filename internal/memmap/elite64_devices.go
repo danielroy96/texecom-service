@@ -55,7 +55,7 @@ func wireless() Resource {
 
 // ricochetTypes are the device types in the high nibble of 0x06E8 (and of the live record's
 // first byte), in the order of the keypad's Ricochet diagnostics names ("Mstrs", "PIR",
-// "Cntct"...). The lab's contact reads 0x21 and its PIRs 0x12. 11 and 12 are "?????" there.
+// "Cntct"...). The test panel's contact reads 0x21 and its PIRs 0x12. 11 and 12 are "?????" there.
 func ricochetTypes() []Option {
 	return []Option{{0, "Masters"}, {1, "PIR"}, {2, "Contact"}, {3, "Shock"}, {4, "Safety"}, {5, "Sounder"},
 		{6, "Panic button"}, {7, "Input"}, {8, "Building"}, {9, "External PIR"}, {10, "Beam"},
@@ -65,7 +65,7 @@ func ricochetTypes() []Option {
 // Output banks: 4-byte records of output type, output group and areas (the fourth byte isn't
 // known), and each output's attributes in a table of the bank's own (`attrs`; 0 would mean the
 // record's fourth byte). `location` is the Connect OUTPUT message location whose bits are
-// the bank's outputs, from the first (alarm roadmap 13; from texecomConnect.py's location list,
+// the bank's outputs, from the first (from texecomConnect.py's location list,
 // unchecked here): the panel's own, the digi outputs, then the digi channels, 8 to a location.
 // -1: not known (keypad outputs come from network devices, network<<4 | device).
 //

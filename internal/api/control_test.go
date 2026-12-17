@@ -38,7 +38,7 @@ func TestControlIsOffByDefault(t *testing.T) {
 func TestArmAndDisarmWithAPanelCode(t *testing.T) {
 	r := start(t, false, "  control: true")
 	code, out := r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full", "by": "Alex"}, token)
-	// The lab panel's remote arming is Instant (System config 58): only the exit settle time (8 s).
+	// The test panel's remote arming is Instant (System config 58): only the exit settle time (8 s).
 	if code != 200 || out["exit_seconds"] != 8.0 {
 		t.Fatalf("arm: %d %v", code, out)
 	}

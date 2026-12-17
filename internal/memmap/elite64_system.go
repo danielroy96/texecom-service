@@ -312,7 +312,7 @@ func systemOptions() Resource {
 }
 
 // comms is the UDL/Digi Options menu, mapped from its editors in the firmware (2026-12-11,
-// docs/memory-map.md "Communications"). Checked at the keypad on 2026-12-14 (alarm roadmap 23): each
+// docs/memory-map.md "Communications"). Checked at the keypad on 2026-12-14: each
 // text field had "1" typed and blanked again, each number changed and set back, and the bytes read
 // back each time. The com ports and encrypted ports were only read (all 00, "Nothing Fitted" and no
 // port encrypted), which doesn't tell their values apart, so they stay inferred and read-only.
@@ -435,8 +435,8 @@ func comModules() []Option {
 
 // arcs are the alarm receiving centres Program Digi sets up (5 on V6). The firmware keeps ARCs 1-3
 // and 4-5 in different blocks, so every field lists its addresses. Read from Program Digi's editor
-// (0xC7F9E, 2026-12-11); all five ARCs hold the same factory values on the lab panel, which fits.
-// Checked at the keypad on 2026-12-15 (alarm roadmap 23) on ARC 1 and ARC 4, one in each block:
+// (0xC7F9E, 2026-12-11); all five ARCs hold the same factory values on the test panel, which fits.
+// Checked at the keypad on 2026-12-15 on ARC 1 and ARC 4, one in each block:
 // every field changed and set back, with the protocol set to Fast Format (the channel pages),
 // Contact ID and SIA DC-09 (report areas, reports, client ID), then Disabled again. ARCs 2, 3 and 5
 // follow by the strides.

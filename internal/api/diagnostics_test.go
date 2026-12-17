@@ -29,7 +29,7 @@ func TestDiagnosticsDevices(t *testing.T) {
 	if d["status_mapped"] != true || d["config_error"] != nil || d["status_error"] != nil {
 		t.Errorf("status_mapped %v, config_error %v, status_error %v", d["status_mapped"], d["config_error"], d["status_error"])
 	}
-	// The fake panel has keypad 1 and expander 1, as the lab does.
+	// The fake panel has keypad 1 and expander 1, as the test panel does.
 	k1 := kp[0].(map[string]any)["status"].(map[string]any)
 	k2 := kp[1].(map[string]any)["status"].(map[string]any)
 	e1 := d["expanders"].([]any)[0].(map[string]any)["status"].(map[string]any)

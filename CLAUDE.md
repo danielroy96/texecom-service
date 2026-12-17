@@ -1,7 +1,8 @@
 # CLAUDE.md
 
-Context for Claude (and humans) working in this repo. The README is the full reference (every
-endpoint, every safety rail); this file is what you need before changing anything.
+Context for Claude (and humans) working in this repo. The docs folder is the full reference
+(`docs/api.md` has every endpoint and safety rail); this file is what you need before changing
+anything. Personal notes for one machine go in `CLAUDE.local.md` (git-ignored).
 
 ## What this is
 
@@ -10,7 +11,7 @@ one of the panel's COM ports. It serves Home Assistant over MQTT and an HTTP gat
 [texecom-dashboard](https://github.com/danielroy96/texecom-dashboard) is built on. One static
 binary, distroless image, no CGO.
 
-**This code drives a real, live alarm.** The lab's panel is an Elite 64 on firmware V6.06.02.
+**This code drives real, live alarms.** The test panel is an Elite 64 on firmware V6.06.02.
 A bug here can set off the bell, lock a user out, or change how the alarm behaves. Work against
 the simulated panel first, every time.
 
@@ -41,14 +42,14 @@ gofmt -l .                   # must print nothing
 go vet ./...
 ```
 
-Run the stack locally against the fake panel: see the `local-stack` skill. **On Dan's Mac, port
-8710 is usually an SSH tunnel to the live service**, not a dev server: use other ports.
+Run the stack locally against the fake panel: see the `local-stack` skill. Port 8710 is the
+service's default, so on a machine that also reaches a real service it may be a tunnel to a live
+alarm: use other ports.
 
 ## Rules
 
-- **Never push without asking.** A push to `main` builds the image, and Komodo redeploys the live
-  alarm service within minutes (about 30 s of no alarm link). Commit when asked; push only when
-  Dan says so.
+- **Never push without asking.** A push to `main` publishes the `:main` image that people run
+  their alarms on. Commit when asked; push only when the maintainer says so.
 - **Secrets never leave the service.** User codes, tag and keyfob IDs, the UDL password, the Unique
   ID and module PINs: not in responses, not in logs, not in Git, not in test fixtures. Secret fields
   decode to "is one set". Raw reads zero them. Never log a keypress (digits are someone's code).
@@ -64,14 +65,14 @@ Run the stack locally against the fake panel: see the `local-stack` skill. **On 
 - **A new error `code`** in `internal/api/errors.go` needs a message in the dashboard's
   `app/utils/errors.ts` (a dashboard test checks this when both repos are checked out side by side).
 - **A new endpoint** needs: the handler and its route in `api.go`'s `Handler`, the package comment
-  in `api.go`, the README's API table, and the dashboard's route table (`server/utils/gateway.ts`)
+  in `api.go`, the API table in `docs/api.md`, and the dashboard's route table (`server/utils/gateway.ts`)
   if the app uses it.
 
 ## The memory map
 
 Each field has a status, and the status decides whether it can be written:
 
-- `verified`: checked on the lab's panel (changed at the keypad and memory diffed, or matched to
+- `verified`: checked on the test panel (changed at the keypad and memory diffed, or matched to
   what Connect reports). Writable.
 - `derived`: placed on another model (Elite 24/48/88/168/640) from Wintex's own tables, never
   checked on that panel. Writable, so others can test it, and marked as unverified in the schema.
@@ -84,19 +85,18 @@ dialling) is written only with `confirm_risk`. Every field needs `Help` in plain
 
 Panel numbers are 1-based as the keypad shows them (zone 1, area A = 1), except users (user 0 is
 the engineer). Config addresses are UDL addresses. Firmware addresses (0xB7B26...) are V6.06.03 LS1
-in Ghidra, one patch on from the lab's panel.
+in Ghidra, one patch on from the test panel.
 
 ## Docs that move together
 
 When behaviour changes, update whichever of these it touches, in the same commit:
 
-- `README.md`: endpoints, safety rails, config switches
+- `docs/api.md`: endpoints and safety rails; `docs/configuration.md`: config switches and env
 - `config.example.yml`: every `gateway.*` switch, with what it does now
 - `docs/memory-map.md`: every address and the evidence for it
 - `docs/connect-protocol.md`: Connect commands, what's tried on the panel and what's never sent
-- `docs/wintex-files.md`, `docs/roadmap.md`
-- The dashboard's README and `app/utils/errors.ts`, if the app's behaviour changes
-- The lab repo's `docs/alarm-roadmap/` (private): task status and `coverage.md`
+- `docs/wintex-files.md`, `docs/history.md`, `docs/architecture.md`
+- The dashboard's docs and `app/utils/errors.ts`, if the app's behaviour changes
 
 ## Writing style
 

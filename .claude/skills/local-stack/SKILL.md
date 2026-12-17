@@ -6,12 +6,12 @@ description: Run texecom-service and texecom-dashboard locally against the simul
 # Run the stack against the fake panel
 
 Never develop against the real alarm. The fake panel (`cmd/fake-panel`, `internal/fakepanel`)
-speaks Connect and UDL like an Elite 64 V6.06.02, with settings copied from the lab's panel.
+speaks Connect and UDL like an Elite 64 V6.06.02, with settings copied from the test panel.
 
 ## Ports
 
-On Dan's Mac, **8710 is usually an SSH tunnel to the live service**, and another session may be
-running a fake panel on 10001. Check first and pick free ports:
+**8710 may be a tunnel to a live service** (it's the service's default), and another session may
+be running a fake panel on 10001. Check first and pick free ports:
 
 ```bash
 lsof -iTCP -sTCP:LISTEN -n -P | grep -E ':(8710|87[0-9][0-9]|1000[0-9]|3000|30[0-9][0-9])\b'
@@ -22,7 +22,7 @@ The defaults below use 10011 (fake panel), 8721 (gateway) and 3010 (dashboard).
 ## 1. Config
 
 Write a throwaway config in the session's scratchpad (never in the repo: `config.yml` is
-git-ignored because the real one holds the lab's details):
+git-ignored because a real one holds a real panel's details):
 
 ```yaml
 bridge: { transport: tcp, host: 127.0.0.1, port: 10011 }

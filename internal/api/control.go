@@ -17,7 +17,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/panel"
 )
 
-// Arming and disarming from the app (alarm roadmap 08), behind gateway.control.
+// Arming and disarming from the app, behind gateway.control.
 //
 //	POST /v1/areas/{n}/arm     {"mode": "full"|"part1"|"part2"|"part3", "by": "<who>"}
 //	POST /v1/areas/{n}/disarm  {"code": "1234", "by": "<who>"}
@@ -272,7 +272,7 @@ func (s *Server) exitSeconds(ctx context.Context, area int) (int, error) {
 		return 0, errors.New("no exit time")
 	}
 	// System config 58: remote arming (Connect's, so the app's) is Timed (the area's exit delay)
-	// or Instant. Instant still waits for the exit settle time: on the lab panel ("Rem. Arm
+	// or Instant. Instant still waits for the exit settle time: on the test panel ("Rem. Arm
 	// Instant", exit settle 8 s) a full set from the app armed 9 s after Exit Started (2026-12-06).
 	if cfg, ok := m.Resource("system_config"); ok {
 		if rf, ok := cfg.Field("remote_arming"); ok {

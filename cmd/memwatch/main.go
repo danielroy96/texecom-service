@@ -1,10 +1,10 @@
 // memwatch watches parts of the panel's memory through the gateway and prints every byte that
-// changes, for mapping what the panel keeps where (alarm roadmap 05-07: device status, activation
+// changes, for mapping what the panel keeps where (device status, activation
 // counts, wireless signal). Start it, wait while it learns which bytes change by themselves (the
 // clock, the keypad screen), then do one thing at a time at the panel (unplug a keypad, open a
 // door) and see which addresses move. Type a note and press Enter to mark the output.
 //
-// The gateway listens on the lab VM only: tunnel to it first.
+// If the service runs on another machine, tunnel to its gateway first.
 //
 //	ssh -L 8710:127.0.0.1:8710 you@your-server   (if the service runs elsewhere)
 //	GATEWAY_TOKEN=… go run ./cmd/memwatch -range live:0x1600-0x1700 -range config:0x5518-0x5640

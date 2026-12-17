@@ -12,7 +12,7 @@ it over Connect. See the end of this page.
 | Mark | Meaning |
 | --- | --- |
 | **verified** | Checked on this panel: changed at the keypad and diffed, or matched against Connect. Can be written (when `gateway.writes` is on). |
-| **verified, risky** | Verified, but a change could do something hard to see or undo (cut remote access, lock the engineer out, raise a tamper, start dialling). Once the no-touch settings, held read-only; since 2026-12-13 (Dan's call) they're writable only when the write confirms the risk (the field's `Risk`, the API's `confirm_risk`, a tick box in the app). Most were read at the keypad and matched rather than changed. |
+| **verified, risky** | Verified, but a change could do something hard to see or undo (cut remote access, lock the engineer out, raise a tamper, start dialling). Once the no-touch settings, held read-only; since 2026-12-13 they're writable only when the write confirms the risk (the field's `Risk`, the API's `confirm_risk`, a tick box in the app). Most were read at the keypad and matched rather than changed. |
 | **verified, read-only** | Verified but not something to set: the type last chosen at the keypad (0x5AE4), the output type text (the type's parts are written instead) and the Ricochet device type. The app can't write them (`ReadOnly`). |
 | **decoded** | Address and layout certain, and the values decode consistently with the manual (INS176) and this panel's settings, without a change to prove it. Shown read-only in the dashboard. |
 | **firmware** | Read from the code that edits it in the panel firmware (its keypad menu), and consistent with this panel's bytes, but not changed at the keypad to prove it. Shown read-only in the dashboard. |
@@ -69,7 +69,7 @@ snapshot diff showed only those 31 changes, all area D. All were set back and th
 logging off matched the one before. Not touched, so still inferred: 00 auto part arm, 03 remote
 arm, 04 remote disarm, 05–07 the tampers, 22 auto arm, 26 UDL keypad, 34 2-wire smoke.
 
-**Checked at the keypad, 2026-12-05** (alarm roadmap 11). The engineer menu was driven from the
+**Checked at the keypad, 2026-12-05**. The engineer menu was driven from the
 virtual keypad, one key at a time with the screen read after each. Area A's values were changed
 in Area Programming → Timers and Arming Modes, and memory was read straight after each save
 (UDL reads keep working while the engineer is in the menu, and a save writes memory at once):
@@ -107,7 +107,7 @@ arm suites resource until they were found (at 0x0D38, 2026-12-11; checked at the
 | 0x5E49 | 3 × 8 | A second code table, all unprogrammed (`FF EE DD`): probably the banned-code list. Read from 0x5E4A each entry shows as `EE DD FF`, so the entries start a byte earlier than first thought; the protected range now starts at 0x5E49 | located, **secret** |
 | 0x5AE4 | 1 × 50 | The user type last chosen at the keypad: `FF` for users 0 and 1, `02` Manager, `03` Standard, `00` never chosen (user 4, set up as Standard). Saving a type writes it along with that type's options and config | verified, read-only (2026-12-05; `type_chosen`) |
 
-**Setup Users, checked at the keypad, 2026-12-05** (alarm roadmap 11), on user 5 (no code, no
+**Setup Users, checked at the keypad, 2026-12-05**, on user 5 (no code, no
 name). Setup Users opens on the first free user ("User005:"); Yes shows "Enter User Code", and
 Yes with nothing typed moves on without setting a code. Areas: a digit toggles an area straight
 away, Yes saves (0x42F8 `0100` → `0300`). Then the type, then Options 1: No opens the flags, a
@@ -117,7 +117,7 @@ once the options no longer match a preset (the type then reads Custom): Options 
 Setting the type back to Standard wrote that preset (`87 81 23`), as the dashboard's type rule
 expects, and also wrote 0x5AE9 `00` → `03` (the table above), which the keypad can't put back to
 "never chosen". So the final snapshot differs from the first by that one byte only. The fields
-stay read-only: what a code can do changes only after alarm roadmap 18's decision.
+stayed read-only until users were made writable (2026-12-06).
 
 The panel doesn't store a user type: it stores options 1, 2 and config, which each type sets.
 Engineer, Master, Manager and Standard all match the manual's table on this panel, so the
@@ -133,7 +133,7 @@ dashboard works the type out from them (Prevent Unset reads as Master; they're i
 | 0x0FC0 | 2 × 16 | Zone mapping: zone 1 and zone 2 (0 = not mapped) | verified (2026-12-05) |
 | 0x1010 | 1 × 16 | Sounder options F A F S E X C K (all on) | verified (2026-12-05) |
 
-**Keypad Setup, checked at the keypad, 2026-12-05** (alarm roadmap 11). Keypad Setup opens on
+**Keypad Setup, checked at the keypad, 2026-12-05**. Keypad Setup opens on
 keypad 1 ("RKP*1,1") and Yes steps through Areas, Mapping, Options, Volume and Sounds, then wraps.
 On keypad 1: Mapping "Z1- 000, Z2- 000" set to 063 and 064 wrote 0x0FC0 `3f` and 0x0FC1 `40`, but
 only once Z2 was confirmed (Yes on Z1 moves the cursor to Z2 without saving). Digits there don't
@@ -218,7 +218,7 @@ last button (Logon, Disarm, Partarm, Fullarm, Panic, Aux1–3) and battery (bit 
 attributes (U I L 1 2 3 C R), except the digi channels, which keep attributes in tables of their own. Type numbers follow the manual's lists; the digi channels read as
 a textbook alarm-receiving-centre set (Fire, PA, Alarm, Armed, Fault present, Confirmed, Abort).
 
-Every output is writable since 2026-12-13 (Dan's call). The type byte means something different
+Every output is writable since 2026-12-13. The type byte means something different
 per group, so the app has a picker per group on the same byte, shown for that group only, and the
 service refuses a group change that leaves the type outside the new group's list: system and area
 types index the manual's lists (verified); zone group n, control timer n, PC control n and door
@@ -251,7 +251,7 @@ attribute addresses at 0xA0324 (2 panel, 8 digi, 16 digi channels, 8 pins, 4 key
 areas as two bytes (+2), so each record's fourth byte is areas 13–16. Zone group outputs aren't a
 bank: they're any output set to group 3 (Zone), type = the zone group.
 
-**The rest, checked at the keypad, 2026-12-06** (alarm roadmap 11), the panel disarmed and
+**The rest, checked at the keypad, 2026-12-06**, the panel disarmed and
 everything set back (the snapshot after logging off matched the one before):
 
 - **Expander 1** (Expander Setup, "EXP.*1,1"; Yes steps Areas, Text, Aux I/P, Volume, Sounds):
@@ -274,13 +274,13 @@ everything set back (the snapshot after logging off matched the one before):
   **verified, risky**: writable once the risk is confirmed).
 - **Not done**: Area Arm Suites (Area Programming 2) shows "Suite01 ArmArea" and areas, but its
   editing (">*...<", where a digit didn't toggle an area) wasn't worked out; Menu left it unsaved.
-  Suites were left unmapped then (roadmap 17); they're mapped since (0x0D38, see the table). Ricochet Hybrid device mode, wireless device IDs (only shown in
+  Suites were left unmapped then; they're mapped since (0x0D38, see the table). Ricochet Hybrid device mode, wireless device IDs (only shown in
   the learn and delete menu), the SMS numbers, the area Confirm PA timer (no keypad screen) and the
   user type (derived) stay as they were. (2026-12-11: suite areas came from the firmware, at
   0x0D38, which also showed the area Confirm PA timer doesn't exist. 2026-12-14: suite areas and
   the device modes checked at the keypad, under Communications.)
 
-**System Config and System Options, checked at the keypad, 2026-12-05** (alarm roadmap 11).
+**System Config and System Options, checked at the keypad, 2026-12-05**.
 Global Options → System Config (item 1) shows "Configuration NN" and the current choice in words;
 Down steps to the next option. A read-only walk of all 59 showed the map's two labels were the wrong
 way round for most options whose bit is set: option 10 read "User + Engineer" (a user code is needed
@@ -302,7 +302,7 @@ modem level were skipped. Speaker Tones (item 8): a flag screen whose change lan
 (`ff` → `bf` with tone 7 off), not 0x1A71. Snapshot diffs showed nothing else; everything was set
 back and the snapshot after logging off matched the one before.
 
-**Digi channels, checked at the keypad, 2026-12-05** (alarm roadmap 11). System Outputs →
+**Digi channels, checked at the keypad, 2026-12-05**. System Outputs →
 Digi Channels (item 2) lists 16 channels, Down stepping through them; 1–8 matched the records at
 0x1430, but 9 showed Tamper Alarm and 10 Mains Power Off, which the records at 0x1450 don't hold.
 Yes on a channel opens its attributes (No opens the flags, a digit toggles, Yes saves, Yes again
@@ -314,7 +314,7 @@ leaving the attributes screen). Snapshot diffs showed nothing else; all were set
 snapshot after logging off matched the one before. The output fields stay inferred: they also
 cover the panel, digi and keypad outputs, which weren't changed (panel output 1 is the bell).
 
-**The remaining settings, checked at the keypad, 2026-12-06 evening** (alarm roadmap 17). The
+**The remaining settings, checked at the keypad, 2026-12-06 evening**. The
 engineer menu was driven from the virtual keypad as before, the panel unset, each change on
 something unused and set back straight away, and the snapshot after logging off had the same hash
 as the one before (38 and 46).
@@ -340,7 +340,7 @@ as the one before (38 and 46).
   zone: DD 243 is system config 28.
 - **Setup Users**, user 5 (no code): after Options 1 comes "Locked by timer" with six flags; timer
   4 wrote 0x43ED `00` → `08`. Door Control only appears for users with Door Strike, which wasn't
-  given (alarm roadmap 18).
+  given.
 
 ## Global options
 
@@ -361,7 +361,7 @@ as the one before (38 and 46).
 | 0x1698 | 4 | All FF | unknown |
 | | | Language and country code | not found yet |
 
-**System timers, checked at the keypad, 2026-12-05** (alarm roadmap 11). Global Options → System
+**System timers, checked at the keypad, 2026-12-05**. Global Options → System
 Timers lists 38 timers in number order (00 Exit Settle Time … 34 Conf PA Timer, then Seismic
 Timer 1–3), Yes moving to the next. First a walk with Yes only: every value on screen matched the
 map. Then each timer except four was raised (+3, or 0 → 3), and memory read straight after each
@@ -380,11 +380,11 @@ steps of 8 ms (shown "x8mSec").
 ## Communications
 
 Mapped from the UDL/Digi Options menu's editors in the firmware (2026-12-11), then checked at the
-keypad on 2026-12-14 (alarm roadmap 23, below the table): everything outside the ARCs was changed
+keypad on 2026-12-14 (below the table): everything outside the ARCs was changed
 and set back except the UDL options, com ports and encrypted ports, which were only read (the app's
 own UDL login and the bridge depend on them). Status "firmware" means read from the code that edits
 it and not yet changed at the keypad; the app shows it read-only.
-The lab panel isn't monitored: every ARC holds the factory values (protocol Disabled, 3 attempts,
+The test panel isn't monitored: every ARC holds the factory values (protocol Disabled, 3 attempts,
 reporting and restoring all of channels 1–8, open/close on channel 4, areas A–D, reports `77`), the
 same in all five, which is how the layout was checked.
 
@@ -456,7 +456,7 @@ codes, and 106 of the first 109 events', decode to the defaults Wintex itself li
 
 Wintex names up to 117 events depending on firmware level (lists of 101, 103, 108, 109 and 117).
 The V6 default image programs 109 (to ACK Received) and leaves the rest of the second tables 0xFF;
-the lab's Elite 64 (V6.06.02) programs all 117. **Verified 2026-12-15** by reading 0x1B80-0x1F6B,
+the test Elite 64 (V6.06.02) programs all 117. **Verified 2026-12-15** by reading 0x1B80-0x1F6B,
 0x5950-0x599D and 0x5D1D-0x5D98 from it: both code tables are the defaults byte for byte, every zone
 type and event holds its default code at the address above (Recipe Trigger has no SIA code, as
 Wintex's list has it), and the gaps between tables (0x1BFD, 0x1C16, 0x1D1A, 0x1D4C) are 0xFF. Served
@@ -471,7 +471,7 @@ Connect one), Digi Options (0xC8FC4), UDL Options (0xC78A4), Area Accounts (0xC7
 Pri./Sec., Modem Setup Stg., Modem Speed, Pad Serial No., Pad NUA, from text 0x519A), Com Port Setup
 (0xC64E0), DualCom Inside (0xC5D88), Monitor Mode.
 
-**Checked at the keypad, 2026-12-14** (alarm roadmap 23), every area unset, each change set back
+**Checked at the keypad, 2026-12-14**, every area unset, each change set back
 and read back over UDL (the scratch evidence is in the session notes):
 
 - Text fields: "1" typed and blanked again on call-back numbers 1–3, MSN/pre-dial, area accounts A
@@ -492,7 +492,7 @@ and read back over UDL (the scratch evidence is in the session notes):
 - Not done: Custom alarm and seismic attributes (they need a zone set to Custom alarm, which can
   raise one). The ARCs followed the next day.
 
-**ARCs, checked at the keypad, 2026-12-15** (alarm roadmap 23), baseline snapshot #61, every area
+**ARCs, checked at the keypad, 2026-12-15**, baseline snapshot #61, every area
 unset. Program Digi opens on "ARC 1 Protocol:"; Up and Down on that page change ARC (Up from 1 goes
 to 5), Yes steps through the ARC's pages and back round to the protocol, and in the protocol list a
 digit picks a protocol. The pages depend on the protocol: Contact ID and SIA DC-09 show the two
@@ -510,8 +510,8 @@ Config 2's Log acks (`10`). The keypad's names for every Config 1 and 2 flag mat
 started, and the snapshot after logging off was identical to #61. Nothing was fitted to dial out
 (the onboard digicom and every com port read "Nothing Fitted"), and no fault was raised.
 
-**Com ports, encrypted ports, Custom alarm and seismic, checked at the keypad, 2026-12-15**
-(alarm roadmap 23), baseline snapshot #63, every area unset. Com port 1 carries the bridge, so it and
+**Com ports, encrypted ports, Custom alarm and seismic, checked at the keypad, 2026-12-15**,
+baseline snapshot #63, every area unset. Com port 1 carries the bridge, so it and
 its encryption flag weren't touched.
 
 - Com Port Setup: Crestron on com ports 2 and 3 wrote 0x167D and 0x5A4E `08`, Speech module on the
@@ -565,13 +565,13 @@ its encryption flag weren't touched.
 | What | Source | Status |
 | --- | --- | --- |
 | Area state, zone state, alarms, tampers, faults, power, panel model and firmware | Connect | shown in the dashboard and HA |
-| System flags | Connect 10: RAM 0x16AE–0x16B5, 64 flags, flag n in byte n/8, bit n%8, in the order of the system output types (`connect.SystemFlags`; Firmware, below) | firmware (2026-12-13); the lab's quiet reading (2026-12-05) decodes as System Open, UDL Call Active and Com 1 Power On; `GET /v1/alerts` (`system`) |
+| System flags | Connect 10: RAM 0x16AE–0x16B5, 64 flags, flag n in byte n/8, bit n%8, in the order of the system output types (`connect.SystemFlags`; Firmware, below) | firmware (2026-12-13); the test panel's quiet reading (2026-12-05) decodes as System Open, UDL Call Active and Com 1 Power On; `GET /v1/alerts` (`system`) |
 | Virtual keypad screen (what Connect's Get LCD Display returns; UDL `K` and Connect keypresses drive it) | UDL `R` 0x0C0A, a copy at 0x0CA7 after 8 code-entry slots at 0x0C9F (`-` = empty) | checked on the Elite 64, 2026-12-04 |
-| Wired keypad screen (the lab's one keypad) | UDL `R` 0x0EAF | checked on the Elite 64, 2026-12-04: showed "Alarm Engineer / Working On Site." while the virtual keypad was in the engineer menu |
-| Clock | Connect Get/Set Date Time (23, 24: day, month, year − 2000, hour, minute, second), used by `/v1/clock`. Wintex writes it over UDL at 0x3069 on the Elite 24 | both work on the lab's Elite 64 (2026-12-05): 23's layout matches, and 24 set the clock from 32 s slow to on time; the panel logs "Date Changed" and "Time Changed" |
+| Wired keypad screen (the test panel's one keypad) | UDL `R` 0x0EAF | checked on the Elite 64, 2026-12-04: showed "Alarm Engineer / Working On Site." while the virtual keypad was in the engineer menu |
+| Clock | Connect Get/Set Date Time (23, 24: day, month, year − 2000, hour, minute, second), used by `/v1/clock`. Wintex writes it over UDL at 0x3069 on the Elite 24 | both work on the test Elite 64 (2026-12-05): 23's layout matches, and 24 set the clock from 32 s slow to on time; the panel logs "Date Changed" and "Time Changed" |
 | Code-entry slots, 0x0C9F–0x0CA6 | UDL `R`: digits being typed may show there, so raw reads zero them (`LiveProtected`) | located 2026-12-04 |
 | Wireless signal, battery and last message | RAM 0x2222 and 0x261A (above; UDL live 2 bytes higher) | decoded from the firmware 2026-12-09, not read by the service yet |
-| Network device status (keypads and expanders) | Live 0x0F00–0x0FED, 0x168E, 0x1696 and config 0x1FCA, from the keypad's View RKP Status (firmware 0xD31CC) and View Exp. Status (0xD2D04). Slot s = network s/8+1, device s%8+1. 0x0F00+s / 0x0F10+s keypad / expander fitted (0 = "NOT FITTED"; `32` on the lab's); 0x0F20+s / 0x0F30+s error counts; 0x0F42 / 0x0F44 keypads / expanders present (bit s; Confirm Devices, 0xD292C, copies them to config 0x1FCA / 0x1FCC, and confirmed but not present is the "RKP n,n LOST" / "EXP n,n LOST" fault); 0x0F48 / 0x0F4E tampers (bit s); 0x168E keypad outputs (bit s); expanders: 0x1696+s outputs (bit n−1), 0x0F5A+s volts (FF = not reported; raw × 5/256 × 4, or × 0.019140625 × 4.3 when bit s of 0x0FBC is clear, firmware 0xF37CA), 0x0F6A+s aux input (< 80 = low), 0x0FBE+s PSU (bit 7 fitted, bits 0–4 the screen's "A12FT", meanings unconfirmed), 0x0FCE+s PSU volts, 0x0FDE+s PSU current (raw × 5/256 × 64.649 × 10 mA). The lab's (2026-12-11): keypad 1 and expander 1 fitted, present and confirmed, the expander with 4 errors, no volts and its aux input low | firmware, read live (2026-12-11); `GET /v1/diagnostics/devices` |
+| Network device status (keypads and expanders) | Live 0x0F00–0x0FED, 0x168E, 0x1696 and config 0x1FCA, from the keypad's View RKP Status (firmware 0xD31CC) and View Exp. Status (0xD2D04). Slot s = network s/8+1, device s%8+1. 0x0F00+s / 0x0F10+s keypad / expander fitted (0 = "NOT FITTED"; `32` on the test panel's); 0x0F20+s / 0x0F30+s error counts; 0x0F42 / 0x0F44 keypads / expanders present (bit s; Confirm Devices, 0xD292C, copies them to config 0x1FCA / 0x1FCC, and confirmed but not present is the "RKP n,n LOST" / "EXP n,n LOST" fault); 0x0F48 / 0x0F4E tampers (bit s); 0x168E keypad outputs (bit s); expanders: 0x1696+s outputs (bit n−1), 0x0F5A+s volts (FF = not reported; raw × 5/256 × 4, or × 0.019140625 × 4.3 when bit s of 0x0FBC is clear, firmware 0xF37CA), 0x0F6A+s aux input (< 80 = low), 0x0FBE+s PSU (bit 7 fitted, bits 0–4 the screen's "A12FT", meanings unconfirmed), 0x0FCE+s PSU volts, 0x0FDE+s PSU current (raw × 5/256 × 64.649 × 10 mA). The test panel's (2026-12-11): keypad 1 and expander 1 fitted, present and confirmed, the expander with 4 errors, no volts and its aux input low | firmware, read live (2026-12-11); `GET /v1/diagnostics/devices` |
 | Activation counts | Not in the panel's memory as far as the firmware shows; the service counts zone activity from live events | — |
 | PC control outputs | Live 0x394E, bit n−1 = PC output n (1–8); an output of type PC control n follows it. Switched with Connect's 18 and 19, the keypad's PC output menu (firmware 0xD04B8) and SMS commands (docs/connect-protocol.md) | firmware, read live (2026-12-13: `00`); `GET /v1/outputs`, `POST /v1/outputs/pc/{n}` |
 | Control timers' state | Live 0x394D, bit n−1 = control timer n (1–4). The timer engine (firmware 0xF07CC) sets a bit at the timer's on time and clears it at the off time, raising rising and falling edges (0x3833, 0x3834) against its last copy (0x3832), so a change made from outside counts too. Outputs of type Control timer n follow it (output evaluator 0xE6667), users locked by timer n can't use their code while it's on (0xC1201, config 0x43E8), and Time Arm Areas (0x0E28, 0x0E38) arm and disarm on its edges. The keypad's timer menu (0xD25C0) toggles the bits; a UDL live write to 0x394D is reported as a timer change (0xEBB28), which is how Wintex switches them. Read 2026-12-13: `0b` (timers 1, 2 and 4 on), with no schedules set | firmware, read live; `GET /v1/outputs`, `POST /v1/timers/{n}` (the only live write the service makes) |
@@ -608,7 +608,7 @@ keypad change moves. No `.def` is kept in this repo.
 and 48 have 48-slot zone tables, the 88 and 168 rebuild the user tables for 200 users from
 0x4000), so their addresses aren't this table's: they come from Wintex's per-model address setup
 (Wintex.exe 0x537F5C) and are listed in `internal/memmap/derived.go`; the Elite 640, which moves
-every block, in `derived640.go` (roadmap, 22).
+every block, in `derived640.go`.
 
 What it gave so far:
 
@@ -677,7 +677,7 @@ calls in the listing. What it showed:
   has the helpers (`RangeM16C.java` lists an address range; `menus.py` decodes a menu's items and
   editors from the image). Part Arm Zones edits the zone attributes at 0x140 (the Part n omit bits),
   so "Alter Part Arms" needs nothing new.
-- **The speaker and keypad sounds (2026-12-11, alarm roadmap 15).** The dashboard's keypad plays
+- **The speaker and keypad sounds (2026-12-11).** The dashboard's keypad plays
   them by running this logic itself (`app/utils/sounds.ts` there). Dan says the hall keypad plays
   the same sounds as the panel speaker, roughly in step.
   - *Clock and timers.* The CPU's SFRs are laid out like an M16C/64-65's: timers at 0x0320 (TABSR) to
@@ -736,7 +736,7 @@ calls in the listing. What it showed:
       It's set for exit when 0x1638 is set: 6 s or less of the exit timer left (RAM 0x1540 + 2 ×
       area, seconds, 0xBF2DE).
   - *Chime.* Chime on and off is flag 39 Chime Enabled (RAM 0x15BE), which the Chime key toggles
-    (0xC0A22). The service reads chime from it (`GET /v1/chime`, alarm roadmap 10). Turning it on plays one chime burst; turning it off
+    (0xC0A22). The service reads chime from it (`GET /v1/chime`). Turning it on plays one chime burst; turning it off
     plays the accept tone. When a zone opens in an area with chime on (0xEF71C), flag 38 Chime Mimic
     takes the zone's areas. If no fire, alarm, fault, accept or error is asked for, a count (RAM
     0x3837) is set from the zone's chime setting: 2, 4 or 6 for Chime 1, 2 or 3. Every 900 ms on the
@@ -757,7 +757,7 @@ calls in the listing. What it showed:
   (48) and sets 10, Battery Fault; 13 System Open while no area is armed (area flag 21 clear,
   0xF4A03); 19 UDL Call Active while RAM 0x38B1 is set; 44 Coms Fault while any com port reports
   one (each logs Communication Port, 88); the custom output stages (RAM 0x3953–0x3955) set 22–37
-  in order. 8 Service Required is the "service due" the keypad shows. The lab's quiet reading,
+  in order. 8 Service Required is the "service due" the keypad shows. The test panel's quiet reading,
   `00 20 08 00 00 00 80 00`, is 13 System Open, 19 UDL Call Active (the service's session) and 55
   Com 1 Power On.
 

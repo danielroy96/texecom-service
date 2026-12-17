@@ -367,7 +367,7 @@ func TestAreaOptionsMatchTheKeypad(t *testing.T) {
 }
 
 // Setup Users on user 5 (no code), 2026-12-05: area B on, Eng. Reset (options 1, 4), Door Strike
-// (options 2, 5) and System tests (config 4). Verified, but not writable until roadmap 18.
+// (options 2, 5) and System tests (config 4). Verified; writable since 2026-12-06.
 func TestUserFieldsMatchTheKeypad(t *testing.T) {
 	for _, c := range []struct {
 		key  string
@@ -389,7 +389,7 @@ func TestUserFieldsMatchTheKeypad(t *testing.T) {
 		if got := fmt.Sprintf("%x", b); err != nil || got != c.want {
 			t.Errorf("%s = %v: %s %v, want %s", c.key, c.val, got, err, c.want)
 		}
-		if f.Status != memmap.Verified || !f.Writable() { // writable since alarm roadmap 18
+		if f.Status != memmap.Verified || !f.Writable() { // writable since 2026-12-06
 			t.Errorf("%s: status %v, writable %v; want verified and writable", c.key, f.Status, f.Writable())
 		}
 	}
@@ -554,7 +554,7 @@ func TestEveryFieldFitsInConfigMemory(t *testing.T) {
 	}
 }
 
-// Alarm roadmap 17: what the keypad wrote on 2026-12-06, each change set back afterwards.
+// What the keypad wrote on 2026-12-06, each change set back afterwards.
 func TestRemainingSettingsMatchTheKeypad(t *testing.T) {
 	mem := make([]byte, 0x8000)
 	put := func(addr int, hex string) {
@@ -621,7 +621,7 @@ func TestRemainingSettingsMatchTheKeypad(t *testing.T) {
 	if b, err := day.Encode([]byte{0x99, 0x35}, 31.0); err != nil || fmt.Sprintf("%x", b) != "9f35" {
 		t.Errorf("day 31 over 25/12/26: %x %v", b, err)
 	}
-	// Users are managed from the app since alarm roadmap 18; their codes only through their own path.
+	// Users are managed from the app; their codes only through their own path.
 	_, lock := field(t, "users", "time_lock")
 	_, code := field(t, "users", "code")
 	if !lock.Writable() || code.Writable() {
@@ -686,8 +686,8 @@ func TestSettingsFromTheFirmware(t *testing.T) {
 		t.Errorf("attributes at %#x %#x %#x", attrs.Addr(31), attrs.Addr(39), attrs.Addr(101))
 	}
 	// All of it has been changed at the keypad since: time arming, monitor hardware, door control,
-	// device modes and suite areas on 2026-12-14, Custom alarm and seismic attributes on 2026-12-15
-	// (alarm roadmap 23). Custom alarm attributes carry a risk (Monitor 24 hr).
+	// device modes and suite areas on 2026-12-14, Custom alarm and seismic attributes on 2026-12-15.
+	// Custom alarm attributes carry a risk (Monitor 24 hr).
 	if _, f := field(t, "zones", "custom_attributes"); !f.Writable() || f.Risk == "" {
 		t.Errorf("custom_attributes: writable %v, risk %q", f.Writable(), f.Risk)
 	}
@@ -700,7 +700,7 @@ func TestSettingsFromTheFirmware(t *testing.T) {
 }
 
 func TestDecodeRicochet(t *testing.T) {
-	// The lab's contact and a PIR as read on 2026-12-09.
+	// The test panel's contact and a PIR as read on 2026-12-09.
 	st, ok := memmap.DecodeRicochet(0, []byte{0x21, 0x22, 0x02, 0x00, 0x00, 0x2e, 0x4a},
 		[]byte{0x00, 0x06, 0, 0, 0, 0, 0x0e, 0x0e, 0, 0, 0})
 	if !ok || st.TypeName != "Contact" || st.LowBattery || *st.LastMessageSeconds != 690 ||
@@ -723,7 +723,7 @@ func TestDecodeRicochet(t *testing.T) {
 }
 
 // The UDL/Digi Options menu's settings, from its editors in the firmware (docs/memory-map.md,
-// Communications). The lab panel's ARCs all hold the factory values, so this checks the layout:
+// Communications). The test panel's ARCs all hold the factory values, so this checks the layout:
 // ARCs 1-3 and 4-5 live in different blocks.
 func TestCommsFromTheFirmware(t *testing.T) {
 	mem := make([]byte, 0x8000)
@@ -822,7 +822,7 @@ func TestCommsFromTheFirmware(t *testing.T) {
 	}
 }
 
-// The lab panel's network status, read on 2026-12-11: keypad 1 and expander 1 fitted, present and
+// The test panel's network status, read on 2026-12-11: keypad 1 and expander 1 fitted, present and
 // confirmed, the expander with 4 errors, no volts reported and its aux input low.
 func TestDecodeNetwork(t *testing.T) {
 	block := make([]byte, memmap.NetworkSpan)

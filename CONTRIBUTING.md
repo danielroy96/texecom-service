@@ -16,7 +16,7 @@ panels").
 ## Code
 
 - Go, `gofmt`, `go vet ./...`, `go test -race ./...`. The fake panel (`cmd/fake-panel`) runs
-  everything without hardware; see README "Develop".
+  everything without hardware; see [docs/development.md](docs/development.md).
 - A new or changed field in `internal/memmap` needs its evidence in the comment and in
   `docs/memory-map.md`, and a `Status` that matches it: only `verified` for what was checked on a
   real panel.

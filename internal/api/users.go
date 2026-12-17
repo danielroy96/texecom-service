@@ -11,7 +11,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/memmap"
 )
 
-// Setting a user's code from the app (alarm roadmap 18), behind gateway.codes and gateway.writes.
+// Setting a user's code from the app, behind gateway.codes and gateway.writes.
 //
 //	POST /v1/users/{n}/code  {"code": "123456", "authority": "1234", "by": "<who>"}
 //

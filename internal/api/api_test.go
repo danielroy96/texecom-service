@@ -914,7 +914,7 @@ func TestUDLLoginRetriesOnce(t *testing.T) {
 	}
 }
 
-// Report codes read as the lab panel holds them, and change only once the risk is confirmed.
+// Report codes read as the test panel holds them, and change only once the risk is confirmed.
 func TestReportCodes(t *testing.T) {
 	r := start(t, true)
 	_, fire := r.get(t, "/v1/config/zone_reports/9")

@@ -16,7 +16,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
-// Diagnostics (alarm roadmap 05-07): what the keypad's engineer utilities and Wintex's
+// Diagnostics: what the keypad's engineer utilities and Wintex's
 // diagnostics show, as far as it's known how to read it.
 //
 // Live status per network device (fitted, present, missing, tamper, errors, outputs, supply)

@@ -9,7 +9,7 @@ package connect
 // the mains check (0xF333E) logs "AC Fail" (47) and sets flag 1, Mains Power Off; the battery
 // check (0xF4C49) logs "Low Battery" (48) and sets flag 10, Battery Fault; flag 13, System Open,
 // is set while no area is armed (area flag 21 clear, 0xF4A03); the custom output stages (RAM
-// 0x3953-0x3955) set 22-37 in order. The lab's panel, quiet and unset (2026-12-05), read
+// 0x3953-0x3955) set 22-37 in order. The test panel, quiet and unset (2026-12-05), read
 // 00 20 08 00 00 00 80 00: 13 System Open, 19 UDL Call Active and 55 Com 1 Power On.
 //
 // The same 0xFB5F0 also sends each change as an unsolicited message of type 6 (MsgSystem: the

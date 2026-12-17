@@ -268,8 +268,8 @@ func isAreaOptions(opts []Option) bool {
 	return true
 }
 
-// The Premier Elite models derived from the Elite 64 map. Capacities are from INS176-15
-// (docs/roadmap.md, 22); the wireless capacity is Wintex's (16, 32, 64, 128 Ricochet devices),
+// The Premier Elite models derived from the Elite 64 map. Capacities are from INS176-15;
+// the wireless capacity is Wintex's (16, 32, 64, 128 Ricochet devices),
 // which for the Elite 48 is fewer than its zones 9-48 and for the 168 ends the device ID table
 // exactly where Wintex's next table starts (0xC7D0). Addresses are Wintex's (see layout) and
 // flagged unverified until checked on a real panel. The Elite 640 moves every block (family640,

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # texecom-service: Texecom alarm -> MQTT for Home Assistant, plus the panel gateway API.
-# CI builds it and pushes ghcr.io/danielroy96/texecom-service; Komodo runs it on the lab VM
-# (lab repo: stacks/texecom). Config is mounted at /config/config.yml; secrets come from env.
+# CI builds it and pushes ghcr.io/danielroy96/texecom-service (docs/configuration.md).
+# Config is mounted at /config/config.yml; secrets come from env.
 
 FROM golang:1.27.4-alpine3.24 AS build
 WORKDIR /src

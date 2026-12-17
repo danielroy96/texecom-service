@@ -10,7 +10,7 @@ import "math"
 //
 // Offsets from Base (live 0x0F00):
 //
-//	0x00+s keypad fitted (0 = "*NOT FITTED*"; 0x32 on the lab's)   0x10+s expander fitted
+//	0x00+s keypad fitted (0 = "*NOT FITTED*"; 0x32 on the test panel's)   0x10+s expander fitted
 //	0x20+s keypad error count                                       0x30+s expander error count
 //	0x42   keypads present (2 bytes, bit s)                         0x44   expanders present
 //	0x48   keypad tampers (2 bytes, bit s; the screen's A, else H)  0x4E   expander tampers

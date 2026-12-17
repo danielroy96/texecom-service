@@ -192,7 +192,7 @@ type Update struct {
 
 // Hub reads the screen every Interval, but only while someone is watching, and passes on
 // changes. For FastFor after a keypress it reads back to back instead (each read takes about
-// 0.3 s on the lab's panel), so the screen follows the keys.
+// 0.3 s on the test panel), so the screen follows the keys.
 type Hub struct {
 	reader   ScreenReader
 	Interval time.Duration

@@ -11,7 +11,7 @@ import (
 	"sync"
 )
 
-// TestRuns keeps the panel tests run from the app (alarm roadmap 16), tests.jsonl in data_dir: one
+// TestRuns keeps the panel tests run from the app, tests.jsonl in data_dir: one
 // line a run, written when it ends. A run holds what the keypad showed, never which keys were
 // pressed (digits are codes).
 type TestRuns struct {

@@ -10,7 +10,7 @@ import "github.com/danielroy96/texecom-service/internal/connect"
 // the Elite 64; the editor reads events from 103 on out of the second tables at 0x5950 and
 // 0x5982), and checked against Wintex's Elite 64 V6 default image: every zone type's codes and
 // 106 of the first 109 events' match the defaults Wintex itself lists, the rest being codes the
-// image sets where Wintex's list has none. Verified on the lab's Elite 64 (V6.06.02, 2026-12-15):
+// image sets where Wintex's list has none. Verified on the test Elite 64 (V6.06.02, 2026-12-15):
 // read back, its code tables are the defaults byte for byte, every zone type and event holds the
 // default code at the address placed here, and it programs all 117 of Wintex's events (the
 // default image stops at 109). Writable behind a risk: a wrong code sends the ARC the wrong alarm.

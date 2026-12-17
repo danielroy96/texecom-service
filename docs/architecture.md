@@ -1,0 +1,87 @@
+# How texecom-service works
+
+The service sits between a Texecom Premier Elite panel and everything that wants to talk to it. It owns the only connection to the panel, through an ESP32 bridge on one of the panel's COM ports, and shares it out: live state to Home Assistant over MQTT, and an HTTP API (the gateway) for [texecom-dashboard](https://github.com/danielroy96/texecom-dashboard).
+
+## How it talks to the panel
+
+The COM port is set to **No Module Fitted**, at 19200 baud, **8N2**. With one stop bit the panel rejects every frame. On that port the panel speaks two protocols, and **both share one connection**:
+
+| | Connect (`internal/connect`) | UDL (`internal/udl`) |
+|---|---|---|
+| For | Live state and control: zones, areas, arm/disarm, power, pushed events | The panel's memory: its settings and its event log |
+| Framing | `t`, type, length, sequence, payload, CRC-8 | length, body, checksum (bytes sum to `0xFF`) |
+| Session | Logged in all the time; the panel hangs up after 60 s idle | Logged in on first use; heartbeats keep it for 5 min after the last request |
+
+### The bridge transport (`bridge.transport`)
+
+| | `esphome_api` | `tcp` (default) |
+|---|---|---|
+| Bridge firmware | ESPHome `serial_proxy` | ESPHome `stream_server`, or any raw TCP ↔ serial bridge |
+| Port | 6053 (ESPHome's native API) | 10001 |
+| Encrypted | Yes: Noise, with the bridge's `api.encryption.key` (`ESPHOME_API_KEY`) | No: the UDL password crosses the network in clear |
+| Other clients | Need the key, and can't take the port while the service holds it | Any LAN device can connect, sees the traffic, and breaks the session |
+
+`internal/esphomeapi` implements just enough of ESPHome's native API: the Noise handshake, hello, device info, the serial proxy messages, ping and disconnect. It hands the service a `net.Conn`, so nothing above it changes. `serial_proxy` is experimental in ESPHome. Before flashing the bridge with a newer ESPHome, check its `api.proto` for changes to those messages. Tested against ESPHome 2026.11.2's own API code, built for the `host` platform, with a pty for the UART.
+
+If another API client holds the serial proxy, the service logs an error and keeps retrying. Home Assistant only takes one if an integration asks it to.
+
+**One goroutine owns the link** (`internal/link`). Every Connect command and UDL request goes through it, one at a time, by priority:
+
+1. **High:** arm, disarm, reset, and writes.
+2. **Normal:** state refreshes, keep-alives and small reads.
+3. **Low:** bulk reads and heartbeats.
+
+So an arm never waits behind a backup. A reader goroutine separates the replies from the Connect messages the panel pushes between them.
+
+Tested on an Elite 64, firmware V6.06.02, on 2026-12-03:
+
+- UDL reads take up to 248 bytes at a time; we use 240.
+- Config memory is 32 KB and repeats above 0x8000.
+- A UDL login can add a "Download Start" entry to the panel's log, though not every time: 3 of 7 test logins did, and the first live one from the gateway didn't. Why isn't known.
+
+## The memory map (`internal/memmap`)
+
+The panel's settings are raw bytes in config memory. The memory map says where each one lives and what it means: zones, areas and their options, users, keypads, expanders, wireless devices, outputs, system timers, config and options, text, communications, and the three logs (system, mandatory and alarm). [memory-map.md](memory-map.md) covers every region of memory, mapped or not, with the evidence for each. Each field has a type, its allowed values, help text, the manual's name for it (`ref`, such as "System config 37"), a section, and a status:
+
+- **verified:** checked against the real panel, by matching what Connect reports or changing it at the keypad and diffing memory.
+- **derived:** placed on another model from Wintex's tables of where each model keeps its settings (`internal/memmap/derived.go`), cross-checked against Wintex's default images but not against a real panel of that model. Written only with `gateway.writes_unverified`.
+- **inferred:** decoded from the panel's memory against the installation manual (INS176) and the Elite 24 layout in pialarm's Wintex captures. Read-only until checked.
+
+Secrets never leave the service: codes, tag IDs and keyfob IDs decode to "is one set", and the UDL password, the Unique ID, a second code table and module PINs are protected ranges in the map itself.
+
+**How fields get verified:** snapshot config memory (`POST /v1/raw/read`, all 32 KB), change settings at the keypad (installation manual INS176 for the keys), snapshot again, and diff. Every changed byte should be one you predicted. Then change them back and check memory returns to the first snapshot. On 2026-12-03 this confirmed, on an Elite 64 (V6.06.02):
+- zone chime, areas, wiring, both attribute screens, and the 32-character zone text;
+- keypad areas, options and speaker volume (stored one less than the keypad shows).
+
+On 2026-12-05, with the engineer menu driven from the virtual keypad (each screen read back before the next key) and memory read straight after each save, it confirmed area A's entry 2, second entry, bell delay, bell duration, comms delay and part arm bell delay, and its arming mode. It also showed two earlier guesses were wrong: the arming mode is at 0x0D28 and the part arm bell delay at 0x1830 (once taken for arm suites, which aren't mapped now).
+
+The same evening, all 38 system timers were walked and 34 of them changed and set back the same way (the four left alone are communications timers and the service interval). That added the three seismic timers and corrected eleven units.
+
+Reading the keypad also confirmed that attribute and option screens are 8 flags (key *n* = bit *n*−1). On wireless (Ricochet) zones, the wiring byte has bit 7 set and holds the device mode. Only Ricochet "Hybrid" mode is still unconfirmed.
+
+Each programming session also logs "Site Data Changed" in the mandatory log (moving its pointer at 0x1FC8), updates the Ricochet records near 0x5520, and adds log entries. Exclude those when diffing. Just after the engineer menu, the panel ignores UDL until the engineer logs off at the keypad.
+
+The map is served at `/v1/schema`, and texecom-dashboard builds its forms from it. Besides the fields themselves, the schema says what each option means (`option_help`), which setting names an option (`option_names`: area A's text for option A), and which setting elsewhere decides whether a field is used at all (`used_if`: an area's bell times only with System config 05 at Area bell time). What the panel's numbers mean for the service's own checks (the zone types that stop an arm, the user options a code needs) is in the map's `Rules`, not the API.
+
+Which panels have a map is in the README's [Which panels](../README.md#which-panels). On a panel with none, the config endpoints answer `501`.
+
+## Code layout
+
+```
+cmd/texecom-service   the service
+cmd/fake-panel        the simulator, standalone
+cmd/memwatch          prints changing bytes in the panel's memory, for mapping
+internal/connect      Connect protocol: frames, messages, replies, tables
+internal/udl          UDL protocol: frames, reads, writes
+internal/link         the bridge connection: shared-line parser, prioritised sender
+internal/esphomeapi   the encrypted transport: ESPHome serial_proxy over the native API
+internal/panel        the Connect session (session.go), state (state.go), Home Assistant (mqtt.go),
+                      and what the gateway asks of it (gateway.go)
+internal/mqttclient   MQTT (Eclipse Paho), optionally over TLS (mqtt.tls)
+internal/codeguard    wrong-code counting and lockouts, for the app's codes and ALARM_CODE
+internal/panelmem     UDL login, heartbeats, cached reads, writes
+internal/memmap       the memory map, and field encoding
+internal/api          the gateway HTTP API
+internal/history      the event log archive, config snapshots and zone activity (data_dir)
+internal/fakepanel    the simulated panel
+```
