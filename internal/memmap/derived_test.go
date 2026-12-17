@@ -203,12 +203,14 @@ func TestDerivedFieldsDontCollide(t *testing.T) {
 				}
 			}
 		}
-		// The logs (and the 168's log bytes in volatile) are config memory too. The 640's logs
-		// aren't placed yet (it keeps the Elite 64's), so they're left out there.
-		if tc.model != "Elite 640" {
+		// The logs (and the 168's area bytes) are config memory too.
+		{
 			ranges := map[string][2]int{}
 			for _, l := range m.Logs {
 				ranges["log."+l.Key] = [2]int{l.Base, l.Base + l.Entries*l.RecordSize}
+				if l.HighAreas != 0 {
+					ranges["log."+l.Key+".areas"] = [2]int{l.HighAreas, l.HighAreas + l.Entries}
+				}
 			}
 			for i, v := range m.Volatile {
 				ranges[fmt.Sprintf("volatile.%d", i)] = v
@@ -375,5 +377,62 @@ func TestDerivedLiveAndLogs(t *testing.T) {
 	m640, _ := memmap.Resolve("Elite 640", "V6.06.02")
 	if m640.TimerControl != 0 || m640.Display != 0 || m640.PanelTests != nil {
 		t.Error("the Elite 640's live memory isn't known: it should be dropped")
+	}
+	for _, want := range []memmap.Log{
+		{Key: "system", Pointer: 0xEFFE, Base: 0x20000, Entries: 5000},
+		{Key: "mandatory", Pointer: 0xE98E, Base: 0x33A80, Entries: 500},
+		{Key: "alarm", Pointer: 0xEFDC, PointerSize: 1, Base: 0x33880, Entries: 32},
+	} {
+		l, _ := m640.Log(want.Key)
+		if l.Pointer != want.Pointer || l.PointerLen() != want.PointerLen() || l.Base != want.Base ||
+			l.Entries != want.Entries || l.RecordSize != 16 || l.Connect {
+			t.Errorf("Elite 640 %s log %+v", want.Key, l)
+		}
+	}
+	m168, _ := memmap.Resolve("Elite 168", "V6.06.02")
+	if l, _ := m168.Log("system"); l.HighAreas != 0xBE80 {
+		t.Errorf("Elite 168 system log's area bytes at %#x, want 0xBE80", l.HighAreas)
+	}
+}
+
+// TestTypedCodesProtected checks every model hides the code-entry slots of each keypad session
+// and of the wired keypads' block (memmap.codeSlots), and that none of them overlaps live memory
+// the service reads on purpose.
+func TestTypedCodesProtected(t *testing.T) {
+	for _, tc := range []struct {
+		model       string
+		first, step int
+		slots       int
+	}{
+		{"Elite 64", 0x0C9F, 0x82, 5}, {"Elite 12", 0x0BF9, 0x82, 3}, {"Elite 24", 0x0C11, 0x82, 5},
+		{"Elite 48", 0x0C7F, 0x82, 5}, {"Elite 88", 0x0D73, 0x82, 9}, {"Elite 168", 0x0F7D, 0x82, 9},
+		{"Elite 640", 0x249D, 0xA0, 9},
+	} {
+		m, q := memmap.Resolve(tc.model, "V6.06.02")
+		if q != memmap.MatchExact {
+			t.Fatalf("%s: %v", tc.model, q)
+		}
+		if len(m.LiveProtected) != tc.slots {
+			t.Errorf("%s: %d protected ranges, want %d", tc.model, len(m.LiveProtected), tc.slots)
+			continue
+		}
+		for i, r := range m.LiveProtected {
+			if want := tc.first + i*tc.step; r != [2]int{want, want + 8} {
+				t.Errorf("%s slot %d: %#x-%#x, want %#x", tc.model, i, r[0], r[1], want)
+			}
+			reads := [][2]int{{m.Display, m.Display + 32}, {m.KeypadLEDs, m.KeypadLEDs + 1}, {m.TimerControl, m.TimerControl + 1}}
+			for _, w := range m.WiredKeypads {
+				reads = append(reads, [2]int{w, w + 32})
+			}
+			for _, rd := range reads {
+				if rd[0] != 0 && rd[0] < r[1] && rd[1] > r[0] {
+					t.Errorf("%s: live read %#x-%#x overlaps typed-code slot %#x", tc.model, rd[0], rd[1], r[0])
+				}
+			}
+		}
+	}
+	// The Elite 64's wired keypad: its screen at 0x0EAF follows its code-entry bytes.
+	if m := memmap.Elite64; m.WiredKeypads[0] != m.LiveProtected[4][1] {
+		t.Errorf("Elite 64 wired keypad screen %#x, slots end %#x", m.WiredKeypads[0], m.LiveProtected[4][1])
 	}
 }

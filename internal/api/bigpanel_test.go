@@ -115,3 +115,33 @@ func fieldWritable(t *testing.T, schema map[string]any, resource, key string) bo
 	t.Fatalf("no %s.%s in the schema", resource, key)
 	return false
 }
+
+// The Elite 640's logs hold 16-byte records in its second EEPROM (memmap's logs640): the mandatory
+// log's from 0x33A80, its pointer at 0xE98E. And its keypad sessions keep typed codes at 0x249D on.
+func TestElite640LogsAndTypedCodes(t *testing.T) {
+	r := startPanel(t, func(p *fakepanel.Panel) {
+		p.Identity = "Elite 640    ENG->SW V6.06.02LS1"
+		mem := make([]byte, 0x40000)
+		for i := 0x33A80; i < 0x33A80+500*16; i++ {
+			mem[i] = 0xFF
+		}
+		copy(mem[0x33A80:], []byte{3, 0x42, 0x2C, 0x01, 0x01, 0x10, 0x8C, 0x67, 0x05, 0, 0, 0, 0, 0, 0, 0})
+		mem[0xE98E] = 1
+		p.Mem = mem
+		copy(p.Live[0x249D:], "2468----")
+	}, nil, false)
+
+	code, m := r.get(t, "/v1/log?log=mandatory")
+	entries, _ := m["entries"].([]any)
+	if code != 200 || len(entries) != 1 {
+		t.Fatalf("mandatory log: %d %v", code, m)
+	}
+	if e := entries[0].(map[string]any); e["parameter"] != float64(300) || e["areas"] != float64(5) {
+		t.Errorf("entry %v", e)
+	}
+
+	code, out := r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "live", "address": 0x2490, "length": 0x20}, token)
+	if code != 200 || len(out["redacted"].([]any)) != 1 || out["data"].(string)[2*0xD:2*0x15] != "0000000000000000" {
+		t.Errorf("typed code on the Elite 640: %d %v", code, out)
+	}
+}

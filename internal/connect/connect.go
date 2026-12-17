@@ -18,6 +18,7 @@ package connect
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"strconv"
 	"strings"
@@ -296,14 +297,21 @@ func DecodeMessage(payload []byte) Message {
 }
 
 // DecodeLogRecord decodes a log entry: in a LOG message, and in the panel's stored log, which
-// uses the same 8-byte record (9 on 168-zone panels: a second area byte at the end).
+// uses the same 8-byte record (9 on 168-zone panels: a second area byte at the end). The Elite
+// 640 stores 16 bytes (its log routine, 0xC9ABE): the parameter is two bytes (2-3, its zone and
+// user numbers pass 255) and the areas a 64-bit mask after the timestamp (8-15), so areas 54-64
+// are past what a JSON number holds exactly.
 func DecodeLogRecord(b []byte) LogEvent {
-	areas := int(b[3])
-	if len(b) == 9 {
+	param, areas := int(b[2]), int(b[3])
+	switch len(b) {
+	case 9:
 		areas |= int(b[8]) << 8
+	case 16:
+		param = int(binary.LittleEndian.Uint16(b[2:4]))
+		areas = int(binary.LittleEndian.Uint64(b[8:16]))
 	}
 	return LogEvent{Code: int(b[0]), Name: LogEventName(int(b[0])), Group: int(b[1] & 0x3F),
-		Parameter: int(b[2]), Areas: areas, Timestamp: LogTimestamp(b[4:8])}
+		Parameter: param, Areas: areas, Timestamp: LogTimestamp(b[4:8])}
 }
 
 // LogTimestamp decodes the panel's packed 32-bit little-endian time.

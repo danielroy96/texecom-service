@@ -65,6 +65,9 @@ type layout struct {
 	shifts []rangeShift
 	// configSize is the model's config memory in bytes.
 	configSize int
+	// liveProtected are the live-memory ranges a typed code shows in (codeSlots), never read out.
+	// Every layout gives them: derive panics without.
+	liveProtected [][2]int
 	// live is where this model's firmware keeps the live-memory (RAM) values the service reads
 	// and writes. RAM follows the firmware build, not the Wintex config layout, and differs on
 	// every model, so nil drops them all rather than read (or write) the wrong RAM.
@@ -88,14 +91,21 @@ func (l layout) shift(key string, lo, hi int) int {
 	return lo
 }
 
+// sessions places a model's keypad sessions (codeSlots): base, then how many. Each is 0x82 bytes
+// on the Elite 12 to 168 with its code-entry bytes at +0x2B, as on the 64. The bases match the
+// Elite 64's 0x0C74 at 11 to 25 places in each image; the counts are each firmware's session
+// loops (2 on the 12, 4 on the 24/48, 8 on the 88/168), and main points the session pointer at
+// the wired keypads' block straight after them on every model (0x0CD2, 0x0DEE, 0x0E5C, 0x1158,
+// 0x1362).
+func sessions(base, n int) [][2]int { return codeSlots(base, 0x82, n, 0x2B) }
+
 // liveRAM is a model's live-memory addresses, from its firmware (V6.06.03): each Elite 64 address
 // was found in the model's image by the code around it (the same instructions, the address bytes
 // aside). The timer-control and test bytes match at five or more places each; the keypad screen
 // and lights at one place each, and on every model the lights sit 0x21 past the screen, as on the
 // 64. The rest stay unknown and are dropped: the wired keypads' screens, the wired-device status
-// block (its 0x0F00 base isn't settled) and the Ricochet tables (their sizes vary by model). The
-// range a typed code shows in (LiveProtected) isn't known either, but redacting the Elite 64's
-// range does no harm, so derived maps keep it until each model's is found.
+// block (its 0x0F00 base isn't settled) and the Ricochet tables (their sizes vary by model). Where
+// typed codes show (LiveProtected) is set by the layout, as it must be known on every model.
 type liveRAM struct {
 	display, keypadLEDs       int
 	timerControl              int
@@ -129,9 +139,10 @@ func logsAt(at map[string][2]int) []Log {
 // 0x5400 and zone groups at 0x708. The firmware is the Elite 64's code built per model, so its RAM
 // moves: live is the model's own. The logs are the 64's, but the system log's length is set per
 // model at start-up (the firmware's main routine: 250 entries on the 12, 500 on the 24 and 48).
-func family32k(live *liveRAM, systemLog int) layout {
+func family32k(live *liveRAM, systemLog int, codes [][2]int) layout {
 	return layout{
-		logs: logsAt(map[string][2]int{"system": {0x2000, systemLog}}),
+		liveProtected: codes,
+		logs:          logsAt(map[string][2]int{"system": {0x2000, systemLog}}),
 		moved: map[string]place{
 			"zones.chime": {base: 0x030}, "zones.remote_test": {base: 0x030}, "zones.custom_attributes": {base: 0x030},
 			"zones.areas":    {base: 0x060},
@@ -170,10 +181,10 @@ var (
 // images: 0x0B40 is 0xFF here, 0x37B0 holds the 64's 0x0B40 defaults); the PC output texts are at
 // 0x3F0; and the logs move (the log routines, 0xF0402 on the 88 and 0xF0566 on the 168): the
 // system log to 0x8000 (1,000 entries on the 88, 2,000 on the 168), the mandatory log to 0x5F40
-// and the alarm log to 0x3500 with 32 entries. The 168 keeps a ninth byte per log entry in a
-// table of its own (0x3600, 0x6EE0, 0xBE80: the high byte of the event's number), which the
-// service doesn't read: those are volatile.
-func family64k(zoneAreaBytes int, live *liveRAM) layout {
+// and the alarm log to 0x3500 with 32 entries. The 168 keeps each entry's second area byte (its
+// areas 9-16; a LOG message's ninth byte) in a table of its own, a byte a slot: 0x3600, 0x6EE0
+// and 0xBE80 (HighAreas).
+func family64k(zoneAreaBytes int, live *liveRAM, codes [][2]int) layout {
 	systemLog := 1000
 	if zoneAreaBytes == 2 {
 		systemLog = 2000
@@ -201,8 +212,9 @@ func family64k(zoneAreaBytes int, live *liveRAM) layout {
 		logs: logsAt(map[string][2]int{
 			"system": {0x8000, systemLog}, "mandatory": {0x5F40, 500}, "alarm": {0x3500, 32},
 		}),
-		live:       live,
-		configSize: 0x10000,
+		live:          live,
+		liveProtected: codes,
+		configSize:    0x10000,
 		protected: [][2]int{
 			{0x4898, 0x4960}, // the second code table (0x5E49 on the Elite 64)
 			{0xF2C4, 0xF2D4}, // comms module PINs: the communicator block sits 0x8000 higher in the .def
@@ -222,7 +234,10 @@ func family64k(zoneAreaBytes int, live *liveRAM) layout {
 		l.moved["zones.areas"] = place{base: 0x150, stride: 2, size: 2}
 		// The 168's door-access table moves up from 0x18B0 with the other user tables.
 		l.moved["users.doors"] = place{base: 0x4E10}
-		l.volatile = [][2]int{{0x3600, 0x3600 + 32}, {0x6EE0, 0x6EE0 + 500}, {0xBE80, 0xBE80 + 2000}}
+		high := map[string]int{"system": 0xBE80, "mandatory": 0x6EE0, "alarm": 0x3600}
+		for i := range l.logs {
+			l.logs[i].HighAreas = high[l.logs[i].Key]
+		}
 	}
 	return l
 }
@@ -344,6 +359,10 @@ func derive(base *Map, model, firmware string, c Caps, fam layout) *Map {
 	m.Display, m.KeypadLEDs, m.TimerControl = 0, 0, 0
 	m.PanelTests = nil
 	m.WiredKeypads = nil
+	if fam.liveProtected == nil {
+		panic("memmap: " + model + " layout doesn't say where typed codes show in live memory")
+	}
+	m.LiveProtected = slices.Clone(fam.liveProtected)
 	m.Network, m.Ricochet = NetworkLive{}, RicochetLive{}
 	if l := fam.live; l != nil {
 		m.Display, m.KeypadLEDs, m.TimerControl = l.display, l.keypadLEDs, l.timerControl
@@ -377,10 +396,10 @@ func isAreaOptions(opts []Option) bool {
 // the same addresses but for a few capacity constants), so it takes the 24's layout. The Elite 640
 // moves every block (family640, derived640.go).
 func init() {
-	register(derive(Elite64, "Elite 12", "V6.06.02", Caps{Zones: 12, Areas: 2, Suites: 2, Users: 8, Keypads: 2, Expanders: 1, Wireless: 8}, family32k(live12, 250)))
-	register(derive(Elite64, "Elite 24", "V6.06.02", Caps{Zones: 24, Areas: 2, Suites: 2, Users: 25, Keypads: 4, Expanders: 2, Wireless: 16}, family32k(live24, 500)))
-	register(derive(Elite64, "Elite 48", "V6.06.02", Caps{Zones: 48, Areas: 4, Suites: 4, Users: 50, Keypads: 4, Expanders: 4, Wireless: 32}, family32k(live48, 500)))
-	register(derive(Elite64, "Elite 88", "V6.06.02", Caps{Zones: 88, Areas: 8, Suites: 8, Users: 100, Keypads: 8, Expanders: 8, Wireless: 64}, family64k(1, live88)))
-	register(derive(Elite64, "Elite 168", "V6.06.02", Caps{Zones: 168, Areas: 16, Suites: 16, Users: 200, Keypads: 16, Expanders: 16, Wireless: 128}, family64k(2, live168)))
+	register(derive(Elite64, "Elite 12", "V6.06.02", Caps{Zones: 12, Areas: 2, Suites: 2, Users: 8, Keypads: 2, Expanders: 1, Wireless: 8}, family32k(live12, 250, sessions(0x0BCE, 2))))
+	register(derive(Elite64, "Elite 24", "V6.06.02", Caps{Zones: 24, Areas: 2, Suites: 2, Users: 25, Keypads: 4, Expanders: 2, Wireless: 16}, family32k(live24, 500, sessions(0x0BE6, 4))))
+	register(derive(Elite64, "Elite 48", "V6.06.02", Caps{Zones: 48, Areas: 4, Suites: 4, Users: 50, Keypads: 4, Expanders: 4, Wireless: 32}, family32k(live48, 500, sessions(0x0C54, 4))))
+	register(derive(Elite64, "Elite 88", "V6.06.02", Caps{Zones: 88, Areas: 8, Suites: 8, Users: 100, Keypads: 8, Expanders: 8, Wireless: 64}, family64k(1, live88, sessions(0x0D48, 8))))
+	register(derive(Elite64, "Elite 168", "V6.06.02", Caps{Zones: 168, Areas: 16, Suites: 16, Users: 200, Keypads: 16, Expanders: 16, Wireless: 128}, family64k(2, live168, sessions(0x0F52, 8))))
 	register(derive(Elite64, "Elite 640", "V6.06.02", Caps{Zones: 640, Areas: 64, Suites: 16, Users: 1000, Keypads: 64, Expanders: 64, Wireless: 512}, family640))
 }

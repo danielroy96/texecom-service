@@ -104,3 +104,40 @@ func TestReadLogOverConnect(t *testing.T) {
 		t.Errorf("a UDL-only log: %d Connect requests, %v", src.calls, err)
 	}
 }
+
+// The Elite 168 keeps each entry's second area byte in a table of its own (memmap.Log.HighAreas):
+// it's read with the log and decoded as a LOG message's ninth byte. The Elite 640's records are
+// 16 bytes. A slot whose 8-byte record is blank is empty, whatever the area byte holds.
+func TestReadPanelLogWideAreas(t *testing.T) {
+	mem := make(memBytes, 0x100)
+	mem[0x10] = 2
+	for slot := range 4 {
+		copy(mem[0x20+8*slot:], []byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF})
+	}
+	copy(mem[0x20:], []byte{5, 3, 9, 0x01, 0x01, 0x10, 0x8C, 0x67})
+	copy(mem[0x28:], []byte{6, 3, 9, 0x02, 0x01, 0x10, 0x8C, 0x67})
+	copy(mem[0x40:], []byte{0x80, 0x00, 0x00, 0x00}) // areas 16 / none / blank slots' bytes
+	lg := memmap.Log{Key: "system", Pointer: 0x10, Base: 0x20, Entries: 4, RecordSize: 8, HighAreas: 0x40}
+	recs, err := ReadPanelLog(context.Background(), mem, lg, link.Low, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 || recs[0].Areas != 0x8001 || recs[1].Areas != 0x02 {
+		t.Errorf("168: %+v", recs)
+	}
+
+	mem = make(memBytes, 0x100)
+	mem[0x10] = 1
+	copy(mem[0x20:], []byte{7, 3, 0x2C, 0x01, 0x01, 0x10, 0x8C, 0x67, 0, 0, 0, 0, 0, 0, 0, 0x80})
+	for i := 0x30; i < 0x60; i++ {
+		mem[i] = 0xFF
+	}
+	lg = memmap.Log{Key: "mandatory", Pointer: 0x10, Base: 0x20, Entries: 4, RecordSize: 16}
+	recs, err = ReadPanelLog(context.Background(), mem, lg, link.Low, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].Code != 7 || recs[0].Parameter != 300 || uint64(recs[0].Areas) != 1<<63 {
+		t.Errorf("640: %+v", recs)
+	}
+}

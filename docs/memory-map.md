@@ -571,7 +571,7 @@ its encryption flag weren't touched.
 | Virtual keypad screen (what Connect's Get LCD Display returns; UDL `K` and Connect keypresses drive it) | UDL `R` 0x0C0A, a copy at 0x0CA7 after 8 code-entry slots at 0x0C9F (`-` = empty) | checked on the Elite 64, 2026-12-04 |
 | Wired keypad screen (the test panel's one keypad) | UDL `R` 0x0EAF | checked on the Elite 64, 2026-12-04: showed "Alarm Engineer / Working On Site." while the virtual keypad was in the engineer menu |
 | Clock | Connect Get/Set Date Time (23, 24: day, month, year − 2000, hour, minute, second), used by `/v1/clock`. Wintex writes it over UDL at 0x3069 on the Elite 24 | both work on the test Elite 64 (2026-12-05): 23's layout matches, and 24 set the clock from 32 s slow to on time; the panel logs "Date Changed" and "Time Changed" |
-| Code-entry slots, 0x0C9F–0x0CA6 | UDL `R`: digits being typed may show there, so raw reads zero them (`LiveProtected`) | located 2026-12-04 |
+| Code-entry slots, 0x0C9F–0x0CA6, and the same in each keypad session (0x0D21, 0x0DA3, 0x0E25) and the wired keypads' block (0x0EA7) | UDL `R`: digits being typed may show there, so raw reads zero them (`LiveProtected`) | the first located 2026-12-04; the rest from the firmware 2026-12-17 |
 | Wireless signal, battery and last message | RAM 0x2222 and 0x261A (above; UDL live 2 bytes higher) | decoded from the firmware 2026-12-09, not read by the service yet |
 | Network device status (keypads and expanders) | Live 0x0F00–0x0FED, 0x168E, 0x1696 and config 0x1FCA, from the keypad's View RKP Status (firmware 0xD31CC) and View Exp. Status (0xD2D04). Slot s = network s/8+1, device s%8+1. 0x0F00+s / 0x0F10+s keypad / expander fitted (0 = "NOT FITTED"; `32` on the test panel's); 0x0F20+s / 0x0F30+s error counts; 0x0F42 / 0x0F44 keypads / expanders present (bit s; Confirm Devices, 0xD292C, copies them to config 0x1FCA / 0x1FCC, and confirmed but not present is the "RKP n,n LOST" / "EXP n,n LOST" fault); 0x0F48 / 0x0F4E tampers (bit s); 0x168E keypad outputs (bit s); expanders: 0x1696+s outputs (bit n−1), 0x0F5A+s volts (FF = not reported; raw × 5/256 × 4, or × 0.019140625 × 4.3 when bit s of 0x0FBC is clear, firmware 0xF37CA), 0x0F6A+s aux input (< 80 = low), 0x0FBE+s PSU (bit 7 fitted, bits 0–4 the screen's "A12FT", meanings unconfirmed), 0x0FCE+s PSU volts, 0x0FDE+s PSU current (raw × 5/256 × 64.649 × 10 mA). The test panel's (2026-12-11): keypad 1 and expander 1 fitted, present and confirmed, the expander with 4 errors, no volts and its aux input low | firmware, read live (2026-12-11); `GET /v1/diagnostics/devices` |
 | Activation counts | Not in the panel's memory as far as the firmware shows; the service counts zone activity from live events | — |
@@ -646,11 +646,19 @@ copies) gave 99 field placements. Compared with the derived maps:
   carry over; every index matches the model's Wintex V6 defaults.
 - **Logs** (the log routine, the 64's 0xF02C2; the length is set in `main`): the 12 has a 250-entry
   system log (0x2000), the 24 and 48 the 64's 500. The 88 and 168 move them: system log 0x8000
-  (1,000 and 2,000 entries), mandatory 0x5F40 (500), alarm 0x3500 (32). The 168 keeps a ninth
-  byte per entry in tables of its own (0x3600, 0x6EE0, 0xBE80, the high byte of the event's
-  number), served as volatile. Pointers are the 64's on all of them. The 640's logs hold 16-byte
-  records (alarm 0x33880, mandatory 0x33A80, system 0x20000; pointers 0xEFDC, 0xE98E, 0xEFFE): not
-  placed yet.
+  (1,000 and 2,000 entries), mandatory 0x5F40 (500), alarm 0x3500 (32). The 168 keeps each
+  entry's second area byte (areas 9–16, the high byte of the log routine's area argument; a LOG
+  message's ninth byte) in tables of its own, a byte a slot: 0x3600 (alarm), 0x6EE0 (mandatory),
+  0xBE80 (system). The service reads them with the log (`memmap.Log.HighAreas`). Pointers are the
+  64's on all of them.
+- **The Elite 640's logs** (its log routine 0xC9ABE; the factory reset clears them at 0x66A0B)
+  are in the second EEPROM with **16-byte records**: event, group, a two-byte parameter (its zone
+  and user numbers pass 255), the 64's packed time, then a 64-bit area mask. System log 0x20000,
+  5,000 entries (`main` sets the last slot, 0x1387; 10,000 with a log memory fitted, as on the 64),
+  pointer 0xEFFE; alarm log 0x33880, 32 entries, a one-byte pointer at 0xEFDC; mandatory log
+  0x33A80, 500 entries, pointer 0xE98E. Read over UDL: what Connect's Get Log Events returns for a
+  16-byte record isn't known. Areas 54–64 are past what a JSON number carries exactly, so the
+  API's `areas` for those is approximate in a browser (the dashboard doesn't show log areas).
 - **Live memory moves on every model**, so the 64's RAM addresses were wrong on the 24 and 48,
   which used them (a timer write would have landed in the wrong RAM). Found by matching the code
   around each 64 address in the other images:
@@ -666,12 +674,31 @@ copies) gave 99 field placements. Compared with the derived maps:
 
   Timer and test bytes match at five or more places each; the screen and lights at one each, the
   lights 0x21 past the screen on every model as on the 64. Not found, so dropped on derived models:
-  the wired-device block, the Ricochet tables and the wired keypads' screens. Nor is the range a
-  typed code shows in (`LiveProtected`): derived maps keep the 64's 0x0C9F–0x0CA6, which does
-  no harm, but the raw live reader can't be trusted to hide a typed code on them yet. The 640's
-  live memory isn't placed.
+  the wired-device block, the Ricochet tables and the wired keypads' screens. The 640's live
+  memory isn't placed, apart from where typed codes show.
+- **Typed codes** show in each keypad session's 8 code-entry bytes (`LiveProtected`; the code-entry
+  routine, the 64's 0xCB13E, reads them at +0x2B). The sessions are an array (the 64's at 0x0C74,
+  0x82 bytes each) followed by the wired keypads' block, which `main` points the session pointer
+  at (the 64's 0x0EFE → 0x0E7C, whose screen copy is the wired keypad's 0x0EAF). The service hid
+  only the first session's slots, also on the Elite 64; now it hides every session's and the
+  wired block's:
+
+  | Model | Sessions (base, count) | Wired block | Code-entry bytes |
+  | --- | --- | --- | --- |
+  | Elite 64 | 0x0C74, 4 | 0x0E7C | 0x0C9F, 0x0D21, 0x0DA3, 0x0E25, 0x0EA7 (+8 each) |
+  | Elite 12 | 0x0BCE, 2 | 0x0CD2 | base + n × 0x82 + 0x2B |
+  | Elite 24 | 0x0BE6, 4 | 0x0DEE | base + n × 0x82 + 0x2B |
+  | Elite 48 | 0x0C54, 4 | 0x0E5C | base + n × 0x82 + 0x2B |
+  | Elite 88 | 0x0D48, 8 | 0x1158 | base + n × 0x82 + 0x2B |
+  | Elite 168 | 0x0F52, 8 | 0x1362 | base + n × 0x82 + 0x2B |
+  | Elite 640 | 0x2454, 8 (0xA0 each) | 0x2954 | base + n × 0xA0 + 0x49 |
+
+  Bases match the 64's 0x0C74 at 11–25 places in each image; counts are each firmware's session
+  loops, confirmed by the wired block sitting straight after them (`main` stores its address).
+  The 640's come from its session-address routine (0x8A942: 0x2454 + n × 0xA0) and its copy of
+  the code-entry routine (0x9969A, offsets +0x49).
 - **Still open**: the 640's outputs (each output's record grows unevenly), door access on the 640
-  (8 bytes a user), the 640's keypad zones, and the 640's logs.
+  (8 bytes a user), the 640's keypad zones and its other live memory.
 
 **The Elite 12** is the Elite 24's firmware with smaller capacities: its EEPROM calls give the same
 addresses but for four capacity constants (first wireless zone 5, not 9; expander offsets), so it

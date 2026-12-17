@@ -198,6 +198,9 @@ type Log struct {
 	// Connect: the panel's Get Log Pointer and Get Log Events (Connect 15, 16) read this log, so
 	// it can be read without a UDL login.
 	Connect bool
+	// HighAreas is where the panel keeps each entry's second area byte, a byte a slot, when it
+	// stores it apart from the 8-byte record (the Elite 168). 0: none.
+	HighAreas int
 }
 
 // Map is one panel model's layout.
@@ -522,10 +525,28 @@ func (l Log) PointerLen() int {
 	return l.PointerSize
 }
 
+// codeSlots are the live-memory ranges a typed code shows in: the 8 code-entry bytes at off in
+// each of n keypad sessions, stride bytes apart from base, and in the wired keypads' block straight
+// after them. On the Elite 64 the sessions are at 0x0C74 (0x82 bytes each, 4 of them: the firmware
+// loops over them, e.g. 0xF3048) and the wired keypads' block at 0x0E7C (main sets the session
+// pointer 0x0EFE to it), so the slots are 0x0C9F (the virtual keypad's, found on the panel),
+// 0x0D21, 0x0DA3, 0x0E25 and 0x0EA7. The firmware's code-entry routine (0xCB13E) reads them at +0x2B.
+func codeSlots(base, stride, n, off int) [][2]int {
+	out := make([][2]int, 0, n+1)
+	for i := range n + 1 {
+		a := base + i*stride + off
+		out = append(out, [2]int{a, a + 8})
+	}
+	return out
+}
+
 func (m *Map) LogRanges() [][2]int {
 	out := slices.Clone(m.Volatile)
 	for _, l := range m.Logs {
 		out = append(out, [2]int{l.Base, l.Base + l.Entries*l.RecordSize})
+		if l.HighAreas != 0 {
+			out = append(out, [2]int{l.HighAreas, l.HighAreas + l.Entries})
+		}
 		if l.Pointer != 0 {
 			out = append(out, [2]int{l.Pointer, l.Pointer + l.PointerLen()})
 		}

@@ -204,3 +204,16 @@ func TestLogEventNames(t *testing.T) {
 		}
 	}
 }
+
+// The Elite 640's stored record is 16 bytes: a two-byte parameter and a 64-bit area mask after
+// the timestamp (its log routine, 0xC9ABE).
+func TestDecodeLogRecord640(t *testing.T) {
+	b := []byte{3, 0x42, 0x2C, 0x01, 0x01, 0x10, 0x8C, 0x67, 0x01, 0, 0, 0, 0, 0, 0, 0x80}
+	ev := DecodeLogRecord(b)
+	if ev.Code != 3 || ev.Group != 2 || ev.Parameter != 300 || uint64(ev.Areas) != 1|1<<63 {
+		t.Errorf("%+v", ev)
+	}
+	if ev.Timestamp != DecodeLogRecord(b[:8]).Timestamp {
+		t.Errorf("timestamp %s", ev.Timestamp)
+	}
+}

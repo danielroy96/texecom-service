@@ -74,9 +74,10 @@ var Elite64 = &Map{
 		// change by themselves (seen between two snapshots ten minutes apart, 2026-12-05).
 		{0x5518, 0x5710},
 	},
-	// The code-entry slots before the virtual keypad screen's second copy (0x0C9F-0x0CA6, "-" when
-	// empty): digits being typed may show there.
-	LiveProtected: [][2]int{{0x0C9F, 0x0CA7}},
+	// The code-entry slots before each keypad session's screen copy (0x0C9F-0x0CA6 for the virtual
+	// keypad, "-" when empty, found on the panel; the other sessions' and the wired keypads' from
+	// the firmware, see codeSlots): digits being typed may show there.
+	LiveProtected: codeSlots(0x0C74, 0x82, 4, 0x2B),
 	// 9 bytes a zone from 0x54D0, so device 1 (zone 9) is at 0x5518 (firmware 0x0DE2BD).
 	WirelessDiagnostics: Table{Base: 0x5518, Stride: 9},
 	// Firmware: the timer engine 0xF07CC, the keypad's timer toggles 0xD25C0, UDL's live write

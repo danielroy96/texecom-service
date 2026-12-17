@@ -108,4 +108,14 @@ func TestLiveReadsHideTypedCodes(t *testing.T) {
 	if data := out["data"].(string); data[2*0xF:2*0x17] != "0000000000000000" {
 		t.Errorf("typed code read out: %s", data)
 	}
+
+	// A wired keypad's code-entry bytes, before its screen (0x0EAF), are hidden too.
+	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Live[0x0EA7:], "1357----") })
+	code, out = r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "live", "address": 0x0EA0, "length": 0x30}, token)
+	if code != 200 || len(out["redacted"].([]any)) != 1 {
+		t.Fatalf("%d %v", code, out)
+	}
+	if data := out["data"].(string); data[2*0x7:2*0xF] != "0000000000000000" {
+		t.Errorf("wired keypad's typed code read out: %s", data)
+	}
 }

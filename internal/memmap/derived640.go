@@ -1,5 +1,7 @@
 package memmap
 
+import "slices"
+
 // family640 is the Elite 640: every block moves, so each Elite 64 field is placed explicitly.
 //
 // Wintex lays the 640 out from the Elite 168's layout: its address setup (Wintex.exe 0x537F5C)
@@ -29,10 +31,21 @@ package memmap
 //
 // Dropped: outputs (each output's record grows unevenly, so no output's address can be derived),
 // door access (8 bytes a user here, layout unknown) and the keypads' zone numbers (640 zones don't
-// fit a byte). The logs and live memory aren't placed yet: the 640's logs hold 16-byte records.
+// fit a byte). Live memory isn't placed but for where typed codes show: 8 keypad sessions of 0xA0
+// bytes from 0x2454 and the wired keypads' block at 0x2954 (FUN_08A942 computes a session's
+// address; main sets the session pointer 0x29F4 to 0x2954), each with its code-entry bytes at
+// +0x49 (FUN_09969A, the Elite 64's 0xCB13E, reads them there).
+//
+// Logs (the log routine, 0xC9ABE, and the factory reset's clears, 0x66A0B): 16-byte records (see
+// connect.DecodeLogRecord) in the second EEPROM. The system log is 5,000 entries from 0x20000
+// (main sets its last slot, 0x1387), pointer 0xEFFE; the alarm log 32 from 0x33880, a one-byte
+// pointer at 0xEFDC; the mandatory log 500 from 0x33A80, pointer 0xE98E. Connect's Get Log Events
+// isn't used for them: what it returns for a 16-byte record isn't known.
 var family640 = layout{
-	relocatesAll: true,
-	configSize:   0x40000,
+	relocatesAll:  true,
+	configSize:    0x40000,
+	liveProtected: codeSlots(0x2454, 0xA0, 8, 0x49),
+	logs:          logs640(),
 	moved: map[string]place{
 		"zones.name":                          {base: 0x2080},
 		"zones.type":                          {base: 0x0},
@@ -339,3 +352,19 @@ var eventReports640 = func() (r struct{ cid, alarm, restore []int }) {
 	r.cid, r.alarm, r.restore = eventReportAddrs(0xAB35, 0xABCD, 0xE30E, 0xE340)
 	return r
 }()
+
+// logs640 is the Elite 640's logs (family640).
+func logs640() []Log {
+	at := map[string]Log{
+		"system":    {Pointer: 0xEFFE, Base: 0x20000, Entries: 5000},
+		"mandatory": {Pointer: 0xE98E, Base: 0x33A80, Entries: 500},
+		"alarm":     {Pointer: 0xEFDC, PointerSize: 1, Base: 0x33880, Entries: 32},
+	}
+	logs := slices.Clone(Elite64.Logs)
+	for i, l := range logs {
+		p := at[l.Key]
+		logs[i].Pointer, logs[i].PointerSize, logs[i].Base, logs[i].Entries = p.Pointer, p.PointerSize, p.Base, p.Entries
+		logs[i].RecordSize, logs[i].Connect = 16, false
+	}
+	return logs
+}

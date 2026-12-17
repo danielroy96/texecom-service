@@ -104,6 +104,18 @@ func ReadPanelLog(ctx context.Context, mem Reader, lg memmap.Log, p link.Priorit
 	if err != nil {
 		return nil, err
 	}
+	if lg.HighAreas != 0 && lg.RecordSize == 8 {
+		// Put each entry's second area byte after its record, as a LOG message has it.
+		high, err := mem.Read(ctx, p, lg.HighAreas, lg.Entries, maxAge)
+		if err != nil {
+			return nil, err
+		}
+		nine := make([]byte, 0, lg.Entries*9)
+		for i := range lg.Entries {
+			nine = append(append(nine, data[i*8:(i+1)*8]...), high[i])
+		}
+		data, lg.RecordSize = nine, 9
+	}
 	return orderLog(lg, next, data), nil
 }
 
@@ -116,7 +128,7 @@ func orderLog(lg memmap.Log, next int, data []byte) []Record {
 			i = lg.Entries - k
 		}
 		rec := data[i*lg.RecordSize : (i+1)*lg.RecordSize]
-		if blank(rec) {
+		if blank(rec[:8]) { // the record proper: a stored area byte or mask may be filled apart
 			continue
 		}
 		out = append(out, Record{i, connect.DecodeLogRecord(rec)})
