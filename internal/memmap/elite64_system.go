@@ -272,7 +272,7 @@ func systemConfig() Resource {
 func systemOptions() Resource {
 	opt := func(n int, key, label, sec, help string) Field {
 		return Field{Key: key, Label: label, Kind: Int, Base: 0x1078 + n, Size: 1, Min: 0, Max: 255,
-			Status: Inferred, Section: sec, Help: help, Ref: "System options " + strconv.Itoa(n)}
+			Status: Inferred, Section: sec, Help: help, Ref: fmt.Sprintf("System options %02d", n)}
 	}
 	advisory := opt(0, "advisory_volume", "Advisory volume", "Panel speaker", "Entry, exit and warning tones from the panel's loudspeakers: 1 quietest, 8 loudest. Alarms are always full volume.")
 	advisory.Offset, advisory.Min, advisory.Max, advisory.Status = 1, 1, 8, Verified
@@ -298,7 +298,7 @@ func systemOptions() Resource {
 		{Key: "modem_level", Label: "Modem level", Kind: Enum, Base: 0x107F, Size: 1, Status: Verified, // read at the keypad (00), not changed
 			Risk:    "A wrong modem level can stop a Com2400 reaching the alarm receiving centre.",
 			Options: []Option{{2, "+4 dB"}, {1, "+2 dB"}, {0, "0 dB"}, {7, "-2 dB"}, {6, "-4 dB"}, {5, "-6 dB"}, {4, "-8 dB"}, {3, "-10 dB"}},
-			Section: "Communications", Ref: "System options 7", Help: "The Com2400 modem's level."},
+			Section: "Communications", Ref: "System options 07", Help: "The Com2400 modem's level."},
 		// Global Options 4, Monitor Hardware (firmware 0xC49DC, read in Ghidra 2026-12-11): one byte,
 		// 0x1A71, with the screen's seven flags " P A O B A L B" as bits 0-6 (0 toggles them all).
 		// 7F here: everything monitored, the factory default. Checked at the keypad 2026-12-14: No names
@@ -323,7 +323,7 @@ func comms() Resource {
 	fields := []Field{
 		// Blind dialling (flag 4) on wrote 21 -> 29, off 21.
 		{Key: "digi_options", Label: "Digi options", Kind: Bitmask, Base: 0x1580, Size: 1, Status: Verified,
-			Section: "Digi", Ref: "Digi Options",
+			Section: "Digi", Ref: "Digi options",
 			Risk: "With Digi enabled and an ARC set up, the panel starts dialling out on its next report.",
 			Options: []Option{{1, "Digi enabled"}, {2, "Pulse dialling"}, {3, "Pulse after 3 attempts"}, {4, "Blind dialling"},
 				{5, "Use MSN/pre-dial number"}, {6, "Dial all numbers"}},
@@ -333,7 +333,7 @@ func comms() Resource {
 		// Checked at the keypad 2026-12-15: the cursor names "Com Port 1-3"; COM3 on wrote 04, then 00.
 		// COM1 (the bridge's port) wasn't touched.
 		{Key: "encrypted_ports", Label: "Encrypted ports", Kind: Bitmask, Base: 0x5D14, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Setup Modules 5",
+			Section: "Com ports", Ref: "Setup modules 5",
 			Risk:    "Encrypting a port whose module (or bridge) doesn't expect it cuts that link: com port 1 is how this app reaches the panel.",
 			Options: []Option{{1, "Com port 1"}, {2, "Com port 2"}, {3, "Com port 3"}},
 			Help:    "The com ports whose module talks to the panel encrypted. The key itself is kept secret."},
@@ -345,35 +345,35 @@ func comms() Resource {
 		// A module that isn't fitted raises faults: the onboard digicom's IRIS raised a telephone line
 		// fault, No ATS Path and a Com 2 fault.
 		{Key: "com_port_3", Label: "Com port 3 module", Kind: Enum, Base: 0x5A4E, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(), Risk: moduleRisk,
+			Section: "Com ports", Ref: "Com port setup", Options: comModules(), Risk: moduleRisk,
 			Help: "What's fitted to com port 3."},
 		{Key: "onboard_digicom", Label: "Onboard digicom", Kind: Enum, Base: 0x167B, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Com Port Setup", Risk: moduleRisk,
+			Section: "Com ports", Ref: "Com port setup", Risk: moduleRisk,
 			Options: append(comModules()[:5:5], Option{5, "IRIS IP module"}), Help: "What the panel's own communicator is."},
 		{Key: "com_port_1", Label: "Com port 1 module", Kind: Enum, Base: 0x167C, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(),
+			Section: "Com ports", Ref: "Com port setup", Options: comModules(),
 			Risk: "Com port 1 is how this app reaches the panel: anything but Nothing fitted (which speaks UDL and Connect) cuts the app off.",
 			Help: "What's fitted to com port 1."},
 		{Key: "com_port_2", Label: "Com port 2 module", Kind: Enum, Base: 0x167D, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Com Port Setup", Options: comModules(), Risk: moduleRisk, Help: "What's fitted to com port 2."},
+			Section: "Com ports", Ref: "Com port setup", Options: comModules(), Risk: moduleRisk, Help: "What's fitted to com port 2."},
 		{Key: "expansion_port", Label: "Expansion port module", Kind: Enum, Base: 0x167E, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Com Port Setup", Risk: moduleRisk,
+			Section: "Com ports", Ref: "Com port setup", Risk: moduleRisk,
 			Options: []Option{{0, "Nothing fitted"}, {1, "AV module"}, {2, "iD module"}, {3, "X10 module"}, {4, "Premier OP8"}, {5, "Memory module"}, {6, "Speech module"}},
 			Help:    "What's fitted to the expansion port."},
 		// UDL Options (firmware 0xC78A4): call-back numbers, then the password (0x1668, secret),
 		// then these. UDL options weren't changed (the app's own UDL login depends on them); the
 		// keypad's " * M D * * *" matched 06 (2026-12-14).
 		{Key: "udl_options", Label: "UDL options", Kind: Bitmask, Base: 0x1678, Size: 1, Status: Verified,
-			Section: "UDL", Ref: "UDL Options",
+			Section: "UDL", Ref: "UDL options",
 			Risk: "Can stop the panel answering UDL, which this app and Wintex use to reach it.",
 			Options: []Option{{1, "DL attended"}, {2, "Manual call-back"}, {3, "Call defeat on"}, {4, "Armed DL limited"},
 				{5, "Any area armed"}, {6, "Online RKP = off"}},
 			Help: "When and how the panel lets Wintex or an app connect over UDL (the keypad's \" A M D L A K\")."},
 		// Rings 5 -> 56 -> 5, dial attempts 3 -> 4 -> 3, read back each time.
 		{Key: "udl_rings", Label: "Rings before answering", Kind: Int, Base: 0x1679, Size: 1, Min: 0, Max: 255, Status: Verified,
-			Section: "UDL", Ref: "UDL Options", Help: "How many rings before the panel answers a UDL call."},
+			Section: "UDL", Ref: "UDL options", Help: "How many rings before the panel answers a UDL call."},
 		{Key: "udl_dial_attempts", Label: "UDL dial attempts", Kind: Int, Base: 0x167A, Size: 1, Min: 0, Max: 255, Status: Verified,
-			Section: "UDL", Ref: "UDL Options", Help: "How many times the panel tries a call-back number."},
+			Section: "UDL", Ref: "UDL options", Help: "How many times the panel tries a call-back number."},
 	}
 	for i := range 3 {
 		n := strconv.Itoa(i + 1)

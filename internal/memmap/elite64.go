@@ -206,8 +206,9 @@ func areasResource() Resource {
 			Unit: unit, Status: Inferred, Section: section, Help: help}
 	}
 	exit := timer("exit_time", "Exit delay", 0x0C48, 2, "s", "Delays",
-		"How long you have to leave after arming, when the arming mode is Timed exit.")
+		"How long you have to leave after arming, when the arming mode is Timed exit or Deferred.")
 	exit.Status = Verified
+	exit.UsedWhen = &OneOf{"arming_mode", []any{2, 4}} // Timed exit, Deferred
 	entry := timer("entry_time", "Entry 1 delay", 0x0C68, 2, "s", "Delays",
 		"How long you have to disarm after opening an Entry/Exit 1 zone. When it runs out, the second entry delay starts.")
 	entry.Status = Verified

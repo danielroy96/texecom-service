@@ -61,7 +61,7 @@ Reading the keypad also confirmed that attribute and option screens are 8 flags 
 
 Each programming session also logs "Site Data Changed" in the mandatory log (moving its pointer at 0x1FC8), updates the Ricochet records near 0x5520, and adds log entries. Exclude those when diffing. Just after the engineer menu, the panel ignores UDL until the engineer logs off at the keypad.
 
-The map is served at `/v1/schema`, and texecom-dashboard builds its forms from it. Besides the fields themselves, the schema says what each option means (`option_help`), which setting names an option (`option_names`: area A's text for option A), and which setting elsewhere decides whether a field is used at all (`used_if`: an area's bell times only with System config 05 at Area bell time). What the panel's numbers mean for the service's own checks (the zone types that stop an arm, the user options a code needs) is in the map's `Rules`, not the API.
+The map is served at `/v1/schema`, and texecom-dashboard builds its forms from it. Besides the fields themselves, the schema says what each option means (`option_help`), which setting names an option (`option_names`: area A's text for option A), and which setting elsewhere decides whether a field is used at all (`used_if`: an area's bell times only with System config 05 at Area bell time), and which setting of the same item does (`used_when`: an area's exit delay only when it arms by Timed exit or Deferred). What the panel's numbers mean for the service's own checks (the zone types that stop an arm, the user options a code needs) is in the map's `Rules`, not the API.
 
 Which panels have a map is in the README's [Which panels](../README.md#which-panels). On a panel with none, the config endpoints answer `501`.
 

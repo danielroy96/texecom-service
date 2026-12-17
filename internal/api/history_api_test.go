@@ -140,6 +140,10 @@ func TestSnapshotsNeedADataDir(t *testing.T) {
 // Every write is journalled, with the bytes before and after, before it's sent.
 func TestWritesAreJournalled(t *testing.T) {
 	r := startWith(t, fastHistory, true)
+	// An empty journal is an empty list, not null.
+	if _, out := r.get(t, "/v1/writes"); out["writes"] == nil {
+		t.Fatalf("empty journal: %v", out)
+	}
 	code, _ := r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{
 		"values": map[string]any{"name": "Hall door"}, "expect": map[string]any{"name": "Front Door"}, "by": "test"}, token)
 	if code != 200 {
@@ -158,6 +162,10 @@ func TestWritesAreJournalled(t *testing.T) {
 	}
 	if w["result"] != "sent" {
 		t.Errorf("result %v, want sent", w["result"])
+	}
+	// Its fields, decoded, so the app can show values rather than bytes.
+	if v, _ := w["values"].(map[string]any)["name"].(map[string]any); v["old"] != "Front Door" || v["new"] != "Hall door" {
+		t.Errorf("decoded values: %v", w["values"])
 	}
 	// Writing the same value again changes nothing, so it isn't journalled.
 	r.call(t, "PATCH", "/v1/config/zones/9", map[string]any{"values": map[string]any{"name": "Hall door"}}, token)

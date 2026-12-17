@@ -1073,14 +1073,68 @@ func validPanelTime(v string) bool {
 
 // ----------------------------------------------------------------------------- writes
 
-// listWrites is the write journal, newest first: each write's old and new bytes.
+// listWrites is the write journal, newest first: each write's old and new bytes, and (where the
+// memory map can decode them) its fields' old and new values, so the app can say "15 → 10". An
+// empty journal is an empty list, never null.
 func (s *Server) listWrites(w http.ResponseWriter, r *http.Request) error {
 	h, err := s.history()
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"writes": h.Writes.List()})
+	m, _ := s.memmap() // no map (no session yet): bytes only
+	out := []writeView{}
+	for _, wr := range h.Writes.List() {
+		out = append(out, writeView{Write: wr, Values: decodeWrite(m, wr)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"writes": out})
 	return nil
+}
+
+// writeView is a journalled write with its fields decoded.
+type writeView struct {
+	history.Write
+	Values map[string]fieldValues `json:"values,omitempty"`
+}
+
+type fieldValues struct {
+	Old any `json:"old"`
+	New any `json:"new"`
+}
+
+// decodeWrite decodes the fields a write covers whole from its old and new bytes. A secret (a
+// code) is never decoded; a field only partly in the write is left out.
+func decodeWrite(m *memmap.Map, wr history.Write) map[string]fieldValues {
+	if m == nil || wr.Secret {
+		return nil
+	}
+	res, ok := m.Resource(wr.Resource)
+	if !ok {
+		return nil
+	}
+	oldB, err1 := hex.DecodeString(wr.Old)
+	newB, err2 := hex.DecodeString(wr.New)
+	if err1 != nil || err2 != nil || len(oldB) != len(newB) {
+		return nil
+	}
+	i := wr.Number - res.First
+	if i < 0 || i >= res.Count {
+		return nil
+	}
+	out := map[string]fieldValues{}
+	for _, f := range res.Fields {
+		if !f.Stored() || !slices.Contains(wr.Fields, f.Key) {
+			continue
+		}
+		lo := f.Addr(i) - wr.Address
+		if lo < 0 || lo+f.Size > len(oldB) {
+			continue
+		}
+		out[f.Key] = fieldValues{Old: f.Decode(oldB[lo : lo+f.Size]), New: f.Decode(newB[lo : lo+f.Size])}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // undoWrite puts back the bytes a journalled write replaced, with the same checks as a PATCH:

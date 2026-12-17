@@ -82,6 +82,10 @@ type Field struct {
 	// When limits the field to items where another field has a value: wiring only applies to
 	// wired zones, device mode only to wireless ones.
 	When *Condition `json:"when,omitempty"`
+	// UsedWhen marks a field the panel only uses while another field of the same item has one of
+	// some values (an area's exit delay with Timed exit or Deferred arming). Unlike When, the
+	// field still shows and can be set: the app says it isn't used just now.
+	UsedWhen *OneOf `json:"used_when,omitempty"`
 	// IsSet decides, for a Secret, whether a value is set. The bytes never leave the service.
 	IsSet func([]byte) bool `json:"-"`
 	// ReadOnly keeps a verified field from being written: for settings whose change needs a
@@ -120,6 +124,12 @@ type Elsewhere struct {
 type Condition struct {
 	Field  string `json:"field"`
 	Equals any    `json:"equals"`
+}
+
+// OneOf: another field of the same item has one of these values.
+type OneOf struct {
+	Field string `json:"field"`
+	In    []any  `json:"in"`
 }
 
 // Addr is the field's address for item i (0-based).
