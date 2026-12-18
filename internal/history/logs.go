@@ -158,7 +158,15 @@ type Entry struct {
 	PanelTime string    `json:"panel_time"`
 	Source    string    `json:"source"` // "pushed" (Connect, as it happened) or "read" (from the panel's log)
 	Stored    time.Time `json:"stored"`
+	// FromApp: the entry records a command this service sent (from the app or Home Assistant),
+	// matched when it was archived (panel.Service.NoteCommand). AppUser is who asked, if known.
+	FromApp bool   `json:"from_app,omitempty"`
+	AppUser string `json:"app_user,omitempty"`
 }
+
+// SentBy says whether a log entry records a command this service sent, and who asked for it
+// (panel.Service.SentBy).
+type SentBy func(connect.LogEvent) (by string, ok bool)
 
 // Sources of an entry.
 const (
@@ -256,16 +264,20 @@ func (l *Logs) append(es []Entry) error {
 	return nil
 }
 
-// Add archives an event Connect pushed as it happened (they're system log entries).
-func (l *Logs) Add(log string, ev connect.LogEvent) error {
+// Add archives an event Connect pushed as it happened (they're system log entries). fromApp and
+// appUser say whether it records a command this service sent, and who asked for it.
+func (l *Logs) Add(log string, ev connect.LogEvent, fromApp bool, appUser string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.append([]Entry{entryOf(log, ev, Pushed, time.Now())})
+	e := entryOf(log, ev, Pushed, time.Now())
+	e.FromApp, e.AppUser = fromApp, appUser
+	return l.append([]Entry{e})
 }
 
 // Merge adds what a read of the panel's log found that the archive doesn't have yet, and
-// returns how many that was. Records are oldest first.
-func (l *Logs) Merge(log string, records []Record) (int, error) {
+// returns how many that was. Records are oldest first. sent (which may be nil) marks the new
+// entries that record a command this service sent.
+func (l *Logs) Merge(log string, records []Record, sent SentBy) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	byKey := map[string][]int64{} // archived entries' IDs per key, oldest first
@@ -282,6 +294,9 @@ func (l *Logs) Merge(log string, records []Record) (int, error) {
 		k := e.key()
 		seen[k]++
 		if seen[k] > len(byKey[k]) {
+			if sent != nil {
+				e.AppUser, e.FromApp = sent(r.LogEvent)
+			}
 			add = append(add, e)
 		}
 	}

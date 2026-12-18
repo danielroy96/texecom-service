@@ -285,6 +285,11 @@ func (s *Service) runCommand(ctx context.Context, l *link.Link, cmd Command) err
 	// Marked before sending: the panel's area event can arrive in the same read as its ACK.
 	s.lastOwn[cmd.Area], s.ownBy[cmd.Area] = now, "Home Assistant"
 	s.mu.Unlock()
+	action := SentDisarm
+	if cmd.Action == "arm_away" {
+		action = SentArm
+	}
+	s.NoteCommand(Sent{Action: action, Areas: AreaBit(cmd.Area), By: "Home Assistant", At: now})
 
 	var ok bool
 	var err error

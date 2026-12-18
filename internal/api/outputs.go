@@ -178,6 +178,7 @@ func (s *Server) setPCOutput(w http.ResponseWriter, r *http.Request) error {
 	}
 	defer release()
 	ctx := r.Context()
+	s.panel.NoteCommand(panel.Sent{Action: panel.SentOutput, By: sender(body.By, "")})
 	acked, err := s.panel.SetPCOutput(ctx, n, on)
 	if err != nil {
 		return httpError{http.StatusServiceUnavailable, "couldn't send the command: " + err.Error(), nil}

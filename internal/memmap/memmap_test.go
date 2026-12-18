@@ -3,6 +3,7 @@ package memmap_test
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -919,5 +920,50 @@ func TestRicochetDeviceMode(t *testing.T) {
 	}
 	if len(f.Options) != 18 || f.Options[17].Label != "Exp O/P 8" {
 		t.Errorf("modes %v", f.Options)
+	}
+}
+
+// Communications lists its sections in the keypad's order, each section's fields together, and
+// the com ports in Com Port Setup's order (the dashboard shows fields in the map's order).
+func TestCommsOrder(t *testing.T) {
+	for _, m := range memmap.Registered() {
+		r, ok := m.Resource("comms")
+		if !ok {
+			continue
+		}
+		var sections []string
+		for _, f := range r.Fields {
+			if len(sections) == 0 || sections[len(sections)-1] != f.Section {
+				sections = append(sections, f.Section)
+			}
+		}
+		if want := []string{"Digi", "UDL", "Radio-Pad", "AV module", "GPRS", "Modules", "Com ports"}; !slices.Equal(sections, want) {
+			t.Errorf("%s: sections %v, want %v", m.Panel, sections, want)
+		}
+	}
+	r, _ := memmap.Elite64.Resource("comms")
+	var ports []string
+	for _, f := range r.Fields {
+		if f.Section == "Com ports" {
+			ports = append(ports, f.Key)
+		}
+	}
+	if want := []string{"onboard_digicom", "com_port_1", "com_port_2", "com_port_3", "expansion_port", "encrypted_ports"}; !slices.Equal(ports, want) {
+		t.Errorf("com ports in the order %v, want %v", ports, want)
+	}
+}
+
+// Help is plain words: not the keypad's run of option letters (" E P 3 B U A"), which reads as a
+// glitch away from the keypad.
+func TestHelpQuotesNoKeypadLetters(t *testing.T) {
+	letters := regexp.MustCompile(`(?:^|[\s"])(?:[A-Z0-9*] ){3,}[A-Z0-9*](?:$|[\s"])`)
+	for _, m := range memmap.Registered() {
+		for _, r := range m.Resources {
+			for _, f := range r.Fields {
+				if letters.MatchString(f.Help) {
+					t.Errorf("%s %s.%s help: %q", m.Panel, r.Key, f.Key, f.Help)
+				}
+			}
+		}
 	}
 }

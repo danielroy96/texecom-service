@@ -30,16 +30,16 @@ func TestMergeKeepsWhatThePanelForgets(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, b, c := ev(37, "2026-12-01 08:00:00"), ev(31, "2026-12-01 17:00:00"), ev(83, "2026-12-02 08:00:00")
-	if n, _ := l.Merge("system", recs(a, b)); n != 2 {
+	if n, _ := l.Merge("system", recs(a, b), nil); n != 2 {
 		t.Fatalf("first read added %d", n)
 	}
 	// Pushed as it happened, then found on the panel: one entry, not two.
-	if err := l.Add("system", c); err != nil {
+	if err := l.Add("system", c, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	// The panel has overwritten a; c is there, and so (twice, in the same second) is d.
 	d := ev(53, "2026-12-02 09:00:00")
-	if n, _ := l.Merge("system", recs(b, c, d, d)); n != 2 {
+	if n, _ := l.Merge("system", recs(b, c, d, d), nil); n != 2 {
 		t.Fatalf("second read added %d, want the two d's", n)
 	}
 	page := l.Find(Query{Log: "system"})
@@ -63,7 +63,7 @@ func TestMergeKeepsWhatThePanelForgets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	if n, _ := l.Merge("system", recs(b, c, d, d)); n != 0 {
+	if n, _ := l.Merge("system", recs(b, c, d, d), nil); n != 0 {
 		t.Errorf("after a restart the same read added %d", n)
 	}
 	if got := l.Find(Query{Log: "system"}).Total; got != 5 {
@@ -85,7 +85,7 @@ func TestFindPagesAndFilters(t *testing.T) {
 	for d := 1; d <= 9; d++ {
 		rs = append(rs, ev(31, "2026-12-0"+string(rune('0'+d))+" 12:00:00"))
 	}
-	l.Merge("system", recs(rs...))
+	l.Merge("system", recs(rs...), nil)
 	seen := 0
 	cursor := ""
 	for range 10 {
@@ -111,7 +111,7 @@ func TestFindPagesAndFilters(t *testing.T) {
 func TestTruncatedLineIsSkipped(t *testing.T) {
 	dir := t.TempDir()
 	l, _ := OpenLogs(dir)
-	l.Add("system", ev(31, "2026-12-01 08:00:00"))
+	l.Add("system", ev(31, "2026-12-01 08:00:00"), false, "")
 	l.Close()
 	f, _ := os.OpenFile(filepath.Join(dir, "log.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(`{"id":2,"log":"sys`)
@@ -121,7 +121,7 @@ func TestTruncatedLineIsSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	l.Add("system", ev(31, "2026-12-01 09:00:00"))
+	l.Add("system", ev(31, "2026-12-01 09:00:00"), false, "")
 	if got := l.Find(Query{Log: "system"}).Total; got != 2 {
 		t.Errorf("%d entries", got)
 	}

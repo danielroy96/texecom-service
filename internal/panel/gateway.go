@@ -31,8 +31,15 @@ func (s *Service) eventFor(m connect.Message) Event {
 	case connect.OutputEvent:
 		return Event{"type": "output", "location": m.Location, "name": connect.OutputLocationName(m.Location), "state": m.State}
 	case connect.LogEvent:
-		return Event{"type": "log", "code": m.Code, "name": m.Name, "group": m.Group,
+		ev := Event{"type": "log", "code": m.Code, "name": m.Name, "group": m.Group,
 			"parameter": m.Parameter, "areas": m.Areas, "panel_time": m.Timestamp}
+		if c, ok := s.sent.live(m, time.Now()); ok { // a command this service sent
+			ev["from_app"] = true
+			if c.By != "" {
+				ev["app_user"] = c.By
+			}
+		}
+		return ev
 	}
 	return nil
 }

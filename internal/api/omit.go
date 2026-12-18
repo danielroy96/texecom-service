@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/panel"
 )
 
 // Omitting and reinstating zones from the app, behind gateway.control.
@@ -121,6 +122,8 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 		if !omit {
 			cmd = connect.CmdUnbypassZone
 		}
+		s.panel.NoteCommand(panel.Sent{Action: map[bool]string{true: panel.SentOmit, false: panel.SentReinstate}[omit],
+			Areas: d.Areas, Zone: z, By: sender(body.By, user.name)})
 		acked, err := s.panel.ZoneCommand(ctx, cmd, z)
 		if err != nil {
 			return httpError{http.StatusServiceUnavailable, "couldn't send the command: " + err.Error(), nil}

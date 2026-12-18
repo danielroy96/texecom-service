@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
+	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/testutil"
 )
 
@@ -173,5 +174,54 @@ func TestArmWithTimedRemoteArming(t *testing.T) {
 	code, out := r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full", "by": "Alex"}, token)
 	if code != 200 || out["exit_seconds"] != 30.0 {
 		t.Fatalf("arm: %d %v", code, out)
+	}
+}
+
+// The log marks the entries that record the app's own commands, and says who asked: from the
+// archive, and read straight from the panel when there's no data_dir.
+func TestLogMarksTheAppsCommands(t *testing.T) {
+	for _, hist := range []*history.Timing{fastHistory, nil} {
+		r := startWith(t, hist, false, "  control: true")
+		r.panel.Log(31, 0, 2, 1) // a user code at a keypad, before
+		if code, out := r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full", "by": "Alex"}, token); code != 200 {
+			t.Fatalf("arm: %d %v", code, out)
+		}
+		testutil.Eventually(t, 5*time.Second, "armed", func() bool { return areaState(t, r) == "armed_away" })
+		if code, out := r.call(t, "POST", "/v1/areas/1/disarm", map[string]any{"code": "2468", "by": "Sam"}, token); code != 200 {
+			t.Fatalf("disarm: %d %v", code, out)
+		}
+		r.panel.Log(42, 5, 0, 1) // REMOTE Disarmed (the fake panel doesn't log one itself)
+		r.panel.Log(37, 6, 3, 1) // user 3 sets the area at a keypad straight after: not the app's
+		want := []struct {
+			code, group, parameter int
+			fromApp                any
+			user                   any
+		}{
+			{31, 0, 2, nil, nil},
+			{32, 16, 0, true, "Alex"}, // Exit Started
+			{37, 6, 0, true, "Alex"},  // Open/Close, armed
+			{42, 5, 0, true, "Sam"},
+			{37, 6, 3, nil, nil},
+		}
+		var es []map[string]any
+		testutil.Eventually(t, 5*time.Second, "the log", func() bool {
+			_, lg := r.get(t, "/v1/log?fresh=1")
+			es = entriesOf(lg)
+			return len(es) >= len(want)
+		})
+		for _, w := range want {
+			found := false
+			for _, e := range es {
+				if e["code"] == float64(w.code) && e["group"] == float64(w.group) && e["parameter"] == float64(w.parameter) {
+					found = true
+					if e["from_app"] != w.fromApp || e["app_user"] != w.user {
+						t.Errorf("archive %v: entry %d/%d/%d from_app %v app_user %v", hist != nil, w.code, w.group, w.parameter, e["from_app"], e["app_user"])
+					}
+				}
+			}
+			if !found {
+				t.Errorf("archive %v: no entry %d/%d/%d in %v", hist != nil, w.code, w.group, w.parameter, es)
+			}
+		}
 	}
 }

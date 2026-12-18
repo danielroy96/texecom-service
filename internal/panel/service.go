@@ -121,6 +121,7 @@ type Service struct {
 	lastUser           *seen
 	lastOwn            map[int]time.Time
 	ownBy              map[int]string // who sent our last command for an area ("Home Assistant", or the app's user)
+	sent               *sentLog       // the commands sent, for matching log entries to them (own lock)
 	tampers            map[string]bool
 	faults             map[string]bool
 	mains              *bool
@@ -169,7 +170,7 @@ func New(cfg *config.Config, sec config.Secrets, broker Broker, timing Timing) *
 		zoneState: map[int]connect.ZoneState{}, users: map[int]string{}, fetching: map[int]bool{},
 		lastOwn: map[int]time.Time{}, ownBy: map[int]string{}, tampers: map[string]bool{}, faults: map[string]bool{},
 		areaBytes: 1, queued: map[Command]bool{}, lastDone: map[int]done{}, listeners: map[int]chan Event{},
-		outputs: map[int]OutputState{}, Guard: codeguard.New(codeguard.Defaults("home_assistant", ""))}
+		outputs: map[int]OutputState{}, sent: newSentLog(), Guard: codeguard.New(codeguard.Defaults("home_assistant", ""))}
 	for _, a := range cfg.Areas {
 		s.areaCfg[a.Number] = a
 		s.areaState[a.Number] = ""

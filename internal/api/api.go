@@ -16,7 +16,8 @@
 //	                                or "via": "udl" (with "keypad") for Wintex's way
 //	GET   /v1/log[?log=key]         one of the panel's logs (schema "logs"), newest first: from the
 //	                                archive when data_dir is set (?from, ?to, ?limit, ?cursor; ?fresh=1
-//	                                reads the panel first), else straight from the panel
+//	                                reads the panel first), else straight from the panel; entries
+//	                                for the service's own commands have from_app and app_user
 //	GET   /v1/writes                the write journal: every write's old and new bytes (data_dir)
 //	POST  /v1/writes/{id}/undo      {"by": "<who>"}: put a write's old bytes back, if nothing's changed since
 //	POST  /v1/writes/undo-group     {"group": "...", "by": "<who>"}: undo a restore's writes, newest first
@@ -97,6 +98,8 @@ type Panel interface {
 	ResetArea(ctx context.Context, area int) (bool, error)
 	ArmArea(ctx context.Context, area int, mode, by string) (bool, error)
 	DisarmArea(ctx context.Context, area int, by string) (bool, error)
+	NoteCommand(c panel.Sent)
+	SentBy(ev connect.LogEvent) (by string, ok bool)
 	Zones() (map[int]connect.ZoneDetails, map[int]connect.ZoneState)
 	ZoneStateNow(ctx context.Context, zone int) (connect.ZoneState, error)
 	ZoneCommand(ctx context.Context, cmd byte, zone int) (bool, error)
@@ -1024,8 +1027,15 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) error {
 		entries := []map[string]any{}
 		for _, rec := range slices.Backward(records) { // newest first
 			e := rec.LogEvent
-			entries = append(entries, map[string]any{"slot": rec.Slot, "code": e.Code, "name": e.Name,
-				"group": e.Group, "group_word": connect.LogGroupWords[e.Group], "parameter": e.Parameter, "areas": e.Areas, "panel_time": e.Timestamp})
+			entry := map[string]any{"slot": rec.Slot, "code": e.Code, "name": e.Name,
+				"group": e.Group, "group_word": connect.LogGroupWords[e.Group], "parameter": e.Parameter, "areas": e.Areas, "panel_time": e.Timestamp}
+			if by, ok := s.panel.SentBy(e); ok {
+				entry["from_app"] = true
+				if by != "" {
+					entry["app_user"] = by
+				}
+			}
+			entries = append(entries, entry)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"log": lg.Key, "label": lg.Label, "ordered": lg.Pointer != 0,
 			"capacity": lg.Entries, "archive": false, "entries": entries})
@@ -1527,6 +1537,7 @@ func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
 		}
 		return httpError{http.StatusConflict, msg, map[string]any{"code": CodeNotReset, "state": flags.State(n)}}
 	}
+	s.panel.NoteCommand(panel.Sent{Action: panel.SentReset, Areas: panel.AreaBit(n)})
 	ok, err := s.panel.ResetArea(ctx, n)
 	if err != nil {
 		return err
@@ -1615,6 +1626,7 @@ func (s *Server) SetClock(ctx context.Context) (map[string]any, error) {
 	}
 	next := time.Now().Truncate(time.Second).Add(time.Second)
 	time.Sleep(time.Until(next))
+	s.panel.NoteCommand(panel.Sent{Action: panel.SentClock})
 	ok, err := l.Acked(ctx, link.High, connect.CmdSetDateTime, connect.DateTimeBody(next.In(s.Location)))
 	if err != nil {
 		return nil, err

@@ -314,12 +314,13 @@ func systemOptions() Resource {
 // comms is the UDL/Digi Options menu, mapped from its editors in the firmware (2026-12-11,
 // docs/memory-map.md "Communications"). Checked at the keypad on 2026-12-14: each
 // text field had "1" typed and blanked again, each number changed and set back, and the bytes read
-// back each time. The com ports and encrypted ports were only read (all 00, "Nothing Fitted" and no
-// port encrypted), which doesn't tell their values apart, so they stay inferred and read-only.
+// back each time. The com ports and encrypted ports were checked on 2026-12-15 (below).
 func comms() Resource {
 	text := func(key, label string, base, size int, section, help string) Field {
 		return Field{Key: key, Label: label, Kind: Text, Base: base, Size: size, Status: Verified, Section: section, Help: help}
 	}
+	// In the keypad's order: Digi Options and the MSN, UDL Options, Setup Modules (Radio-Pad, AV
+	// module, GPRS data, SMS centres, modem), then Com Port Setup.
 	fields := []Field{
 		// Blind dialling (flag 4) on wrote 21 -> 29, off 21.
 		{Key: "digi_options", Label: "Digi options", Kind: Bitmask, Base: 0x1580, Size: 1, Status: Verified,
@@ -327,48 +328,19 @@ func comms() Resource {
 			Risk: "With Digi enabled and an ARC set up, the panel starts dialling out on its next report.",
 			Options: []Option{{1, "Digi enabled"}, {2, "Pulse dialling"}, {3, "Pulse after 3 attempts"}, {4, "Blind dialling"},
 				{5, "Use MSN/pre-dial number"}, {6, "Dial all numbers"}},
-			Help: "How the panel's own communicator dials (the keypad's \" E P 3 B U A\")."},
+			// The keypad shows the flags as " E P 3 B U A".
+			Help: "How the panel's own communicator dials. The keypad shows one letter for each option, in the order listed here (3 stands for Pulse after 3 attempts)."},
 		text("msn_number", "MSN/pre-dial number", 0x1680, 24, "Digi",
 			"Dialled before each number when Use MSN/pre-dial number is on (an ISDN MSN, or a prefix such as 9 for an outside line)."),
-		// Checked at the keypad 2026-12-15: the cursor names "Com Port 1-3"; COM3 on wrote 04, then 00.
-		// COM1 (the bridge's port) wasn't touched.
-		{Key: "encrypted_ports", Label: "Encrypted ports", Kind: Bitmask, Base: 0x5D14, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Setup modules 5",
-			Risk:    "Encrypting a port whose module (or bridge) doesn't expect it cuts that link: com port 1 is how this app reaches the panel.",
-			Options: []Option{{1, "Com port 1"}, {2, "Com port 2"}, {3, "Com port 3"}},
-			Help:    "The com ports whose module talks to the panel encrypted. The key itself is kept secret."},
-		// Com Port Setup (firmware 0xC64E0): item n < 3 at 0x167B + n, com port 3 at 0x5A4E, the
-		// expansion port at 0x167E. Checked at the keypad 2026-12-15, each set back to Nothing fitted:
-		// Crestron on com ports 2 and 3 wrote 0x167D and 0x5A4E 08, Speech module on the expansion
-		// port 0x167E 06, IRIS IP on the onboard digicom 0x167B 05 (its place in that shorter list).
-		// Com port 1 carries the bridge, so it wasn't changed: its address follows from items 0 and 2.
-		// A module that isn't fitted raises faults: the onboard digicom's IRIS raised a telephone line
-		// fault, No ATS Path and a Com 2 fault.
-		{Key: "com_port_3", Label: "Com port 3 module", Kind: Enum, Base: 0x5A4E, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Com port setup", Options: comModules(), Risk: moduleRisk,
-			Help: "What's fitted to com port 3."},
-		{Key: "onboard_digicom", Label: "Onboard digicom", Kind: Enum, Base: 0x167B, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Com port setup", Risk: moduleRisk,
-			Options: append(comModules()[:5:5], Option{5, "IRIS IP module"}), Help: "What the panel's own communicator is."},
-		{Key: "com_port_1", Label: "Com port 1 module", Kind: Enum, Base: 0x167C, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Com port setup", Options: comModules(),
-			Risk: "Com port 1 is how this app reaches the panel: anything but Nothing fitted (which speaks UDL and Connect) cuts the app off.",
-			Help: "What's fitted to com port 1."},
-		{Key: "com_port_2", Label: "Com port 2 module", Kind: Enum, Base: 0x167D, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Com port setup", Options: comModules(), Risk: moduleRisk, Help: "What's fitted to com port 2."},
-		{Key: "expansion_port", Label: "Expansion port module", Kind: Enum, Base: 0x167E, Size: 1, Status: Verified,
-			Section: "Com ports", Ref: "Com port setup", Risk: moduleRisk,
-			Options: []Option{{0, "Nothing fitted"}, {1, "AV module"}, {2, "iD module"}, {3, "X10 module"}, {4, "Premier OP8"}, {5, "Memory module"}, {6, "Speech module"}},
-			Help:    "What's fitted to the expansion port."},
 		// UDL Options (firmware 0xC78A4): call-back numbers, then the password (0x1668, secret),
 		// then these. UDL options weren't changed (the app's own UDL login depends on them); the
-		// keypad's " * M D * * *" matched 06 (2026-12-14).
+		// keypad's " * M D * * *" matched 06 (2026-12-14). The keypad shows the flags as " A M D L A K".
 		{Key: "udl_options", Label: "UDL options", Kind: Bitmask, Base: 0x1678, Size: 1, Status: Verified,
 			Section: "UDL", Ref: "UDL options",
 			Risk: "Can stop the panel answering UDL, which this app and Wintex use to reach it.",
 			Options: []Option{{1, "DL attended"}, {2, "Manual call-back"}, {3, "Call defeat on"}, {4, "Armed DL limited"},
 				{5, "Any area armed"}, {6, "Online RKP = off"}},
-			Help: "When and how the panel lets Wintex or an app connect over UDL (the keypad's \" A M D L A K\")."},
+			Help: "When and how the panel lets Wintex or an app connect over UDL. The keypad shows one letter for each option, in the order listed here."},
 		// Rings 5 -> 56 -> 5, dial attempts 3 -> 4 -> 3, read back each time.
 		{Key: "udl_rings", Label: "Rings before answering", Kind: Int, Base: 0x1679, Size: 1, Min: 0, Max: 255, Status: Verified,
 			Section: "UDL", Ref: "UDL options", Help: "How many rings before the panel answers a UDL call."},
@@ -380,17 +352,16 @@ func comms() Resource {
 		fields = append(fields, text("udl_callback_"+n, "Call-back number "+n, 0x1620+24*i, 24, "UDL",
 			"A number the panel calls back for UDL."))
 	}
-	for i := range 2 {
-		n := strconv.Itoa(i + 1)
-		fields = append(fields, text("sms_centre_"+n, "SMS centre "+n, 0x1A30+16*i, 16, "Modules",
-			"The text message service centre's number, for a communicator that sends texts (Setup Modules, SMS Centre "+map[int]string{0: "Pri.", 1: "Sec."}[i]+")."))
-	}
 	fields = append(fields,
-		text("modem_setup", "Modem setup string", 0x1A50, 16, "Modules", "Sent to a modem unit when it starts."),
-		// The keypad lists five speeds; 4800 saved 01, 2400 00.
-		Field{Key: "modem_speed", Label: "Modem speed", Kind: Enum, Base: 0x1591, Size: 1, Status: Verified,
-			Section: "Modules", Options: []Option{{0, "2400"}, {1, "4800"}, {2, "9600"}, {3, "19200"}, {4, "38400"}},
-			Help: "The speed, in baud, the panel talks to a modem unit at."})
+		Field{Key: "radiopad_attempts", Label: "Radio-Pad attempts", Kind: Int, Base: 0x1A60, Size: 1, Min: 0, Max: 9, Status: Verified,
+			Section: "Radio-Pad", Help: "How many times a Radio-Pad tries each number."})
+	for i := range 3 {
+		n := strconv.Itoa(i + 1)
+		fields = append(fields,
+			text("radiopad_"+n+"_primary", "Radio-Pad ARC "+n+" primary number", 0x19D0+32*i, 16, "Radio-Pad", "The Radio-Pad's number for ARC "+n+"."),
+			text("radiopad_"+n+"_secondary", "Radio-Pad ARC "+n+" secondary number", 0x19E0+32*i, 16, "Radio-Pad", "Tried when the primary number fails."),
+			text("radiopad_"+n+"_prefix", "Radio-Pad ARC "+n+" prefix", 0x1A61+2*i, 2, "Radio-Pad", "Sent before the Radio-Pad's numbers for ARC "+n+"."))
+	}
 	for i := range 3 {
 		n := strconv.Itoa(i + 1)
 		fields = append(fields, text("av_number_"+n, "AV number "+n, 0x1AD0+24*i, 24, "AV module",
@@ -402,18 +373,51 @@ func comms() Resource {
 		// The keypad shows "030 Minute(s)"; 300 saved 2C 01 (two bytes, low first).
 		Field{Key: "av_redial_delay", Label: "AV re-dial delay", Kind: Int, Base: 0x1B19, Size: 2, Min: 0, Max: 999, Unit: "min", Status: Verified,
 			Section: "AV module", Help: "The wait between the AV module's attempts, in minutes."},
-		Field{Key: "radiopad_attempts", Label: "Radio-Pad attempts", Kind: Int, Base: 0x1A60, Size: 1, Min: 0, Max: 9, Status: Verified,
-			Section: "Radio-Pad", Help: "How many times a Radio-Pad tries each number."})
-	for i := range 3 {
-		n := strconv.Itoa(i + 1)
-		fields = append(fields,
-			text("radiopad_"+n+"_primary", "Radio-Pad ARC "+n+" primary number", 0x19D0+32*i, 16, "Radio-Pad", "The Radio-Pad's number for ARC "+n+"."),
-			text("radiopad_"+n+"_secondary", "Radio-Pad ARC "+n+" secondary number", 0x19E0+32*i, 16, "Radio-Pad", "Tried when the primary number fails."),
-			text("radiopad_"+n+"_prefix", "Radio-Pad ARC "+n+" prefix", 0x1A61+2*i, 2, "Radio-Pad", "Sent before the Radio-Pad's numbers for ARC "+n+"."))
-	}
-	fields = append(fields,
 		text("gprs_apn", "Access point name", 0x52C0, 32, "GPRS", "The mobile network's APN, for a communicator that reports over GPRS."),
 		text("gprs_user", "GPRS user name", 0x52E0, 32, "GPRS", "The APN's user name. Its password (0x5300) is kept secret."))
+	for i := range 2 {
+		n := strconv.Itoa(i + 1)
+		fields = append(fields, text("sms_centre_"+n, "SMS centre "+n, 0x1A30+16*i, 16, "Modules",
+			"The text message service centre's number, for a communicator that sends texts (Setup Modules, SMS Centre "+map[int]string{0: "Pri.", 1: "Sec."}[i]+")."))
+	}
+	fields = append(fields,
+		text("modem_setup", "Modem setup string", 0x1A50, 16, "Modules", "Sent to a modem unit when it starts."),
+		// The keypad lists five speeds; 4800 saved 01, 2400 00.
+		Field{Key: "modem_speed", Label: "Modem speed", Kind: Enum, Base: 0x1591, Size: 1, Status: Verified,
+			Section: "Modules", Options: []Option{{0, "2400"}, {1, "4800"}, {2, "9600"}, {3, "19200"}, {4, "38400"}},
+			Help: "The speed, in baud, the panel talks to a modem unit at."},
+		// Com Port Setup (firmware 0xC64E0), in its order: item n < 3 at 0x167B + n (the onboard
+		// digicom, com ports 1 and 2), com port 3 at 0x5A4E, the expansion port at 0x167E. Checked
+		// at the keypad 2026-12-15, each set back to Nothing fitted: Crestron on com ports 2 and 3
+		// wrote 0x167D and 0x5A4E 08, Speech module on the expansion port 0x167E 06, IRIS IP on the
+		// onboard digicom 0x167B 05 (its place in that shorter list). Com port 1 carries the bridge,
+		// so it wasn't changed: its address follows from items 0 and 2. A module that isn't fitted
+		// raises faults: the onboard digicom's IRIS raised a telephone line fault, No ATS Path and a
+		// Com 2 fault.
+		Field{Key: "onboard_digicom", Label: "Onboard digicom", Kind: Enum, Base: 0x167B, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Com port setup", Risk: moduleRisk,
+			Options: append(comModules()[:5:5], Option{5, "IRIS IP module"}), Help: "What the panel's own communicator is."},
+		Field{Key: "com_port_1", Label: "Com port 1 module", Kind: Enum, Base: 0x167C, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Com port setup", Options: comModules(),
+			Risk: "Com port 1 is how this app reaches the panel: anything but Nothing fitted (which speaks UDL and Connect) cuts the app off.",
+			Help: "What's fitted to com port 1."},
+		Field{Key: "com_port_2", Label: "Com port 2 module", Kind: Enum, Base: 0x167D, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Com port setup", Options: comModules(), Risk: moduleRisk, Help: "What's fitted to com port 2."},
+		Field{Key: "com_port_3", Label: "Com port 3 module", Kind: Enum, Base: 0x5A4E, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Com port setup", Options: comModules(), Risk: moduleRisk,
+			Help: "What's fitted to com port 3."},
+		Field{Key: "expansion_port", Label: "Expansion port module", Kind: Enum, Base: 0x167E, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Com port setup", Risk: moduleRisk,
+			Options: []Option{{0, "Nothing fitted"}, {1, "AV module"}, {2, "iD module"}, {3, "X10 module"}, {4, "Premier OP8"}, {5, "Memory module"}, {6, "Speech module"}},
+			Help:    "What's fitted to the expansion port."},
+		// Setup Modules' Encrypted Ports, kept with the com ports it's about. Checked at the keypad
+		// 2026-12-15: the cursor names "Com Port 1-3"; COM3 on wrote 04, then 00. COM1 (the
+		// bridge's port) wasn't touched.
+		Field{Key: "encrypted_ports", Label: "Encrypted ports", Kind: Bitmask, Base: 0x5D14, Size: 1, Status: Verified,
+			Section: "Com ports", Ref: "Setup modules 5",
+			Risk:    "Encrypting a port whose module (or bridge) doesn't expect it cuts that link: com port 1 is how this app reaches the panel.",
+			Options: []Option{{1, "Com port 1"}, {2, "Com port 2"}, {3, "Com port 3"}},
+			Help:    "The com ports whose module talks to the panel encrypted. The key itself is kept secret."})
 	return Resource{Key: "comms", Label: "Communications", Count: 1, First: 1, Fields: fields}
 }
 
@@ -480,7 +484,8 @@ func arcs() Resource {
 	}
 	reports := bits("reports", "Reports", at(0x159B, 0x5CB5, 1), 1, "ARC", []Option{{1, "Priority alarms"}, {2, "Normal alarms"},
 		{3, "Open and close"}, {4, "(Un)omits"}, {5, "Maintenance"}, {6, "Tamper alarms"}, {7, "Test calls"}, {8, "Restores"}},
-		"The kinds of event sent to this ARC (the keypad's \" P A O B M T C R\").")
+		// The keypad shows the flags as " P A O B M T C R".
+		"The kinds of event sent to this ARC. The keypad shows one letter for each, in the order listed here.")
 	return Resource{Key: "arcs", Label: "Alarm receiving centres", Count: 5, First: 1, Fields: []Field{
 		protocol,
 		number("primary_number", "Primary number", at(0x1520, 0x5C65, 24), "The number (or address) the panel reports to."),
@@ -491,9 +496,11 @@ func arcs() Resource {
 		reports,
 		bits("config_1", "Config 1", at(0x1598, 0x5CB3, 1), 1, "ARC", []Option{{1, "Use area accounts"}, {2, "Use SIA I / UCP"},
 			{3, "Enable Radio-Pad"}, {4, "Enable GSM"}, {5, "Activate AV"}, {6, "Use GSM first"}, {7, "Connect via IP"}, {8, "Send SIA text"}},
-			"The keypad's \" A S R G V F I T\"."),
+			// The keypad shows the flags as " A S R G V F I T".
+			"How the panel reports to this ARC: which accounts and format it uses, and which communicators. The keypad shows one letter for each option, in the order listed here."),
 		bits("config_2", "Config 2", at(0x5AE1, 0x5CE7, 1), 1, "ARC", []Option{{1, "Use com port 1"}, {2, "Use com port 2"},
-			{3, "Use com port 3"}, {4, "Add push message"}, {5, "Log acknowledgements"}}, "The keypad's \" 1 2 3 P A\": which com ports reach this ARC."),
+			{3, "Use com port 3"}, {4, "Add push message"}, {5, "Log acknowledgements"}}, // the keypad's " 1 2 3 P A"
+			"Which com ports reach this ARC, and two extras. The keypad shows one number or letter for each option, in the order listed here."),
 		bits("report_areas", "Report areas", at(0x1592, 0x5CAF, 2), 2, "ARC", areas(4), "The areas whose events go to this ARC."),
 		bits("reporting_1_8", "Reporting channels 1-8", at(0x1588, 0x5CA9, 1), 1, "Channels", channels(1),
 			"For Fast Format: the channels this ARC is sent."),

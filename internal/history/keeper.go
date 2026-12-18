@@ -175,7 +175,9 @@ func (k *Keeper) onEvent(ev panel.Event) {
 	le.Parameter, _ = ev["parameter"].(int)
 	le.Areas, _ = ev["areas"].(int)
 	le.Timestamp, _ = ev["panel_time"].(string)
-	if err := k.Logs.Add("system", le); err != nil {
+	fromApp, _ := ev["from_app"].(bool) // panel.Service matched it to a command it sent
+	appUser, _ := ev["app_user"].(string)
+	if err := k.Logs.Add("system", le, fromApp, appUser); err != nil {
 		k.log.Error("couldn't archive a log event", "err", err)
 	}
 	m, _, _ := k.memmap()
@@ -242,7 +244,13 @@ func (k *Keeper) SyncLog(ctx context.Context, lg memmap.Log, p link.Priority) er
 	if err != nil {
 		return err
 	}
-	added, err := k.Logs.Merge(lg.Key, records)
+	var sent SentBy
+	if m, ok := k.panel.(interface {
+		SentBy(connect.LogEvent) (string, bool)
+	}); ok {
+		sent = m.SentBy
+	}
+	added, err := k.Logs.Merge(lg.Key, records, sent)
 	if err != nil {
 		return err
 	}

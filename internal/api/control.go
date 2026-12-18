@@ -91,6 +91,7 @@ func (s *Server) armArea(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusConflict, "zones are open that this arm would include",
 			map[string]any{"code": CodeZonesOpen, "zones": blocking}}
 	}
+	s.panel.NoteCommand(panel.Sent{Action: panel.SentArm, Areas: panel.AreaBit(n), By: sender(body.By, "")})
 	ok, err := s.panel.ArmArea(ctx, n, body.Mode, by)
 	if err != nil {
 		return err
@@ -149,6 +150,7 @@ func (s *Server) disarmArea(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	s.panel.NoteCommand(panel.Sent{Action: panel.SentDisarm, Areas: panel.AreaBit(n), By: sender(body.By, user.name)})
 	ok, err := s.panel.DisarmArea(ctx, n, user.name+" (app)")
 	if err != nil {
 		return err
@@ -168,6 +170,18 @@ func who(by string) string {
 	}
 	if by == "" {
 		return "the app"
+	}
+	return by
+}
+
+// sender is who asked for a command, for the log's app_user: the user signed in to the app (the
+// `by` it passes), else for a command that took a panel code that code's user, else "".
+func sender(by, codeUser string) string {
+	if len(by) > 64 {
+		by = by[:64]
+	}
+	if by == "" {
+		return codeUser
 	}
 	return by
 }
