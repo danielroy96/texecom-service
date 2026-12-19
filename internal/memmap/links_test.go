@@ -7,7 +7,7 @@ func TestFinishLinksAndRefs(t *testing.T) {
 		missing := 0
 		for _, res := range m.Resources {
 			for _, f := range res.Fields {
-				if f.Ref == "" && res.Key != "messages" {
+				if f.Ref == "" {
 					missing++
 					t.Errorf("%s: %s.%s has no manual reference", m.Panel, res.Key, f.Key)
 				}

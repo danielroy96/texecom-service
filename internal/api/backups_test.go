@@ -253,6 +253,9 @@ func TestRestoreUndoesAsOneAndCompareSeesItsWrites(t *testing.T) {
 	if code, out := r.call(t, "POST", "/v1/writes/undo-group", map[string]any{"group": group, "by": "test"}, token); code != 200 || len(out["undone"].([]any)) != 2 {
 		t.Fatalf("undo the restore: %d %v", code, out)
 	}
+	if code, cmp := r.post(t, "/v1/backups/compare?name=Shop.tdf", file); code != 200 || len(cmp["plan"].([]any)) != 2 {
+		t.Errorf("compare after undo: %d, plan %v", code, cmp["plan"])
+	}
 	for z, want := range map[string]string{"9": "Front Door", "10": "Back Door"} {
 		if _, item := r.get(t, "/v1/config/zones/"+z+"?fresh=1"); item["values"].(map[string]any)["name"] == "Hall door" || item["values"].(map[string]any)["name"] == "Back door" {
 			t.Errorf("zone %s after undo: %v (want %s)", z, item["values"].(map[string]any)["name"], want)

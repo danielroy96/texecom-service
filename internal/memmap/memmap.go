@@ -82,6 +82,8 @@ type Field struct {
 	// When limits the field to items where another field has a value: wiring only applies to
 	// wired zones, device mode only to wireless ones.
 	When *Condition `json:"when,omitempty"`
+	// ExcludeWhen suppresses settings whose option meanings differ for these types.
+	ExcludeWhen *OneOf `json:"exclude_when,omitempty"`
 	// UsedWhen marks a field the panel only uses while another field of the same item has one of
 	// some values (an area's exit delay with Timed exit or Deferred arming). Unlike When, the
 	// field still shows and can be set: the app says it isn't used just now.
@@ -130,6 +132,17 @@ type Condition struct {
 type OneOf struct {
 	Field string `json:"field"`
 	In    []any  `json:"in"`
+}
+
+// Applies checks the resulting configuration, including any changes to the controlling field.
+func (f Field) Applies(values map[string]any) bool {
+	if c := f.When; c != nil && !Equal(values[c.Field], c.Equals) {
+		return false
+	}
+	if c := f.ExcludeWhen; c != nil {
+		return !slices.ContainsFunc(c.In, func(v any) bool { return Equal(values[c.Field], v) })
+	}
+	return true
 }
 
 // Addr is the field's address for item i (0-based).
@@ -453,6 +466,9 @@ func (f Field) Encode(current []byte, value any) ([]byte, error) {
 		}
 		if f.Kind == Enum && !f.hasOption(n) {
 			return nil, fmt.Errorf("%w: %d isn't an option for %s", ErrInvalid, n, f.Key)
+		}
+		if f.Unit == "hhmm" && n%100 >= 60 {
+			return nil, fmt.Errorf("%w: minutes must be between 00 and 59", ErrInvalid)
 		}
 		if f.Kind == Int && (n < f.Min || n > f.Max) {
 			return nil, fmt.Errorf("%w: %s must be %d to %d", ErrInvalid, f.Key, f.Min, f.Max)

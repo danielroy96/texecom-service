@@ -135,7 +135,7 @@ func zones() Resource {
 			Section: "Zone",
 			Help:    "The zone group (1 to 4) whose Zone Group outputs this zone drives. 0: none."},
 		{Key: "attributes_1", Label: "Zone attributes 1", Kind: Bitmask, Base: 0x140, Stride: 2, Size: 1, Status: Verified,
-			Section: "Attributes",
+			Section: "Attributes", ExcludeWhen: &OneOf{"type", []any{15, 16}},
 			Options: []Option{{1, "Omittable"}, {2, "Force omit"}, {3, "Part 1 omit"}, {4, "Part 2 omit"},
 				{5, "Part 3 omit"}, {6, "Access"}, {7, "Entry/Exit 2"}, {8, "Guard"}},
 			OptionHelp: map[int]string{
@@ -149,13 +149,13 @@ func zones() Resource {
 			OptionNames: map[int]Link{3: {"messages", 1, "part_arm_1"}, 4: {"messages", 1, "part_arm_2"}, 5: {"messages", 1, "part_arm_3"}},
 			Help:        "How the zone behaves when arming and in part arms. Each option is explained beside it."},
 		{Key: "attributes_2", Label: "Zone attributes 2", Kind: Bitmask, Base: 0x141, Stride: 2, Size: 1, Status: Verified,
-			Section: "Attributes",
+			Section: "Attributes", ExcludeWhen: &OneOf{"type", []any{15, 16}},
 			Options: []Option{{1, "Double knock"}, {2, "Beam pair"}, {3, "On test"}, {4, "Activity"},
 				{5, "Reset"}, {6, "Auto re-arm"}, {7, "Quick response"}, {8, "Engineer alarm"}},
 			OptionHelp: map[int]string{
 				1: "Alarms only when it activates twice within the double knock delay (System timers), or stays active for all of it.",
 				2: "Alarms only when another Beam pair zone in the same area activates within the beam pair time.",
-				3: "Put on soak test for the soak test time: activations are logged, not alarmed.",
+				3: "Eligible for soak test. The engineer starts Soak Test Areas separately. See System tests for current status.",
 				4: "Shows an activity fault when arming if it hasn't activated within the activity delay.",
 				5: "Not watched while detectors are being reset at the start of the exit time (their power is cut).",
 				6: "Re-arms after the bell duration only until the re-arm limit; after that it's locked out. Without it, the zone always re-arms.",
@@ -167,7 +167,7 @@ func zones() Resource {
 			Section: "Device",
 			Help:    "A Ricochet wireless device is learned to this zone. Set by learning a device, not here."},
 		{Key: "wiring", Label: "Zone wiring", Kind: Enum, Base: 0x0F0, Stride: 1, Size: 1, Mask: 0x0F, Status: Verified,
-			Section: "Device", When: &Condition{"wireless", false},
+			Section: "Device", Help: "Match the detector circuit and end-of-line (EOL) resistors fitted to this wired zone.", When: &Condition{"wireless", false},
 			Options: []Option{{0, "Normally closed"}, {1, "Normally open"}, {2, "Double pole / EOL"},
 				{3, "Triple EOL"}, {4, "1K/1K (3K)"}, {5, "4K7/6K8 (12K)"}, {6, "2K2/4K7 (6K8)"},
 				{7, "4K7/4K7"}, {8, "WD monitor"}}},
@@ -225,7 +225,7 @@ func areasResource() Resource {
 		exit,
 		entry,
 		verified(timer("entry_2_time", "Entry 2 delay", 0x0C88, 2, "s", "Delays",
-			"The same, for zones with the Entry/Exit 2 attribute.")),
+			"Time to disarm after an Entry/Exit 2 zone opens. This also applies to the Entry/Exit 2 attribute when part armed.")),
 		verified(timer("second_entry_time", "Second entry delay", 0x0CA8, 2, "s", "Delays",
 			"Starts when an entry delay runs out, with an internal alarm. If nobody disarms before it ends, a full intruder alarm follows.")),
 		verified(timer("comms_delay", "Comms delay", 0x0D08, 2, "s", "Delays",
@@ -317,7 +317,7 @@ func controlTimers() Resource {
 	days := []Option{{1, "Sun"}, {2, "Mon"}, {3, "Tue"}, {4, "Wed"}, {5, "Thu"}, {6, "Fri"}, {7, "Sat"}, {8, "Holidays"}}
 	time := func(key, label string, off int, section string) Field {
 		return Field{Key: key, Label: label, Kind: Int, Base: 0x1080 + off, Stride: 16, Size: 2, Min: 0, Max: 2359,
-			Unit: "hhmm", Status: Verified, Section: section, Help: "24-hour time as four digits: 1234 is 12:34."}
+			Unit: "hhmm", Status: Verified, Section: section, Help: "Use the panel’s 24-hour clock. Select the days for this time separately."}
 	}
 	day := func(key, label string, off int, section string) Field {
 		return Field{Key: key, Label: label, Kind: Bitmask, Base: 0x1080 + off, Stride: 16, Size: 1, Options: days,
@@ -532,8 +532,8 @@ var zoneTypeHelp = map[int]string{
 	0:  "Not monitored at all.",
 	1:  "The main entry/exit door. Opening it while armed starts the entry delay; it's the way out during the exit time.",
 	2:  "Another entry/exit door with its own (Entry 2) delay, such as a back or garage door.",
-	3:  "Alarms when armed. Inside detectors off the entry route.",
-	4:  "Detectors on the entry/exit route: can be walked past during entry and exit, and alarm at any other time while armed.",
+	3:  "Guard in the installation manual. For detectors off the entry route that alarm when armed.",
+	4:  "Guard Access in the installation manual. Allows movement on the entry route during entry and exit. In part arm it starts entry mode.",
 	5:  "Alarms (internal sounders) at any time; a full intruder alarm when armed.",
 	6:  "A silent alarm when disarmed; a full intruder alarm when armed.",
 	7:  "Panic or hold-up alarm at any time, armed or not.",
@@ -544,8 +544,8 @@ var zoneTypeHelp = map[int]string{
 	12: "A silent alarm at any time, reported as auxiliary.",
 	13: "Tamper loops: an internal alarm when disarmed, an intruder alarm when armed.",
 	14: "A button outside the door that finishes arming (with the Exit terminator arming mode).",
-	15: "A key switch: open and close once to arm its areas, again to disarm.",
-	16: "A key switch: arms its areas while open, disarms when closed.",
+	15: "A key switch: open and close once to arm its areas, again to disarm. Check keyswitch attributes at the keypad.",
+	16: "A key switch: arms its areas while open, disarms when closed. Check keyswitch attributes at the keypad.",
 	17: "While open, keypads in its areas ignore every key.",
 	18: "While open, omits other zones in its areas that have the Omittable attribute.",
 	19: "Works as its own custom attributes say.",

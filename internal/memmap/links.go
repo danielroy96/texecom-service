@@ -65,7 +65,7 @@ var areaTimers = map[string]int{"exit_time": 1, "entry_time": 2, "entry_2_time":
 // option number of their own.
 var manualSections = map[string]string{
 	"zones": "Zone setup (5.1)", "areas": "Area programming (5.2)", "suites": "Area programming (5.2)",
-	"holidays": "Global options (5.3)", "control_timers": "Global options (5.3)",
+	"messages": "System text (5.3)", "holidays": "Global options (5.3)", "control_timers": "Global options (5.3)",
 	"keypads": "Keypad setup (5.4)", "expanders": "Expander setup (5.5)", "outputs": "System outputs (5.6)",
 	"comms": "UDL & digi options (5.7)", "arcs": "UDL & digi options (5.7)",
 	"zone_reports": "UDL & digi options (5.7)", "event_reports": "UDL & digi options (5.7)",

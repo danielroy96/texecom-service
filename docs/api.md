@@ -7,11 +7,11 @@ Anything that changes the panel or presses its keys takes one action lock, so tw
 | Request | Returns |
 |---|---|
 | `GET /healthz` | `{"ok": true, "link": true}` |
-| `GET /v1/panel` | Model, firmware, link and UDL status, the memory map in use, whether writes are on |
+| `GET /v1/panel` | Model, firmware, configured panel `time_zone`, link and UDL status, the memory map in use, whether writes are on |
 | `GET /v1/state` | Areas, zones (with live state), users' names, power, conditions |
 | `GET /v1/events` | Server-sent events: `zone`, `area`, `user`, `log`, `power`. A `log` event carries `from_app` and `app_user` as `GET /v1/log` entries do |
-| `GET /v1/schema` | Resources and fields: kinds, options, ranges, help, status, `writable`, `option_help`, `option_names`, `used_if`, `used_when`; and `"match"`: `exact`, or `compatible` (another firmware: nothing is writable) |
-| `GET /v1/config/{resource}` | Every item, decoded: `{"items": [{"number": 9, "values": {"name": "Front Door", "type": 1, …}}]}` |
+| `GET /v1/schema` | The list `walk_types` identifies candidates for passive zone checks. Every assigned area must also be known and disarmed. Fields with `exclude_when` are hidden when the controlling value matches one of its listed values. Resources and fields include kinds, options, ranges, help, status, `writable`, `option_help`, `option_names`, `used_if`, `used_when`; and `"match"`: `exact`, or `compatible` (another firmware: nothing is writable) |
+| `GET /v1/config/{resource}` | User items include `available` for unused slots with no name or credentials. Every item, decoded: `{"items": [{"number": 9, "values": {"name": "Front Door", "type": 1, …}}]}` |
 | `GET /v1/config/{resource}/{n}` | One item. Add `?fresh=1` to skip the 1-minute cache |
 | `PATCH /v1/config/{resource}/{n}` | `{"values": {"name": "Hall door"}, "expect": {"name": "Front Door"}, "by": "<who>"}` → the item as it now reads, with `"changed"`. With `data_dir`, each write is journalled (old and new bytes) before it's sent, and refused if it can't be |
 | `GET /v1/writes` | The write journal, newest first: `{"id", "time", "resource", "number", "fields", "address", "old", "new", "by", "values"}` (bytes as hex, so any write can be undone exactly; `values` has each field the write covers whole, decoded: `{"name": {"old": "Front Door", "new": "Hall door"}}`, left out for a code). An empty journal is `[]` |

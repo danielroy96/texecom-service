@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -117,7 +119,7 @@ func (s *Server) compareBackup(w http.ResponseWriter, r *http.Request) error {
 	history.Mask(f.image, h.Ignored(m)) // as snapshots are: secrets and logs never count
 	diff := history.Compare(m, h.Ignored(m), panelNow, f.image)
 	plan, held := s.planRestore(m, diff.Changes)
-	if plan, err = s.refreshPlan(r.Context(), m, plan); err != nil {
+	if plan, held, err = s.refreshPlan(r.Context(), m, plan, held); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"file": f, "panel": latest, "changes": diff.Changes,
@@ -171,7 +173,9 @@ func (s *Server) planRestore(m *memmap.Map, changes []history.FieldChange) ([]pl
 
 // applyJournal lays the app's writes made after `since` over a snapshot image, in journal order.
 func applyJournal(image []byte, writes []history.Write, since time.Time) {
-	for _, e := range writes {
+	// Writes.List returns newest first. Replay oldest first so the latest write
+	// wins even when a restore and its undo have the same timestamp.
+	for _, e := range slices.Backward(writes) {
 		t, err := time.Parse(time.RFC3339, e.Time)
 		if err != nil || t.Before(since.Truncate(time.Second)) || e.Result == history.Failed || e.Secret {
 			continue
@@ -186,18 +190,25 @@ func applyJournal(image []byte, writes []history.Write, since time.Time) {
 
 // refreshPlan sets each plan item's expect from the panel as it is now (cached reads, which writes
 // and the panel's change events keep current), and drops fields already as the file has them.
-func (s *Server) refreshPlan(ctx context.Context, m *memmap.Map, plan []planItem) ([]planItem, error) {
+func (s *Server) refreshPlan(ctx context.Context, m *memmap.Map, plan []planItem, held []heldChange) ([]planItem, []heldChange, error) {
 	out := plan[:0]
 	for _, p := range plan {
 		res, _ := m.Resource(p.Resource)
 		i, _ := res.Index(p.Number)
 		item, err := s.readItem(ctx, res, i, CacheAge, link.Normal)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		now := item["values"].(map[string]any)
+		after := maps.Clone(now)
+		maps.Copy(after, p.Values)
 		for key, want := range p.Values {
-			if memmap.Equal(now[key], want) {
+			f, _ := res.Field(key)
+			same, applies := memmap.Equal(now[key], want), f.Applies(after)
+			if !same && !applies {
+				held = append(held, heldChange{history.FieldChange{Resource: p.Resource, Number: p.Number, Item: p.Item, Field: key, Old: now[key], New: want}, "inapplicable"})
+			}
+			if same || !applies {
 				delete(p.Values, key)
 				delete(p.Expect, key)
 				delete(p.Risks, key)
@@ -209,7 +220,7 @@ func (s *Server) refreshPlan(ctx context.Context, m *memmap.Map, plan []planItem
 			out = append(out, p)
 		}
 	}
-	return out, nil
+	return out, held, nil
 }
 
 func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {

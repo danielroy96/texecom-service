@@ -345,7 +345,7 @@ func (s *Server) getPanel(w http.ResponseWriter, r *http.Request) error {
 	info, known := s.panel.Info()
 	loggedIn, banner := s.mem.Status()
 	out := map[string]any{
-		"link": s.panel.Alive(), "panel": nil, "memory_map": nil,
+		"link": s.panel.Alive(), "panel": nil, "memory_map": nil, "time_zone": s.Location.String(),
 		"udl":         map[string]any{"logged_in": loggedIn, "banner": banner, "busy_until": nil},
 		"writes":      s.gw.Writes,
 		"controls":    map[string]bool{"keypad": s.gw.Keypad, "reset": s.gw.Reset, "clock": s.gw.Clock, "control": s.gw.Control, "chime": s.gw.Chime, "tests": s.gw.Tests, "codes": s.gw.Codes},
@@ -411,6 +411,19 @@ func (s *Server) schema(w http.ResponseWriter, r *http.Request) error {
 	for _, res := range m.Resources {
 		rr := resource{Resource: res}
 		for _, f := range res.Fields {
+			// Keep Connect records intact. Add the UK setup names only to the
+			// profile checked against INS176 and the panel keypad.
+			if m == memmap.Elite64 && res.Key == "zones" && f.Key == "type" {
+				f.Options = slices.Clone(f.Options)
+				for i, option := range f.Options {
+					switch option.Value {
+					case 3:
+						f.Options[i].Label = "Guard (Interior)"
+					case 4:
+						f.Options[i].Label = "Guard Access (Perimeter)"
+					}
+				}
+			}
 			rr.Fields = append(rr.Fields, field{f, s.gw.Writes && s.writable(f)})
 		}
 		out = append(out, rr)
@@ -419,7 +432,9 @@ func (s *Server) schema(w http.ResponseWriter, r *http.Request) error {
 	for _, l := range m.Logs {
 		logs = append(logs, map[string]any{"key": l.Key, "label": l.Label, "capacity": l.Entries})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"panel": m.Panel, "firmware": m.Firmware, "match": matchName(match),
+	rules := memmap.RulesFor(m)
+	walkTypes := append(slices.Clone(rules.ExitRouteZoneTypes), rules.DetectionZoneTypes...)
+	writeJSON(w, http.StatusOK, map[string]any{"panel": m.Panel, "firmware": m.Firmware, "match": matchName(match), "walk_types": walkTypes,
 		"writes": s.gw.Writes, "writes_unverified": s.gw.WritesUnverified, "resources": out, "logs": logs})
 	return nil
 }
@@ -472,7 +487,17 @@ func (s *Server) readItem(ctx context.Context, res memmap.Resource, i int, age t
 			values[f.Key] = f.Derive(values)
 		}
 	}
-	return map[string]any{"number": res.First + i, "values": values}, nil
+	item := map[string]any{"number": res.First + i, "values": values}
+	if res.Key == "users" {
+		item["available"] = availableUser(res.First+i, values)
+	}
+	return item, nil
+}
+
+// Never offer an unnamed user with access credentials as a new user.
+// Unknown credential status on other models is not evidence of a vacant slot.
+func availableUser(number int, values map[string]any) bool {
+	return number > 1 && values["name"] == "" && values["code"] == false && values["tag"] == false && values["keyfob"] == false
 }
 
 func (s *Server) listItems(w http.ResponseWriter, r *http.Request) error {
@@ -618,6 +643,26 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 			return nil, httpError{http.StatusConflict, "the panel no longer holds the expected values", map[string]any{"current": current}}
 		}
 	}
+	if res.Key == "holidays" {
+		date := func(key string) int {
+			v, ok := body.Values[key]
+			if !ok {
+				v = values[key]
+			}
+			switch n := v.(type) {
+			case int:
+				return n
+			case float64:
+				return int(n)
+			}
+			return -1
+		}
+		d, mo, y := date("day"), date("month"), date("year")
+		got := time.Date(2000+y, time.Month(mo), d, 0, 0, 0, 0, time.UTC)
+		if (d != 0 || mo != 0 || y != 0) && (got.Day() != d || int(got.Month()) != mo || got.Year() != 2000+y) {
+			return nil, httpError{http.StatusBadRequest, "Choose a complete holiday date or clear the date.", nil}
+		}
+	}
 	if !body.ConfirmRisk {
 		risks := map[string]string{}
 		for key, v := range body.Values {
@@ -662,6 +707,11 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 	after := maps.Clone(values)
 	for k, v := range body.Values {
 		after[k] = v
+	}
+	for key, f := range fields {
+		if !f.Applies(after) {
+			return nil, httpError{http.StatusBadRequest, f.Label + " does not apply to this configuration. Read the item again.", map[string]any{"field": key}}
+		}
 	}
 	for _, f := range res.Fields {
 		if f.When == nil || f.Kind != memmap.Enum || !s.writable(f) || !memmap.Equal(after[f.When.Field], f.When.Equals) {
