@@ -71,6 +71,10 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	if body.Code == nil || !codeOrEmpty.MatchString(*body.Code) {
 		return httpError{http.StatusBadRequest, `"code" is 4 to 6 digits, or "" to clear it`, nil}
 	}
+	if *body.Code != "" && !memmap.CodeSet(memmap.EncodeCode(*body.Code)) {
+		// 000000 is stored as 00 00 00, which is also blank memory: it would read as no code.
+		return httpError{http.StatusBadRequest, "that code can't be used: the panel would store it the same as no code. Choose another", nil}
+	}
 	if !codeFormat.MatchString(body.Authority) {
 		return httpError{http.StatusBadRequest, `"authority" is the code of a user with Setup Users: 4 to 6 digits`, nil}
 	}

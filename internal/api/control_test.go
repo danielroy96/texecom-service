@@ -117,6 +117,27 @@ func TestOpenZonesStopAnArm(t *testing.T) {
 	}
 }
 
+// A Force omit zone that's open doesn't stop an arm: the panel omits it at the end of the exit
+// time if it's still open (INS176, zone attributes).
+func TestForceOmitZonesDontStopAnArm(t *testing.T) {
+	r := start(t, false, "  control: true")
+	r.panel.Lock(func(p *fakepanel.Panel) {
+		p.Mem[0x140+2*9] |= 1 << 1 // zone 10: Force omit
+		p.Open[10] = true
+	})
+	testutil.Eventually(t, 5*time.Second, "zone 10 open", func() bool {
+		_, st := r.get(t, "/v1/state")
+		return st["zones"].(map[string]any)["10"].(map[string]any)["active"] == true
+	})
+	code, out := r.call(t, "POST", "/v1/areas/1/arm", map[string]any{"mode": "full"}, token)
+	if code != 200 {
+		t.Fatalf("full arm with a Force omit zone open: %d %v", code, out)
+	}
+	if fo, _ := out["force_omit"].([]any); len(fo) != 1 || fo[0].(map[string]any)["zone"] != 10.0 {
+		t.Errorf("force omit %v", out["force_omit"])
+	}
+}
+
 func TestResetBeforeArming(t *testing.T) {
 	r := start(t, false, "  control: true")
 	r.panel.Lock(func(p *fakepanel.Panel) { p.ResetRequired = true })

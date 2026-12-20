@@ -33,6 +33,7 @@ func TestCodeLayout(t *testing.T) {
 		{0x12, 0x3E, 0xDD}, // filler in the last four
 		{0x12, 0xD3, 0x4D},
 		{0x12},
+		{0x00, 0x00, 0x00}, // blank memory: no code, not 000000
 	} {
 		if got := memmap.CodeDigits(raw); got != "" {
 			t.Errorf("read % x: %q, want nothing", raw, got)

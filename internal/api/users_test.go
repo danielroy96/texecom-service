@@ -33,7 +33,7 @@ func TestSetUserCode(t *testing.T) {
 			t.Errorf("user %d: %d %v", u, code, out)
 		}
 	}
-	for _, c := range []any{"123", "1234567", "12a4", nil} {
+	for _, c := range []any{"123", "1234567", "12a4", nil, "000000"} { // 000000 is stored as blank memory
 		if code, _ := set(5, c, "5678"); code != 400 {
 			t.Errorf("code %v: %d", c, code)
 		}

@@ -64,6 +64,13 @@ func (s *Snapshots) file(id int) string { return filepath.Join(s.dir, fmt.Sprint
 // Add stores data (already masked) unless it's the same as the latest snapshot. It returns the
 // snapshot that now holds these settings, and whether it's a new one.
 func (s *Snapshots) Add(data []byte, reason, panel, firmware string) (Snapshot, bool, error) {
+	return s.AddAt(data, time.Now(), reason, panel, firmware)
+}
+
+// AddAt is Add for a read of the panel that began at taken. A snapshot's time is when its read
+// began, not when it ended: a backup compare lays the app's writes since a snapshot over it, and a
+// write made while the read was under way may or may not be in what was read.
+func (s *Snapshots) AddAt(data []byte, taken time.Time, reason, panel, firmware string) (Snapshot, bool, error) {
 	// A snapshot is the model's whole config memory (memmap.Map.ConfigBytes): 32 KB on most
 	// panels, up to 256 KB on the Elite 640.
 	if len(data) == 0 || len(data) > udl.MaxConfigSize {
@@ -80,7 +87,7 @@ func (s *Snapshots) Add(data []byte, reason, panel, firmware string) (Snapshot, 
 	if n := len(s.list); n > 0 {
 		id = s.list[n-1].ID + 1
 	}
-	snap := Snapshot{ID: id, Taken: time.Now().UTC(), Reason: reason, Panel: panel, Firmware: firmware, Hash: hash}
+	snap := Snapshot{ID: id, Taken: taken.UTC(), Reason: reason, Panel: panel, Firmware: firmware, Hash: hash}
 	if err := os.WriteFile(s.file(id), data, 0o600); err != nil {
 		return Snapshot{}, false, err
 	}

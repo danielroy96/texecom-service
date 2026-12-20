@@ -92,6 +92,12 @@ Any other number is NAKed.
   - Disarm (8) and disarm as a user (30) only act on areas in area option 04, Remote disarm (config 0x0DE0).
   - If none of the requested areas are allowed, the panel NAKs.
   - Arm also ACKs without doing anything when the areas have nothing to arm.
+  - Arm doesn't check zones itself: its handler (0xF92F4) passes the areas to 0xEF1A6 (part arms
+    0xC253C), which queues the arm with 0xE1328 as a request like a keypad's (a 0x82-byte session
+    record, user 0x32), so the panel's own arming runs it. The zone attributes should then apply
+    as at a keypad, Force omit included (INS176: an open Force omit zone is omitted at the end of
+    the exit time instead of failing the arm), and the service doesn't count open Force omit zones
+    as stopping an arm. Inferred from the firmware (2026-12-20): not yet tried on the panel.
 - **29 and 30 (as a user):** they use the user's areas (config 0x42EE + 2 × user), limited as above, and first make two checks on the user (probably that they exist and may arm or disarm). Once those pass, they ACK even if nothing changed, unlike 6 and 8.
 - **4 and 5 (bypass):**
   - Bypass needs the zone's *Omittable* attribute (bit 0 of config 0x140 + 2 × zone) and a zone area the port may use (RAM 0x104C).

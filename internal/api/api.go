@@ -133,7 +133,7 @@ type Server struct {
 	testMu     sync.Mutex
 	testRun    *testRun    // the test running now, if any (guarded by testMu)
 	testRuns   []TestRun   // recent runs, newest last, when there's no data_dir (guarded by testMu)
-	leftover   atomic.Bool // a panel test from before a restart is being stopped (StopLeftoverTests)
+	leftover   atomic.Bool // a panel test is still being stopped: from before a restart, or one whose stop failed (retryStop)
 	log        *slog.Logger
 	// Guard counts wrong panel codes given to the app (disarm, omit, tests, setting codes).
 	// New gives one kept in memory; main replaces it with one kept in data_dir that raises alerts.
@@ -1608,7 +1608,7 @@ func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
 		}
 		return httpError{http.StatusConflict, msg, map[string]any{"code": CodeNotReset, "state": flags.State(n)}}
 	}
-	s.panel.NoteCommand(panel.Sent{Action: panel.SentReset, Areas: panel.AreaBit(n)})
+	s.panel.NoteCommand(panel.Sent{Action: panel.SentReset, Areas: panel.AreaBit(n), By: sender(r, "", "")})
 	ok, err := s.panel.ResetArea(ctx, n)
 	if err != nil {
 		return err
@@ -1616,7 +1616,7 @@ func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return httpError{http.StatusConflict, "the panel refused the reset", map[string]any{"code": CodeRefused}}
 	}
-	s.log.Info("area reset", "area", n)
+	s.log.Info("area reset", "area", n, "by", who(r, ""))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "area": n})
 	return nil
 }

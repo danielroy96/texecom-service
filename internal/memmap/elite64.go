@@ -592,7 +592,7 @@ func tones() []Option {
 // CodeDigits reads stored code bytes as the code's digits: "" for an unprogrammed code, or for
 // bytes that aren't a code.
 func CodeDigits(b []byte) string {
-	if len(b) != 3 {
+	if len(b) != 3 || !CodeSet(b) { // blank memory (00 00 00) would read as 000000
 		return ""
 	}
 	digit := func(n byte) bool { return n <= 9 }

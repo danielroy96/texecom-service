@@ -16,9 +16,9 @@ import (
 // fastTests shortens the system tests' waits for one test.
 func fastTests(t *testing.T) {
 	t.Helper()
-	wait, every := api.TestWait, api.TestCheckEvery
-	api.TestWait, api.TestCheckEvery = 500*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { api.TestWait, api.TestCheckEvery = wait, every })
+	wait, every, retry := api.TestWait, api.TestCheckEvery, api.TestStopRetry
+	api.TestWait, api.TestCheckEvery, api.TestStopRetry = 500*time.Millisecond, 100*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { api.TestWait, api.TestCheckEvery, api.TestStopRetry = wait, every, retry })
 }
 
 func runOf(t *testing.T, out map[string]any) map[string]any {
@@ -202,6 +202,18 @@ func TestSystemTestAlarm(t *testing.T) {
 	if len(tests) != 1 || !slices.Equal(tests[0], []byte{2, 5}) { // the advisory volume, 6
 		t.Errorf("sent %v", tests)
 	}
+	// No test starts while the last one is still to be stopped.
+	if code, out := r.call(t, "POST", "/v1/tests/strobe/start", map[string]any{}, token); code != 409 || out["code"] != "running" {
+		t.Errorf("start before the stop: %d %v", code, out)
+	}
+	// Once the alarm is dealt with, the stop is sent: the panel never stops a test by itself.
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Alarm = false })
+	testutil.Eventually(t, 10*time.Second, "test stopped", func() bool { return panelTesting(r) == 0 })
+	testutil.Eventually(t, 10*time.Second, "tests can start again", func() bool {
+		code, _ := r.call(t, "POST", "/v1/tests/strobe/start", map[string]any{}, token)
+		return code == 200
+	})
+	r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token)
 }
 
 // The speaker test sends the advisory volume, and the stop puts the advisory volume back into

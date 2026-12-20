@@ -38,8 +38,10 @@ import (
 // sounded different, so there's no volume to choose).
 //
 // A run stops when asked, when its time is up (default and most per test), or when any area
-// stops being unset. A run under way is kept on disk (history.TestRuns), and a service that
-// restarts sends the stop when it comes back.
+// stops being unset. A stop that doesn't work (the link is down, or an alarm started) is tried
+// again every few seconds until the panel shows the test stopped, and no test starts meanwhile.
+// A run under way is kept on disk (history.TestRuns), and a service that restarts sends the stop
+// when it comes back.
 //
 // Not offered: the walk test (the panel has no command for it; the app's Walk test page does
 // the same without the tones), and the Redcare outputs test (T sub-code 5) and digi channels test
@@ -93,11 +95,12 @@ var SystemTests = []sysTest{
 		Help: "Switches on the digi outputs you choose, whatever they're programmed for: anything wired to them (a communicator, a relay) acts as if they'd triggered."},
 }
 
-// Timings: how long the panel has to show a test started or stopped, and how often a running
-// test is checked.
+// Timings: how long the panel has to show a test started or stopped, how often a running test is
+// checked, and how often a stop that didn't work is tried again.
 var (
 	TestWait       = 3 * time.Second
 	TestCheckEvery = 2 * time.Second
+	TestStopRetry  = 5 * time.Second
 )
 
 // TestScreen is one keypad screen seen during a run: only in runs from before the tests used the
@@ -355,7 +358,7 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusConflict, "a test is already running: stop it first", map[string]any{"code": CodeRunning}}
 	}
 	if s.leftover.Load() {
-		return httpError{http.StatusConflict, "a test from before the service restarted is still being stopped", map[string]any{"code": CodeRunning}}
+		return httpError{http.StatusConflict, "the last test is still being stopped: try again shortly", map[string]any{"code": CodeRunning}}
 	}
 	release, err := s.actions.try(r.Context(), "starting a test", ActionWait)
 	if err != nil {
@@ -546,19 +549,8 @@ func (s *Server) StopLeftoverTests(ctx context.Context) {
 	s.leftover.Store(true)
 	go func() {
 		defer s.leftover.Store(false)
-		for {
-			release := s.actions.lock("stopping a test")
-			stopped, why := s.sendPanelStop(def, p.Restore)
-			release()
-			if stopped {
-				break
-			}
-			s.log.Warn("couldn't stop the panel test left from before the restart yet", "test", def.Key, "why", why)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(5 * time.Second):
-			}
+		if !s.retryStop(ctx, def, p.Restore, "left from before the restart") {
+			return
 		}
 		run := p.Run
 		run.Running, run.Result, run.Ended = false, "interrupted", time.Now().UTC().Format(time.RFC3339)
@@ -567,6 +559,27 @@ func (s *Server) StopLeftoverTests(ctx context.Context) {
 		s.forgetPending()
 		s.log.Info("stopped a panel test left from before the restart", "test", def.Key)
 	}()
+}
+
+// retryStop sends a test's stop every TestStopRetry until the panel shows it stopped (true), or
+// ctx ends (false). The panel never stops a test by itself: a bell test whose stop failed would
+// sound until someone stopped it at the keypad. Call it with s.leftover set, so no test starts
+// meanwhile.
+func (s *Server) retryStop(ctx context.Context, def sysTest, restore int, what string) bool {
+	for {
+		release := s.actions.lock("stopping a test")
+		stopped, why := s.sendPanelStop(def, restore)
+		release()
+		if stopped {
+			return true
+		}
+		s.log.Warn("couldn't stop the panel test "+what+" yet", "test", def.Key, "why", why)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(TestStopRetry):
+		}
+	}
 }
 
 // watchTest ends a running test when it's asked to, when its time is up, or when an area stops
@@ -603,12 +616,23 @@ func (s *Server) watchTest(tr *testRun, ends time.Time) {
 	tr.run.Ended = time.Now().UTC().Format(time.RFC3339)
 	if !ok {
 		tr.run.Result = "stop_failed"
-		tr.run.Message = why + " (" + result + ")"
+		tr.run.Message = why + " (" + result + "). The service keeps trying to stop it"
+		// Before the run is let go, so no test starts until this one has stopped.
+		s.leftover.Store(true)
 	}
 	s.testRun = nil
 	s.testMu.Unlock()
 	s.keepRun(tr.run)
 	s.log.Info("test from the app ended", "test", tr.def.Key, "result", tr.run.Result, "by", by)
+	if !ok {
+		go func() {
+			defer s.leftover.Store(false)
+			if s.retryStop(context.Background(), tr.def, tr.restore, "whose stop failed") {
+				s.forgetPending()
+				s.log.Info("stopped the panel test whose stop had failed", "test", tr.def.Key)
+			}
+		}()
+	}
 }
 
 // keepRun records a finished run.

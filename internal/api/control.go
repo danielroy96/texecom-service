@@ -85,7 +85,7 @@ func (s *Server) armArea(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusConflict, "the area needs an engineer or anti-code reset at a keypad before it can be set",
 			map[string]any{"code": CodeResetNeeded}}
 	}
-	blocking, exitRoute, err := s.openZones(ctx, n, body.Mode)
+	blocking, exitRoute, forceOmit, err := s.openZones(ctx, n, body.Mode)
 	if err != nil {
 		return err
 	}
@@ -103,7 +103,8 @@ func (s *Server) armArea(w http.ResponseWriter, r *http.Request) error {
 	}
 	s.log.Info("area set from the app", "area", n, "mode", body.Mode, "by", by)
 	go s.primeCodes() // so a disarm later needn't wait on UDL
-	out := map[string]any{"ok": true, "area": n, "mode": body.Mode, "exit_seconds": nil, "open_exit_route": exitRoute}
+	out := map[string]any{"ok": true, "area": n, "mode": body.Mode, "exit_seconds": nil, "open_exit_route": exitRoute,
+		"force_omit": forceOmit}
 	if secs, err := s.exitSeconds(ctx, n); err == nil {
 		out["exit_seconds"] = secs
 	}
@@ -172,11 +173,13 @@ type openZone struct {
 	Condition string `json:"condition"`
 }
 
-// openZones lists the area's zones that aren't secure, split into those that would stop the arm
-// and those on the exit route (entry/exit zones, and zones with the Access attribute), which can
-// be open while leaving. Part arms leave out zones with that part's omit attribute. Only intruder
-// zones count: 24-hour, fire and the like don't take part in arming. Omitted zones are skipped.
-func (s *Server) openZones(ctx context.Context, area int, mode string) (blocking, exitRoute []openZone, err error) {
+// openZones lists the area's zones that aren't secure, split into those that would stop the arm,
+// those on the exit route (entry/exit zones, and zones with the Access attribute), which can be
+// open while leaving, and those with Force omit, which the panel omits if they're still open at
+// the end of the exit time instead of failing the arm (INS176, zone attributes: F). Part arms
+// leave out zones with that part's omit attribute. Only intruder zones count: 24-hour, fire and
+// the like don't take part in arming. Omitted zones are skipped.
+func (s *Server) openZones(ctx context.Context, area int, mode string) (blocking, exitRoute, forceOmit []openZone, err error) {
 	details, states := s.panel.Zones()
 	rules := s.rules()
 	var candidates []int
@@ -196,7 +199,7 @@ func (s *Server) openZones(ctx context.Context, area int, mode string) (blocking
 	if len(candidates) > 0 {
 		attrs, err := s.zoneAttributes(ctx)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, z := range candidates {
 			d, st := details[z], states[z]
@@ -207,6 +210,8 @@ func (s *Server) openZones(ctx context.Context, area int, mode string) (blocking
 				exitRoute = append(exitRoute, oz)
 			case mode != "full" && slices.Contains(a, int(mode[4]-'0')+2): // Part n omit is attribute n+2
 				continue
+			case slices.Contains(a, 2): // Force omit: omitted at the end of the exit time if still open
+				forceOmit = append(forceOmit, oz)
 			default:
 				blocking = append(blocking, oz)
 			}
@@ -215,7 +220,8 @@ func (s *Server) openZones(ctx context.Context, area int, mode string) (blocking
 	byZone := func(a, b openZone) int { return a.Zone - b.Zone }
 	slices.SortFunc(blocking, byZone)
 	slices.SortFunc(exitRoute, byZone)
-	return blocking, exitRoute, nil
+	slices.SortFunc(forceOmit, byZone)
+	return blocking, exitRoute, forceOmit, nil
 }
 
 // zoneAttributes reads zone attributes 1 (verified) for every zone, by zone number.

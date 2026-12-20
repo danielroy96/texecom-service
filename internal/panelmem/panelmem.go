@@ -68,7 +68,9 @@ type Memory struct {
 
 	cacheMu sync.Mutex
 	cache   []byte      // config memory, grown on demand up to udl.MaxConfigSize
-	fetched []time.Time // per block of cache
+	fetched []time.Time // per block of cache: when the read that filled it started
+	// invalidated is the last Invalidate: a read that started before it doesn't fill the cache.
+	invalidated time.Time
 }
 
 func New(src Source, password string, timing Timing) *Memory {
@@ -276,6 +278,7 @@ func (m *Memory) Test(ctx context.Context, sub, arg byte) error {
 }
 
 func (m *Memory) ReadRaw(ctx context.Context, p link.Priority, r udl.Region, addr, length int) ([]byte, error) {
+	start := time.Now()
 	out := make([]byte, 0, length)
 	for _, c := range udl.Chunks(addr, length, udl.MaxChunk) {
 		req := udl.ReadRequest(r, c.Addr, c.Len)
@@ -300,7 +303,7 @@ func (m *Memory) ReadRaw(ctx context.Context, p link.Priority, r udl.Region, add
 		out = append(out, data...)
 	}
 	if r == udl.Config {
-		m.store(addr, out)
+		m.store(addr, out, start)
 	}
 	return out, nil
 }
@@ -313,40 +316,56 @@ func (m *Memory) Read(ctx context.Context, p link.Priority, addr, length int, ma
 	if length == 0 {
 		return []byte{}, nil
 	}
+	// What's returned comes from the blocks as read here (cached or fresh), never from the cache
+	// afterwards: another read may have filled it meanwhile.
+	out := make([]byte, length)
+	put := func(from int, data []byte) { // data read at from
+		lo, hi := max(from, addr), min(from+len(data), addr+length)
+		copy(out[lo-addr:], data[lo-from:hi-from])
+	}
 	first, last := addr/block, (addr+length-1)/block
 	for b := first; b <= last; {
-		if m.fresh(b, maxAge) {
+		if data := m.cached(b, maxAge); data != nil {
+			put(b*block, data)
 			b++
 			continue
 		}
 		end := b
-		for end+1 <= last && !m.fresh(end+1, maxAge) {
+		for end+1 <= last && m.cached(end+1, maxAge) == nil {
 			end++
 		}
-		if _, err := m.ReadRaw(ctx, p, udl.Config, b*block, (end-b+1)*block); err != nil {
+		data, err := m.ReadRaw(ctx, p, udl.Config, b*block, (end-b+1)*block)
+		if err != nil {
 			return nil, err
 		}
+		put(b*block, data)
 		b = end + 1
 	}
-	m.cacheMu.Lock()
-	defer m.cacheMu.Unlock()
-	return append([]byte(nil), m.cache[addr:addr+length]...), nil
+	return out, nil
 }
 
-func (m *Memory) fresh(b int, maxAge time.Duration) bool {
+// cached is a copy of block b, if the cache holds it fetched less than maxAge ago; nil if not.
+func (m *Memory) cached(b int, maxAge time.Duration) []byte {
 	if maxAge <= 0 {
-		return false
+		return nil
 	}
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
-	return b < len(m.fetched) && !m.fetched[b].IsZero() && time.Since(m.fetched[b]) < maxAge
+	if b >= len(m.fetched) || m.fetched[b].IsZero() || time.Since(m.fetched[b]) >= maxAge {
+		return nil
+	}
+	return append([]byte(nil), m.cache[b*block:(b+1)*block]...)
 }
 
-// store caches data read at addr. Only whole blocks count as fetched.
-func (m *Memory) store(addr int, data []byte) {
+// store caches data from a read of addr that started at start. Only whole blocks count as
+// fetched. A long read (a backup's) can be overtaken: a write or a change at the keypad
+// invalidates the cache, or a quicker read fetches a block again. So nothing is stored from a read
+// that started before the last Invalidate, and no block is overwritten by a read that started
+// before the one that filled it: older bytes would be served as fresh.
+func (m *Memory) store(addr int, data []byte, start time.Time) {
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
-	if addr < 0 || addr+len(data) > udl.MaxConfigSize {
+	if addr < 0 || addr+len(data) > udl.MaxConfigSize || start.Before(m.invalidated) {
 		return
 	}
 	if end := addr + len(data); end > len(m.cache) {
@@ -355,10 +374,16 @@ func (m *Memory) store(addr int, data []byte) {
 		m.cache = append(m.cache, make([]byte, n*block-len(m.cache))...)
 		m.fetched = append(m.fetched, make([]time.Time, n-len(m.fetched))...)
 	}
-	copy(m.cache[addr:], data)
-	now := time.Now()
-	for b := (addr + block - 1) / block; (b+1)*block <= addr+len(data); b++ {
-		m.fetched[b] = now
+	end := addr + len(data)
+	for b := addr / block; b*block < end; b++ {
+		if m.fetched[b].After(start) {
+			continue // filled by a later read
+		}
+		lo, hi := max(b*block, addr), min((b+1)*block, end)
+		copy(m.cache[lo:hi], data[lo-addr:hi-addr])
+		if lo == b*block && hi == (b+1)*block {
+			m.fetched[b] = start
+		}
 	}
 }
 
@@ -367,6 +392,7 @@ func (m *Memory) Invalidate() {
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
 	clear(m.fetched)
+	m.invalidated = time.Now()
 }
 
 // LiveWritable are the only live (RAM) addresses the service writes, with their length: control

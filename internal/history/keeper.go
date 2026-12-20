@@ -282,7 +282,7 @@ func (k *Keeper) Snapshot(ctx context.Context, reason string) (Snapshot, bool, e
 		k.mu.Unlock()
 	}()
 	Mask(data, k.Ignored(m))
-	snap, added, err := k.Snapshots.Add(data, reason, info.Model, info.Firmware)
+	snap, added, err := k.Snapshots.AddAt(data, began, reason, info.Model, info.Firmware)
 	if err != nil {
 		return Snapshot{}, false, err
 	}
