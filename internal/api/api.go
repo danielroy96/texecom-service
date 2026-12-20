@@ -9,10 +9,13 @@
 //	GET   /healthz                  {"ok": true, "link": bool}
 //	GET   /v1/panel                 identity, link and UDL status, the memory map in use
 //	GET   /v1/state                 areas, zones, users, power, conditions (Connect)
-//	GET   /v1/events                server-sent events: zone, area, user, log, power
+//	GET   /v1/events                server-sent events: zone, area, user, log, power, config
 //	GET   /v1/schema                the memory map: resources, fields, options, writability
-//	GET   /v1/config/{res}          every item of a resource, decoded (?fresh=1 skips the cache)
-//	GET   /v1/config/{res}/{n}      one item
+//	GET   /v1/config/{res}          every item of a resource, decoded, with read_at: cached for a
+//	                                minute; ?fresh=1 reads the panel; ?stale=1 answers at once from
+//	                                the cache however old, reads again behind it ("checking") and
+//	                                says so with a "config" event (configcache.go)
+//	GET   /v1/config/{res}/{n}      one item, the same way
 //	PATCH /v1/config/{res}/{n}      {"values": {...}, "expect": {...}}: change verified fields
 //	GET   /v1/display               what the keypad shows: {"lines": [...], "raw", "source", "at"}
 //	GET   /v1/display/stream        server-sent "display" events, read every second while watched
@@ -121,6 +124,8 @@ type Server struct {
 	// gw is config.yml's gateway section: which features are on (writes, keypad, reset, clock,
 	// control, chime, tests, codes), the keypads' names and the protected ranges.
 	gw config.Gateway
+	// cache reads settings again behind stale answers, and says what changed (configcache.go).
+	cache *configCache
 	// actions is held by anything that changes the panel or drives its virtual keypad (action.go).
 	actions    *actionLock
 	keyMu      sync.Mutex
@@ -160,7 +165,7 @@ type Server struct {
 }
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
-	s := &Server{panel: p, mem: mem, token: token, gw: gw, actions: newActionLock(), wired: map[int]*display.Hub{},
+	s := &Server{panel: p, mem: mem, token: token, gw: gw, actions: newActionLock(), wired: map[int]*display.Hub{}, cache: newConfigCache(),
 		log: slog.With("component", "api"), KeepAlive: 15 * time.Second, Location: time.UTC,
 		Guard: codeguard.New(codeguard.Defaults("app", "")), UserGuards: codeguard.NewSet(codeguard.Defaults("app", ""), nil)}
 	if l, ok := p.(display.Linker); ok {
@@ -187,10 +192,15 @@ func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server
 	return s
 }
 
-// WatchChanges clears the config cache when the panel logs that its settings may have changed.
+// WatchChanges marks the config cache stale when the panel logs that its settings may have
+// changed, and reads again the settings someone has looked at lately, while a dashboard is open.
+// It also warms the cache from the latest snapshot at startup, and reads again behind stale
+// answers (RunConfigCache).
 func (s *Server) WatchChanges(ctx context.Context) {
 	events, stop := s.panel.Subscribe()
 	defer stop()
+	go s.warmCache(ctx)
+	go s.RunConfigCache(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -198,6 +208,9 @@ func (s *Server) WatchChanges(ctx context.Context) {
 		case ev := <-events:
 			if code, ok := ev["code"].(int); ok && ev["type"] == "log" && s.rules().StaleConfig(code) {
 				s.mem.Invalidate()
+				for _, key := range s.cache.recent(RecentWithin) {
+					s.cache.queue(key)
+				}
 			}
 			if ev["type"] == "area" && s.gw.Control && (ev["state"] == "arming" || ev["state"] == "armed_away" || ev["state"] == "armed_home") {
 				go s.primeCodes() // a disarm from the app will want them
@@ -391,6 +404,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) error {
 	}
 	events, stop := s.panel.Subscribe()
 	defer stop()
+	configEvents, stopConfig := s.cache.subscribe()
+	defer stopConfig()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprint(w, ": connected\n\n")
@@ -402,6 +417,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) error {
 		case <-r.Context().Done():
 			return nil
 		case ev := <-events:
+			data, _ := json.Marshal(ev)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev["type"], data)
+		case ev := <-configEvents:
 			data, _ := json.Marshal(ev)
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev["type"], data)
 		case <-tick.C:
@@ -481,38 +499,6 @@ func (s *Server) index(r *http.Request, res memmap.Resource) (int, error) {
 	return i, nil
 }
 
-func maxAge(r *http.Request) time.Duration {
-	if r.URL.Query().Get("fresh") != "" {
-		return 0
-	}
-	return CacheAge
-}
-
-// readItem decodes item i, reading each field's bytes (cached up to age).
-func (s *Server) readItem(ctx context.Context, res memmap.Resource, i int, age time.Duration, p link.Priority) (map[string]any, error) {
-	values := map[string]any{}
-	for _, f := range res.Fields {
-		if !f.Stored() {
-			continue
-		}
-		b, err := s.mem.Read(ctx, p, f.Addr(i), f.Size, age)
-		if err != nil {
-			return nil, err
-		}
-		values[f.Key] = f.Decode(b)
-	}
-	for _, f := range res.Fields {
-		if !f.Stored() {
-			values[f.Key] = f.Derive(values)
-		}
-	}
-	item := map[string]any{"number": res.First + i, "values": values}
-	if res.Key == "users" {
-		item["available"] = availableUser(res.First+i, values)
-	}
-	return item, nil
-}
-
 // Never offer an unnamed user with access credentials as a new user.
 // Unknown credential status on other models is not evidence of a vacant slot.
 func availableUser(number int, values map[string]any) bool {
@@ -524,26 +510,15 @@ func (s *Server) listItems(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	age := maxAge(r)
-	// Read each field's whole table in one go: far fewer requests than item by item.
-	for _, f := range res.Fields {
-		if !f.Stored() {
-			continue
-		}
-		lo, hi := f.Span(res.Count)
-		if _, err := s.mem.Read(r.Context(), link.Normal, lo, hi-lo, age); err != nil {
-			return err
-		}
+	// Every item's fields in one planned read: only their own bytes, in as few requests as can be.
+	age := readMode(r)
+	items, info, err := s.readItems(r.Context(), res, allIndexes(res.Count), age, link.Normal)
+	if err != nil {
+		return err
 	}
-	items := make([]map[string]any, 0, res.Count)
-	for i := range res.Count {
-		item, err := s.readItem(r.Context(), res, i, max(age, time.Minute), link.Normal)
-		if err != nil {
-			return err
-		}
-		items = append(items, item)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"resource": res.Key, "items": items})
+	out := s.freshness(res, info, age)
+	out["resource"], out["items"] = res.Key, items
+	writeJSON(w, http.StatusOK, out)
 	return nil
 }
 
@@ -556,10 +531,13 @@ func (s *Server) getItem(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	item, err := s.readItem(r.Context(), res, i, maxAge(r), link.Normal)
+	age := readMode(r)
+	items, info, err := s.readItems(r.Context(), res, []int{i}, age, link.Normal)
 	if err != nil {
 		return err
 	}
+	item := items[0]
+	maps.Copy(item, s.freshness(res, info, age))
 	writeJSON(w, http.StatusOK, item)
 	return nil
 }
@@ -788,6 +766,9 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 		return nil, err
 	}
 	item["changed"] = changed > 0
+	if changed > 0 { // other dashboards open on it read it again
+		s.cache.publish(panel.Event{"type": "config", "resource": res.Key, "items": []int{res.First + i}})
+	}
 	return item, nil
 }
 
@@ -1091,7 +1072,11 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusNotFound, "no such log", nil}
 	}
 	if s.History == nil {
-		records, err := history.ReadLog(r.Context(), s.logSource(), s.mem, lg, link.Low, maxAge(r))
+		age := CacheAge // logs are never shown stale: ?stale=1 doesn't apply
+		if q.Get("fresh") != "" {
+			age = 0
+		}
+		records, err := history.ReadLog(r.Context(), s.logSource(), s.mem, lg, link.Low, age)
 		if err != nil {
 			return err
 		}

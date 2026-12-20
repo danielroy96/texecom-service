@@ -47,20 +47,12 @@ func (s *Server) configItems(ctx context.Context, key string) (map[int]map[strin
 	if !ok {
 		return nil, errors.New("the memory map has no " + key)
 	}
-	for _, f := range res.Fields {
-		if f.Stored() {
-			lo, hi := f.Span(res.Count)
-			if _, err := s.mem.Read(ctx, link.Normal, lo, hi-lo, CacheAge); err != nil {
-				return nil, err
-			}
-		}
+	items, _, err := s.readItems(ctx, res, allIndexes(res.Count), CacheAge, link.Normal)
+	if err != nil {
+		return nil, err
 	}
 	out := map[int]map[string]any{}
-	for i := range res.Count {
-		item, err := s.readItem(ctx, res, i, CacheAge, link.Normal)
-		if err != nil {
-			return nil, err
-		}
+	for i, item := range items {
 		out[res.First+i] = item["values"].(map[string]any)
 	}
 	return out, nil

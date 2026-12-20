@@ -2,7 +2,8 @@
 //
 // It logs in to UDL when first needed and keeps the login alive with heartbeats while it's in
 // use: a login can add a "Download Start" entry to the panel's log (not always), so it doesn't
-// log in per request. Config memory reads are cached in 256-byte blocks.
+// log in per request. Config memory reads are cached in 16-byte blocks, kept until the service
+// stops: a write or a change at the keypad marks them stale rather than dropping them.
 package panelmem
 
 import (
@@ -10,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -29,7 +32,8 @@ var (
 	ErrBusy = errors.New("the panel isn't taking UDL logins just now: it ignores them for about a minute after someone types at a keypad, while an engineer is in the menu, and just after this service restarts")
 )
 
-const block = 256
+// block is the cache's unit: small, so scattered fields are cached without reading round them.
+const block = 16
 
 // Source gives the current panel link, or nil while there's no session.
 type Source interface{ Link() *link.Link }
@@ -68,8 +72,9 @@ type Memory struct {
 
 	cacheMu sync.Mutex
 	cache   []byte      // config memory, grown on demand up to udl.MaxConfigSize
-	fetched []time.Time // per block of cache: when the read that filled it started
-	// invalidated is the last Invalidate: a read that started before it doesn't fill the cache.
+	fetched []time.Time // per block of cache: when the read that filled it started (zero: never)
+	// invalidated is the last Invalidate: blocks fetched before it are stale (only AnyAge reads
+	// use them), and a read that started before it doesn't fill the cache.
 	invalidated time.Time
 }
 
@@ -235,7 +240,6 @@ func (m *Memory) Heartbeat(ctx context.Context) {
 	}
 }
 
-// ReadRaw reads [addr, addr+length) of a region straight from the panel.
 // Key presses a key (UDL K <keypad> <key>, as Wintex's on-line keypad does, always with keypad
 // 1 on the Elite 24). The panel answers with an ACK. Which key it was is never logged: a run of
 // digits is a user code.
@@ -277,6 +281,8 @@ func (m *Memory) Test(ctx context.Context, sub, arg byte) error {
 	return nil
 }
 
+// ReadRaw reads [addr, addr+length) of a region straight from the panel, in MaxChunk requests.
+// Config reads fill the cache.
 func (m *Memory) ReadRaw(ctx context.Context, p link.Priority, r udl.Region, addr, length int) ([]byte, error) {
 	start := time.Now()
 	out := make([]byte, 0, length)
@@ -308,53 +314,124 @@ func (m *Memory) ReadRaw(ctx context.Context, p link.Priority, r udl.Region, add
 	return out, nil
 }
 
-// Read reads config memory, using cached blocks younger than maxAge (0: always fresh).
-func (m *Memory) Read(ctx context.Context, p link.Priority, addr, length int, maxAge time.Duration) ([]byte, error) {
-	if addr < 0 || length < 0 || addr+length > udl.MaxConfigSize {
-		return nil, fmt.Errorf("read %#x+%d is outside config memory", addr, length)
-	}
-	if length == 0 {
-		return []byte{}, nil
-	}
-	// What's returned comes from the blocks as read here (cached or fresh), never from the cache
-	// afterwards: another read may have filled it meanwhile.
-	out := make([]byte, length)
-	put := func(from int, data []byte) { // data read at from
-		lo, hi := max(from, addr), min(from+len(data), addr+length)
-		copy(out[lo-addr:], data[lo-from:hi-from])
-	}
-	first, last := addr/block, (addr+length-1)/block
-	for b := first; b <= last; {
-		if data := m.cached(b, maxAge); data != nil {
-			put(b*block, data)
-			b++
-			continue
-		}
-		end := b
-		for end+1 <= last && m.cached(end+1, maxAge) == nil {
-			end++
-		}
-		data, err := m.ReadRaw(ctx, p, udl.Config, b*block, (end-b+1)*block)
-		if err != nil {
-			return nil, err
-		}
-		put(b*block, data)
-		b = end + 1
-	}
-	return out, nil
+// Span is [Lo, Hi) of config memory.
+type Span struct{ Lo, Hi int }
+
+// AnyAge, as a read's maxAge, takes any cached block, however old, even one from before the last
+// Invalidate: only blocks never read go to the panel. For showing settings at once while they're
+// read again behind them (ReadInfo says how old they are); never for deciding a write or a code.
+const AnyAge = time.Duration(math.MaxInt64)
+
+// Gap: wanted bytes closer together than this are read in one request, the bytes between them
+// included. Each UDL request costs about 70 ms on top of its bytes (the live panel, 2026-12-20:
+// 1 byte took ~90 ms, 240 bytes ~210 ms, of which ~145 ms is the bytes at 19200 baud 8N2, about
+// 1.75 bytes a millisecond), so reading through fewer than ~120 bytes is quicker than skipping them.
+const Gap = 128
+
+// ReadInfo is how fresh a read's bytes are.
+type ReadInfo struct {
+	// Oldest is when the read that fetched the oldest block used started (zero for no bytes).
+	Oldest time.Time
+	// Invalidated: some bytes are from before the last Invalidate (only with AnyAge).
+	Invalidated bool
 }
 
-// cached is a copy of block b, if the cache holds it fetched less than maxAge ago; nil if not.
-func (m *Memory) cached(b int, maxAge time.Duration) []byte {
-	if maxAge <= 0 {
-		return nil
+// Read reads config memory, using cached blocks younger than maxAge (0: always fresh).
+func (m *Memory) Read(ctx context.Context, p link.Priority, addr, length int, maxAge time.Duration) ([]byte, error) {
+	out, _, err := m.ReadSpans(ctx, p, []Span{{addr, addr + length}}, maxAge)
+	if err != nil {
+		return nil, err
 	}
+	return out[0], nil
+}
+
+// ReadSpans reads several ranges of config memory: blocks cached less than maxAge ago (0: none;
+// AnyAge: any) from the cache, the rest from the panel, merged into as few requests as Gap
+// allows. It returns each span's bytes, and how fresh they are.
+func (m *Memory) ReadSpans(ctx context.Context, p link.Priority, spans []Span, maxAge time.Duration) ([][]byte, ReadInfo, error) {
+	outs := make([][]byte, len(spans))
+	for i, s := range spans {
+		if s.Lo < 0 || s.Hi < s.Lo || s.Hi > udl.MaxConfigSize {
+			return nil, ReadInfo{}, fmt.Errorf("read %#x-%#x is outside config memory", s.Lo, s.Hi)
+		}
+		outs[i] = make([]byte, s.Hi-s.Lo)
+	}
+	// What's returned comes from the blocks as read here (cached or fresh), never from the cache
+	// afterwards: another read or an Invalidate may change it meanwhile.
+	put := func(from int, data []byte) { // data read at from
+		for i, s := range spans {
+			if lo, hi := max(from, s.Lo), min(from+len(data), s.Hi); lo < hi {
+				copy(outs[i][lo-s.Lo:], data[lo-from:hi-from])
+			}
+		}
+	}
+	var info ReadInfo
+	var missing []int
 	m.cacheMu.Lock()
-	defer m.cacheMu.Unlock()
-	if b >= len(m.fetched) || m.fetched[b].IsZero() || time.Since(m.fetched[b]) >= maxAge {
-		return nil
+	for _, b := range blocksOf(spans) {
+		at, ok := m.usable(b, maxAge)
+		if !ok {
+			missing = append(missing, b)
+			continue
+		}
+		put(b*block, m.cache[b*block:(b+1)*block])
+		if info.Oldest.IsZero() || at.Before(info.Oldest) {
+			info.Oldest = at
+		}
+		info.Invalidated = info.Invalidated || at.Before(m.invalidated)
 	}
-	return append([]byte(nil), m.cache[b*block:(b+1)*block]...)
+	m.cacheMu.Unlock()
+	for _, run := range runs(missing) {
+		start := time.Now()
+		data, err := m.ReadRaw(ctx, p, udl.Config, run.Lo, run.Hi-run.Lo)
+		if err != nil {
+			return nil, ReadInfo{}, err
+		}
+		put(run.Lo, data)
+		if info.Oldest.IsZero() || start.Before(info.Oldest) {
+			info.Oldest = start
+		}
+	}
+	return outs, info, nil
+}
+
+// blocksOf is every block the spans touch, in order, once each.
+func blocksOf(spans []Span) []int {
+	var bs []int
+	for _, s := range spans {
+		for b := s.Lo / block; b*block < s.Hi; b++ {
+			bs = append(bs, b)
+		}
+	}
+	slices.Sort(bs)
+	return slices.Compact(bs)
+}
+
+// runs merges sorted blocks into the ranges to read: blocks less than Gap apart share a request.
+func runs(blocks []int) []Span {
+	var out []Span
+	for _, b := range blocks {
+		lo := b * block
+		if n := len(out); n > 0 && lo-out[n-1].Hi < Gap {
+			out[n-1].Hi = lo + block
+			continue
+		}
+		out = append(out, Span{lo, lo + block})
+	}
+	return out
+}
+
+// usable reports whether block b may be served for a read with this maxAge, and when it was
+// fetched. The caller holds cacheMu.
+func (m *Memory) usable(b int, maxAge time.Duration) (time.Time, bool) {
+	if maxAge <= 0 || b >= len(m.fetched) || m.fetched[b].IsZero() {
+		return time.Time{}, false
+	}
+	at := m.fetched[b]
+	if maxAge == AnyAge {
+		return at, true
+	}
+	return at, !at.Before(m.invalidated) && time.Since(at) < maxAge
 }
 
 // store caches data from a read of addr that started at start. Only whole blocks count as
@@ -368,31 +445,69 @@ func (m *Memory) store(addr int, data []byte, start time.Time) {
 	if addr < 0 || addr+len(data) > udl.MaxConfigSize || start.Before(m.invalidated) {
 		return
 	}
-	if end := addr + len(data); end > len(m.cache) {
+	m.put(addr, data, start, nil)
+}
+
+// put copies data, read at addr, into the cache as fetched at at, growing it as needed; blocks
+// filled later than at, and those overlapping skip, are left alone. The caller holds cacheMu.
+func (m *Memory) put(addr int, data []byte, at time.Time, skip [][2]int) {
+	end := addr + len(data)
+	if end > len(m.cache) {
 		// Grow to whole blocks, so a model's cache is its config size (32 KB for most panels).
 		n := (end + block - 1) / block
 		m.cache = append(m.cache, make([]byte, n*block-len(m.cache))...)
 		m.fetched = append(m.fetched, make([]time.Time, n-len(m.fetched))...)
 	}
-	end := addr + len(data)
+blocks:
 	for b := addr / block; b*block < end; b++ {
-		if m.fetched[b].After(start) {
+		if m.fetched[b].After(at) {
 			continue // filled by a later read
 		}
 		lo, hi := max(b*block, addr), min((b+1)*block, end)
+		for _, s := range skip {
+			if s[0] < (b+1)*block && b*block < s[1] {
+				continue blocks
+			}
+		}
 		copy(m.cache[lo:hi], data[lo-addr:hi-addr])
 		if lo == b*block && hi == (b+1)*block {
-			m.fetched[b] = start
+			m.fetched[b] = at
 		}
 	}
 }
 
-// Invalidate drops the cache: after a write, or a change at the keypad.
+// Invalidate marks the whole cache stale, after a write or a change at the keypad: a read with a
+// maxAge goes back to the panel, while one with AnyAge still gets the old bytes (and is told so).
 func (m *Memory) Invalidate() {
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
-	clear(m.fetched)
 	m.invalidated = time.Now()
+}
+
+// drop forgets [addr, addr+n): even AnyAge reads go to the panel for it.
+func (m *Memory) drop(addr, n int) {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	for b := addr / block; b*block < addr+n && b < len(m.fetched); b++ {
+		m.fetched[b] = time.Time{}
+	}
+}
+
+// Seed fills blocks never read with data from config memory as it was at at (the latest
+// snapshot's, at startup), leaving out blocks that overlap skip (secrets and other masked
+// ranges, which a snapshot holds as zeros). Seeded bytes count as stale: only AnyAge reads use
+// them, until they're read again.
+func (m *Memory) Seed(data []byte, at time.Time, skip [][2]int) {
+	if len(data) > udl.MaxConfigSize {
+		data = data[:udl.MaxConfigSize]
+	}
+	data = data[:len(data)/block*block]
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	if !at.Before(m.invalidated) {
+		m.invalidated = at.Add(time.Nanosecond)
+	}
+	m.put(0, data, at, skip)
 }
 
 // LiveWritable are the only live (RAM) addresses the service writes, with their length: control
@@ -424,9 +539,14 @@ func (m *Memory) WriteLive(ctx context.Context, addr int, data []byte) error {
 	return nil
 }
 
-// Write writes config memory. Callers check what's there first (see package api).
+// Write writes config memory. Callers check what's there first (see package api). Afterwards
+// the written bytes are forgotten and the rest of the cache is stale: the panel may change more
+// than the bytes written.
 func (m *Memory) Write(ctx context.Context, addr int, data []byte) error {
-	defer m.Invalidate()
+	defer func() {
+		m.Invalidate()
+		m.drop(addr, len(data))
+	}()
 	for _, c := range udl.Chunks(addr, len(data), udl.MaxChunk) {
 		l, err := m.acquire(ctx)
 		if err != nil {

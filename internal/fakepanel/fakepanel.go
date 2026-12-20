@@ -145,6 +145,9 @@ type Panel struct {
 
 	Received    []int // Connect commands, in order
 	UDLLogins   int
+	ConfigReads int // UDL config reads (O) answered
+	// SlowUDL answers UDL as slowly as the live panel: about 70 ms, then each byte at 19200 baud 8N2.
+	SlowUDL     bool
 	Keys        []byte // UDL keypresses, in order
 	KeyPads     []byte // the keypad number sent with each
 	ConnectKeys []byte // Connect keypresses, in order
@@ -798,9 +801,14 @@ func (p *Panel) Screen() []byte {
 
 func (p *Panel) onUDL(conn net.Conn, body []byte) {
 	reply := func(b ...byte) {
-		if !p.loseReply(body[0]) {
-			conn.Write(udl.Frame(b))
+		if p.loseReply(body[0]) {
+			return
 		}
+		frame := udl.Frame(b)
+		if p.SlowUDL {
+			time.Sleep(70*time.Millisecond + time.Duration(len(frame))*time.Second*11/19200)
+		}
+		conn.Write(frame)
 	}
 	cmd, rest := body[0], body[1:]
 	switch {
@@ -869,6 +877,9 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 				wired = p.Screen()
 			}
 			copy(p.Live[WiredScreenAddr:WiredScreenAddr+32], wired)
+		}
+		if cmd == 'O' {
+			p.ConfigReads++
 		}
 		addr %= len(mem) // the real panel's memory repeats
 		if p.Interleave {

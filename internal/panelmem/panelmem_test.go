@@ -170,3 +170,67 @@ func TestLiveWritesOnlyTimerControl(t *testing.T) {
 		t.Errorf("live writes %v, 0x394D %02x", writes, held)
 	}
 }
+
+func configReads(p *fakepanel.Panel) (n int) {
+	p.Lock(func(p *fakepanel.Panel) { n = p.ConfigReads })
+	return n
+}
+
+// ReadSpans reads scattered ranges in as few requests as Gap allows, and serves them from the
+// cache afterwards; each span gets its own bytes.
+func TestReadSpansMergesNearbyRanges(t *testing.T) {
+	p, m := rig(t, fast, "udl123")
+	ctx := context.Background()
+	setMem(p, 0x100, []byte("AB"))
+	setMem(p, 0x140, []byte("CD")) // 0x3E bytes after the first: under Gap, one request
+	setMem(p, 0x900, []byte("EF")) // far off: a request of its own
+	spans := []panelmem.Span{{0x100, 0x102}, {0x140, 0x142}, {0x900, 0x902}}
+	before := configReads(p)
+	got, info, err := m.ReadSpans(ctx, link.Normal, spans, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got[0])+string(got[1])+string(got[2]) != "ABCDEF" {
+		t.Errorf("read %q", got)
+	}
+	if n := configReads(p) - before; n != 2 {
+		t.Errorf("%d requests, want 2", n)
+	}
+	if info.Oldest.IsZero() || info.Invalidated {
+		t.Errorf("info %+v", info)
+	}
+	before = configReads(p)
+	if _, _, err := m.ReadSpans(ctx, link.Normal, spans, time.Minute); err != nil || configReads(p) != before {
+		t.Errorf("a second read went to the panel (%v)", err)
+	}
+}
+
+// After Invalidate, an AnyAge read still gets the old bytes at once, and says they're from before
+// it; after a write, the written bytes are read again even then.
+func TestAnyAgeServesStaleButNotWrittenBytes(t *testing.T) {
+	p, m := rig(t, fast, "udl123")
+	ctx := context.Background()
+	setMem(p, zoneName, []byte("Front Door"))
+	setMem(p, 0x400, []byte("Garage    "))
+	spans := []panelmem.Span{{zoneName, zoneName + 10}, {0x400, 0x40A}}
+	if _, _, err := m.ReadSpans(ctx, link.Normal, spans, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	setMem(p, 0x400, []byte("Workshop  ")) // changed at the keypad
+	m.Invalidate()
+	before := configReads(p)
+	got, info, err := m.ReadSpans(ctx, link.Normal, spans, panelmem.AnyAge)
+	if err != nil || string(got[1]) != "Garage    " || !info.Invalidated || configReads(p) != before {
+		t.Errorf("AnyAge after Invalidate: %q %+v %v, %d requests", got, info, err, configReads(p)-before)
+	}
+	if err := m.Write(ctx, zoneName, []byte("Hall door ")); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err = m.ReadSpans(ctx, link.Normal, spans, panelmem.AnyAge)
+	if err != nil || string(got[0]) != "Hall door " || string(got[1]) != "Garage    " {
+		t.Errorf("AnyAge after a write: %q %v", got, err)
+	}
+	if b, _ := m.Read(ctx, link.Normal, 0x400, 10, time.Minute); string(b) != "Workshop  " {
+		t.Errorf("a maxAge read after Invalidate: %q", b)
+	}
+}

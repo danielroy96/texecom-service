@@ -35,7 +35,10 @@ So an arm never waits behind a backup. A reader goroutine separates the replies 
 
 Tested on an Elite 64, firmware V6.06.02, on 2026-12-03:
 
-- UDL reads take up to 248 bytes at a time; we use 240.
+- UDL reads take up to 248 bytes at a time (the frame's length is one byte); we use 240.
+- A UDL request costs about 70 ms on top of its bytes, which go at about 1.75 bytes a millisecond (19200 baud 8N2): through the gateway on 2026-12-20, a 1-byte read took about 90 ms and a 240-byte one about 210 ms. So many small requests cost more than reading through a gap: the cache (`internal/panelmem`) reads in one request any wanted bytes under 128 bytes apart.
+
+The config cache keeps what's been read in 16-byte blocks until the service stops. A write, or a change the panel logs, marks it stale rather than dropping it: reads that decide something go back to the panel, and the dashboard's `?stale=1` reads show the older bytes at once while the resource is read again behind them (`internal/api/configcache.go`). At startup it's filled from the latest snapshot, if it's of the same model and firmware, leaving out the secrets and the other ranges a snapshot masks; those bytes count as stale.
 - Config memory is 32 KB and repeats above 0x8000.
 - A UDL login can add a "Download Start" entry to the panel's log, though not every time: 3 of 7 test logins did, and the first live one from the gateway didn't. Why isn't known.
 
