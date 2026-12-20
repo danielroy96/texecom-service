@@ -82,10 +82,23 @@ func request(method, pattern string) (string, string, map[string]any) {
 	return method, path, body
 }
 
+// changing lists the Connect commands that change the panel or press its keys. Reads aren't
+// counted: the service keeps polling the panel (area flags, power) while a test runs.
+var changing = []int{
+	connect.CmdBypassZone, connect.CmdUnbypassZone, connect.CmdArmAreas, connect.CmdDisarmAreas,
+	connect.CmdResetAreas, connect.CmdKeyPress, connect.CmdSetLCDDisplay, connect.CmdSetPCOutputs,
+	connect.CmdSetDateTime,
+}
+
 // panelState is everything a request could have changed on the fake panel.
-func panelState(r *rig) (received, keys, connectKeys int, mem []byte) {
+func panelState(r *rig) (changes, keys, connectKeys int, mem []byte) {
 	r.panel.Lock(func(p *fakepanel.Panel) {
-		received, keys, connectKeys, mem = len(p.Received), len(p.Keys), len(p.ConnectKeys), slices.Clone(p.Mem)
+		for _, c := range p.Received {
+			if slices.Contains(changing, c) {
+				changes++
+			}
+		}
+		keys, connectKeys, mem = len(p.Keys), len(p.ConnectKeys), slices.Clone(p.Mem)
 	})
 	return
 }
@@ -119,7 +132,7 @@ func TestChangesNeedAHomeAssistantAdmin(t *testing.T) {
 	}
 	rec1, keys1, ck1, mem1 := panelState(r)
 	if rec1 != rec0 || keys1 != keys0 || ck1 != ck0 || !bytes.Equal(mem0, mem1) {
-		t.Errorf("a refused request reached the panel: commands %d→%d, keys %d→%d, connect keys %d→%d, memory changed %v",
+		t.Errorf("a refused request reached the panel: changing commands %d→%d, keys %d→%d, connect keys %d→%d, memory changed %v",
 			rec0, rec1, keys0, keys1, ck0, ck1, !bytes.Equal(mem0, mem1))
 	}
 	// The expired and malformed tokens never reached Home Assistant: only the guest's was asked
