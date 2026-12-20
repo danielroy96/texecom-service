@@ -14,12 +14,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/api"
 	"github.com/danielroy96/texecom-service/internal/codeguard"
 	"github.com/danielroy96/texecom-service/internal/config"
+	"github.com/danielroy96/texecom-service/internal/haauth"
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/mqttclient"
 	"github.com/danielroy96/texecom-service/internal/panel"
@@ -86,6 +88,24 @@ func main() {
 		mem := panelmem.New(svc, sec.UDLPassword, panelmem.DefaultTiming())
 		srv := api.New(svc, mem, sec.GatewayToken, cfg.Gateway)
 		srv.Guard = codeguard.New(guardOptions("app", cfg.DataDir, svc))
+		srv.UserGuards = codeguard.NewSet(guardOptions("app", cfg.DataDir, svc), func(id string) string {
+			if cfg.DataDir == "" {
+				return ""
+			}
+			return filepath.Join(cfg.DataDir, "codeguard-app-user-"+safeName(id)+".json")
+		})
+		srv.OnLockout = svc.CodeLockout
+		if ha := cfg.Gateway.HomeAssistant; ha.URL != "" {
+			users, err := haauth.New(haauth.Defaults(ha.URL, ha.Users))
+			if err != nil {
+				slog.Error("gateway.home_assistant", "err", err)
+				os.Exit(1)
+			}
+			srv.Users = users
+			slog.Info("gateway: changes need a Home Assistant admin's sign-in", "home_assistant", ha.URL, "users", ha.Users)
+		} else {
+			slog.Warn("gateway.home_assistant not set: the gateway token alone can change the panel. Set it so every change needs a Home Assistant admin's own sign-in")
+		}
 		srv.Location, _ = time.LoadLocation(cfg.PanelTimeZone) // checked by config.Parse
 		if cfg.Gateway.Clock {
 			svc.SetClock = func(ctx context.Context) error { _, err := srv.SetClock(ctx); return err }
@@ -146,6 +166,16 @@ const MinTokenLength = 32
 
 // guardOptions is a code guard for one source of codes, kept in data_dir (when set) so a restart
 // doesn't wipe the count, and reporting lockouts to Home Assistant and the app.
+// safeName keeps a Home Assistant user ID to letters and digits, for a file name.
+func safeName(id string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, id)
+}
+
 func guardOptions(name, dataDir string, svc *panel.Service) codeguard.Options {
 	path := ""
 	if dataDir != "" {

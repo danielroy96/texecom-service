@@ -347,7 +347,7 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	if seconds < 5 || seconds > def.Max {
 		return httpError{http.StatusBadRequest, fmt.Sprintf("seconds must be 5 to %d", def.Max), nil}
 	}
-	by := who(body.By)
+	by := who(r, body.By)
 	s.testMu.Lock()
 	busy := s.testRun != nil
 	s.testMu.Unlock()
@@ -644,7 +644,7 @@ func (s *Server) stopTest(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusConflict, "no test is running", map[string]any{"code": CodeNotRunning}}
 	}
 	select {
-	case tr.stop <- who(body.By):
+	case tr.stop <- who(r, body.By):
 	default:
 	}
 	select {

@@ -95,7 +95,7 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 	}
 	for deadline := time.Now().Add(ChimeWait); ; {
 		if now, err := s.readChime(ctx, link.High); err == nil && now[n] == *body.On {
-			s.log.Info("chime changed from the app", "area", n, "on", *body.On, "by", who(body.By))
+			s.log.Info("chime changed from the app", "area", n, "on", *body.On, "by", who(r, body.By))
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "area": n, "on": *body.On, "changed": true})
 			return nil
 		}

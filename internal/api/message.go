@@ -105,10 +105,10 @@ func (s *Server) keypadMessage(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := map[string]any{"ok": true, "sent": lines, "screen": nil}
 	if body.Clear {
-		s.log.Info("keypad message cleared", "by", who(body.By))
+		s.log.Info("keypad message cleared", "by", who(r, body.By))
 		out["sent"] = nil
 	} else {
-		s.log.Info("keypad message shown", "text", string(payload), "by", who(body.By))
+		s.log.Info("keypad message shown", "text", string(payload), "by", who(r, body.By))
 	}
 	if s.display != nil {
 		s.display.Poke()

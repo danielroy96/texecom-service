@@ -120,3 +120,27 @@ func TestLockoutsAreReported(t *testing.T) {
 		t.Fatal("no lockout reported")
 	}
 }
+
+func TestSetKeepsAGuardPerPerson(t *testing.T) {
+	dir := t.TempDir()
+	s := NewSet(Defaults("app", ""), func(id string) string { return filepath.Join(dir, "codeguard-app-"+id+".json") })
+	dan, other := s.For("dan"), s.For("other")
+	if s.For("dan") != dan {
+		t.Fatal("a second guard for the same person")
+	}
+	wrong := func() (bool, error) { return false, nil }
+	for range 3 {
+		dan.Check(wrong)
+	}
+	if dan.Wait() == 0 {
+		t.Fatal("Dan's guard isn't locked")
+	}
+	if other.Wait() != 0 {
+		t.Fatal("someone else's guard is locked")
+	}
+	// Kept across a restart.
+	again := NewSet(Defaults("app", ""), func(id string) string { return filepath.Join(dir, "codeguard-app-"+id+".json") })
+	if again.For("dan").Wait() == 0 {
+		t.Fatal("Dan's lockout was forgotten")
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
+	"github.com/danielroy96/texecom-service/internal/haauth"
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/panel"
@@ -35,6 +36,9 @@ type rig struct {
 	keeper *history.Keeper
 	url    string
 	broker *testutil.Broker
+	srv    *api.Server
+	// haToken, when set, goes with every request as the signed-in Home Assistant user's token.
+	haToken string
 }
 
 // rigDataDir, when set, is the data_dir of the next rig with history (startWith): a test can leave
@@ -89,6 +93,13 @@ gateway:
 	if cfg.Gateway.Clock { // as main does
 		svc.SetClock = func(ctx context.Context) error { _, err := srv.SetClock(ctx); return err }
 	}
+	if ha := cfg.Gateway.HomeAssistant; ha.URL != "" { // as main does
+		users, err := haauth.New(haauth.Defaults(ha.URL, ha.Users))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.Users = users
+	}
 	srv.KeepAlive = 100 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	var keeper *history.Keeper
@@ -126,7 +137,7 @@ gateway:
 		}
 	})
 	testutil.Eventually(t, 5*time.Second, "session", svc.Alive)
-	return &rig{p, svc, mem, keeper, ts.URL, broker}
+	return &rig{panel: p, svc: svc, mem: mem, keeper: keeper, url: ts.URL, broker: broker, srv: srv}
 }
 
 func (r *rig) call(t *testing.T, method, path string, body any, tok string) (int, map[string]any) {
@@ -141,6 +152,9 @@ func (r *rig) call(t *testing.T, method, path string, body any, tok string) (int
 	req, _ := http.NewRequest(method, r.url+path, rd)
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if r.haToken != "" {
+		req.Header.Set(api.UserTokenHeader, r.haToken)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

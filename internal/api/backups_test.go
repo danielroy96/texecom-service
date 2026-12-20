@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danielroy96/texecom-service/internal/api"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
 	"github.com/danielroy96/texecom-service/internal/testutil"
 	"github.com/danielroy96/texecom-service/internal/wintex"
@@ -20,6 +21,9 @@ func (r *rig) post(t *testing.T, path string, body []byte) (int, map[string]any)
 	t.Helper()
 	req, _ := http.NewRequest("POST", r.url+path, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
+	if r.haToken != "" {
+		req.Header.Set(api.UserTokenHeader, r.haToken)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

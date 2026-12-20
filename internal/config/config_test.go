@@ -67,3 +67,21 @@ func TestMQTTTLS(t *testing.T) {
 		t.Error("accepted ca_file without tls")
 	}
 }
+
+func TestGatewayHomeAssistant(t *testing.T) {
+	c, err := Parse([]byte("bridge: {host: h, port: 1}\ngateway: {home_assistant: {url: 'http://192.168.0.11', users: [Dan]}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Gateway.HomeAssistant.URL != "http://192.168.0.11" || len(c.Gateway.HomeAssistant.Users) != 1 {
+		t.Errorf("got %+v", c.Gateway.HomeAssistant)
+	}
+	for _, bad := range []string{
+		"bridge: {host: h, port: 1}\ngateway: {home_assistant: {url: '192.168.0.11'}}",
+		"bridge: {host: h, port: 1}\ngateway: {home_assistant: {users: [Dan]}}",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

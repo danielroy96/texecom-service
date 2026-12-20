@@ -20,7 +20,7 @@ Secrets come from the environment only, never from the config file.
 |---|---|
 | `UDL_PASSWORD` | The panel's UDL password (the one Wintex uses). Needed to read and change settings. |
 | `MQTT_PASSWORD` | The MQTT broker password for `mqtt.username`. |
-| `GATEWAY_TOKEN` | Turns the gateway API on; every request needs it as a bearer token. At least 32 random characters (`openssl rand -hex 32`), or the service warns. Unset: no gateway. |
+| `GATEWAY_TOKEN` | Turns the gateway API on; every request needs it as a bearer token. At least 32 random characters (`openssl rand -hex 32`), or the service warns. Unset: no gateway. With `gateway.home_assistant` set, changes also need a Home Assistant admin's own sign-in. |
 | `ESPHOME_API_KEY` | The bridge's `api.encryption.key` (base64), for `bridge.transport: esphome_api`. |
 | `ALARM_CODE` | A panel user code, for disarming from Home Assistant. Unset: Home Assistant can't disarm. |
 | `CONFIG` | Where the config file is. Default `/config/config.yml`. |
@@ -54,6 +54,13 @@ Everything that changes the panel is off until you turn it on, one switch at a t
 | `chime` | Turn chime on and off per area. |
 | `tests` | Run the panel's own tests: bell, strobe, speaker, outputs. The bell is loud. |
 | `codes` | Set or clear users' codes, write only. Needs `writes`. |
+
+`home_assistant` makes every change need a person's own Home Assistant sign-in as well as the
+gateway token ([api.md](api.md#whos-asking)): `url` is Home Assistant as the service reaches it
+(`http://homeassistant.local:8123`), and `users` optionally names the only Home Assistant users
+(by name or user ID) who may change the panel; empty, any admin may. Set it whenever the gateway
+token sits on a machine you trust less than the alarm: without it, whoever has the token can
+change the panel. Unset, the service warns at startup.
 
 `protected` lists config address ranges that are never read out or written (the UDL password and
 the code tables on an Elite 64, V6.06.02). Check them before using another model.

@@ -132,7 +132,7 @@ func (s *Server) setTimer(w http.ResponseWriter, r *http.Request) error {
 	if body.On == nil {
 		return httpError{http.StatusBadRequest, `say "on": true or false`, nil}
 	}
-	on, by := *body.On, who(body.By)
+	on, by := *body.On, who(r, body.By)
 	release, err := s.actions.try(r.Context(), "changing a timer", ActionWait)
 	if err != nil {
 		return err

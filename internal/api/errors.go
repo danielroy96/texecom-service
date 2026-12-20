@@ -33,4 +33,11 @@ const (
 	CodeNotStarted     = "not_started"  // the test didn't start; "run" says why
 	CodeConfirmRisk    = "confirm_risk" // a risky setting would change; "risks" names them. Send again with confirm_risk
 	CodeSnapshotDue    = "snapshot_due" // the panel changed since the latest snapshot and a new one is due: compare again shortly
+
+	// A change's Home Assistant sign-in (gateway.home_assistant, X-Home-Assistant-Token).
+	CodeSignInRequired    = "signin_required"    // no sign-in, or Home Assistant doesn't accept it (expired, signed out): sign in again
+	CodeNotAdmin          = "not_admin"          // the user isn't a Home Assistant admin
+	CodeNotAllowed        = "not_allowed"        // the user isn't one of gateway.home_assistant.users
+	CodeSignInPaused      = "signin_paused"      // too many rejected sign-ins lately; "retry_after" in seconds
+	CodeSignInUnavailable = "signin_unavailable" // Home Assistant couldn't be asked
 )
