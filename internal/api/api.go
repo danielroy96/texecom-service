@@ -1,6 +1,10 @@
 // Package api is the panel gateway: an HTTP API for texecom-dashboard.
 //
-// Every request except /healthz needs "Authorization: Bearer <GATEWAY_TOKEN>".
+// Every request except /healthz needs "Authorization: Bearer <GATEWAY_TOKEN>". With
+// gateway.home_assistant set, every request but a GET also needs the signed-in Home Assistant
+// user's own access token in X-Home-Assistant-Token: the service asks Home Assistant whose it is,
+// lets only admins (and gateway.home_assistant.users, if set) through, and takes who asked from
+// it, never from the body's "by" (signin.go).
 //
 //	GET   /healthz                  {"ok": true, "link": bool}
 //	GET   /v1/panel                 identity, link and UDL status, the memory map in use
@@ -74,6 +78,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/display"
+	"github.com/danielroy96/texecom-service/internal/haauth"
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/memmap"
@@ -143,12 +148,21 @@ type Server struct {
 	Activity *history.Activity
 	// ZoneNames are config.yml's zone names, which the service's fault names use.
 	ZoneNames map[int]string
+	// Users checks the Home Assistant sign-in that every change needs (gateway.home_assistant);
+	// nil: the gateway token is enough.
+	Users *haauth.Checker
+	// UserGuards count each signed-in person's own wrong codes, as well as Guard's count for
+	// everyone. New keeps them in memory; main keeps them in data_dir.
+	UserGuards *codeguard.Set
+	// OnLockout is told of a lockout a person's own guard starts that Guard didn't (Guard reports
+	// its own); nil: not reported.
+	OnLockout func(codeguard.Lockout)
 }
 
 func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server {
 	s := &Server{panel: p, mem: mem, token: token, gw: gw, actions: newActionLock(), wired: map[int]*display.Hub{},
 		log: slog.With("component", "api"), KeepAlive: 15 * time.Second, Location: time.UTC,
-		Guard: codeguard.New(codeguard.Defaults("app", ""))}
+		Guard: codeguard.New(codeguard.Defaults("app", "")), UserGuards: codeguard.NewSet(codeguard.Defaults("app", ""), nil)}
 	if l, ok := p.(display.Linker); ok {
 		addr := func() int {
 			if info, ok := p.Info(); ok {
@@ -205,6 +219,11 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 			w.Header().Set("Cache-Control", "no-store")
+			r, err := s.signIn(r)
+			if err != nil {
+				s.fail(w, err)
+				return
+			}
 			if err := h(w, r); err != nil {
 				s.fail(w, err)
 			}
@@ -567,6 +586,7 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request) error {
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
+	body.By, body.byID = who(r, body.By), whoID(r)
 	release, err := s.actions.try(r.Context(), "changing a setting", ActionWait)
 	if err != nil {
 		return err
@@ -592,6 +612,7 @@ type itemChange struct {
 	// ConfirmRisk accepts the risk of changing fields that carry one (memmap.Field.Risk).
 	ConfirmRisk bool   `json:"confirm_risk"`
 	group       string // the journal group (a restore's): set by the service, never by a request
+	byID        string // the signed-in Home Assistant user's ID: set by the service, never by a request
 }
 
 // checkWritable is what every config write needs first: writes on, and no area armed, arming, in
@@ -745,7 +766,7 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 				}
 			}
 			e, err := s.History.Writes.Add(history.Write{Resource: res.Key, Number: res.First + i, Fields: keys,
-				Address: addr, Old: fmt.Sprintf("%x", p.old), New: fmt.Sprintf("%x", p.data), By: who(body.By), Group: body.group})
+				Address: addr, Old: fmt.Sprintf("%x", p.old), New: fmt.Sprintf("%x", p.data), By: body.By, ByID: body.byID, Group: body.group})
 			if err != nil {
 				return nil, partWritten(httpError{http.StatusInternalServerError, "couldn't record the write, so it wasn't sent: " + err.Error(), nil}, written)
 			}
@@ -1235,7 +1256,7 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 	if err := s.checkIdle(ctx); err != nil {
 		return err
 	}
-	u, err := s.undoOne(ctx, h, e, who(body.By))
+	u, err := s.undoOne(ctx, h, e, who(r, body.By), whoID(r))
 	if err != nil {
 		return err
 	}
@@ -1296,7 +1317,7 @@ func (s *Server) undoGroup(w http.ResponseWriter, r *http.Request) error {
 	}
 	done := []int64{}
 	for n, e := range todo {
-		if _, err := s.undoOne(ctx, h, e, who(body.By)); err != nil {
+		if _, err := s.undoOne(ctx, h, e, who(r, body.By), whoID(r)); err != nil {
 			return stoppedAt(err, n, []map[string]any{{"undone": done}})
 		}
 		done = append(done, e.ID)
@@ -1357,7 +1378,7 @@ func (s *Server) checkIdle(ctx context.Context) error {
 
 // undoOne puts one write's old bytes back, if the panel still holds what it sent. Hold the action
 // lock, after canUndo and checkIdle.
-func (s *Server) undoOne(ctx context.Context, h *history.Keeper, e history.Write, by string) (history.Write, error) {
+func (s *Server) undoOne(ctx context.Context, h *history.Keeper, e history.Write, by, byID string) (history.Write, error) {
 	old, _ := hex.DecodeString(e.Old)
 	sent, _ := hex.DecodeString(e.New)
 	current, err := s.mem.Read(ctx, link.High, e.Address, len(old), 0)
@@ -1369,11 +1390,11 @@ func (s *Server) undoOne(ctx context.Context, h *history.Keeper, e history.Write
 			map[string]any{"code": CodeChangedSince, "current": fmt.Sprintf("%x", current)}}
 	}
 	u, err := h.Writes.Add(history.Write{Resource: e.Resource, Number: e.Number, Fields: e.Fields,
-		Address: e.Address, Old: e.New, New: e.Old, By: by, UndoOf: e.ID})
+		Address: e.Address, Old: e.New, New: e.Old, By: by, ByID: byID, UndoOf: e.ID})
 	if err != nil {
 		return history.Write{}, httpError{http.StatusInternalServerError, "couldn't record the undo, so it wasn't sent: " + err.Error(), nil}
 	}
-	s.log.Info("undoing a write", "id", e.ID, "as", u.ID, "resource", e.Resource, "number", e.Number, "by", u.By)
+	s.log.Info("undoing a write", "id", e.ID, "as", u.ID, "resource", e.Resource, "number", e.Number, "by", u.By, "by_id", u.ByID)
 	if err := s.sendWrite(ctx, e.Address, old, u.ID, fmt.Sprintf("the panel didn't keep the undo at %#06x", e.Address)); err != nil {
 		return history.Write{}, err
 	}

@@ -171,14 +171,14 @@ func (s *Server) setPCOutput(w http.ResponseWriter, r *http.Request) error {
 	if body.On == nil {
 		return httpError{http.StatusBadRequest, `say "on": true or false`, nil}
 	}
-	on, by := *body.On, who(body.By)
+	on, by := *body.On, who(r, body.By)
 	release, err := s.actions.try(r.Context(), "switching an output", ActionWait)
 	if err != nil {
 		return err
 	}
 	defer release()
 	ctx := r.Context()
-	s.panel.NoteCommand(panel.Sent{Action: panel.SentOutput, By: sender(body.By, "")})
+	s.panel.NoteCommand(panel.Sent{Action: panel.SentOutput, By: sender(r, body.By, "")})
 	acked, err := s.panel.SetPCOutput(ctx, n, on)
 	if err != nil {
 		return httpError{http.StatusServiceUnavailable, "couldn't send the command: " + err.Error(), nil}

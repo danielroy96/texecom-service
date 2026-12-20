@@ -63,8 +63,8 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 		if !codeFormat.MatchString(body.Code) {
 			return httpError{http.StatusBadRequest, "a code is 4 to 6 digits", nil}
 		}
-		by := who(body.By)
-		if wait := s.Guard.Wait(); wait > 0 {
+		by := who(r, body.By)
+		if wait := s.codeWait(r); wait > 0 {
 			return lockedOut(wait)
 		}
 		release, err := s.actions.try(r.Context(), "omitting a zone", ActionWait)
@@ -111,7 +111,7 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 		if !omit && !st.Bypassed() {
 			return httpError{http.StatusConflict, "the zone isn't omitted", map[string]any{"code": CodeNotOmitted}}
 		}
-		user, err := s.guardedCode("that code can't "+verb+" this zone", func() (codeUser, error) {
+		user, err := s.guardedCode(r, "that code can't "+verb+" this zone", func() (codeUser, error) {
 			return s.checkCode(ctx, body.Code, areas, s.rules().Omitting, verb)
 		}, func() { s.log.Warn(verb+" from the app refused: code not accepted", "zone", z, "by", by) })
 		if err != nil {
@@ -123,7 +123,7 @@ func (s *Server) omitZone(omit bool) func(http.ResponseWriter, *http.Request) er
 			cmd = connect.CmdUnbypassZone
 		}
 		s.panel.NoteCommand(panel.Sent{Action: map[bool]string{true: panel.SentOmit, false: panel.SentReinstate}[omit],
-			Areas: d.Areas, Zone: z, By: sender(body.By, user.name)})
+			Areas: d.Areas, Zone: z, By: sender(r, body.By, user.name)})
 		acked, err := s.panel.ZoneCommand(ctx, cmd, z)
 		if err != nil {
 			return httpError{http.StatusServiceUnavailable, "couldn't send the command: " + err.Error(), nil}

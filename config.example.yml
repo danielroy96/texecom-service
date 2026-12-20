@@ -80,6 +80,13 @@ gateway:
   # code is never read back out, logged or kept. Needs writes too, and the code of a panel user
   # with Setup Users who has the user's areas, as at the keypad. Never the engineer or master code.
   codes: false
+  # Every change through the gateway (anything but a GET) needs the signed-in person's own Home
+  # Assistant access token as well as GATEWAY_TOKEN, checked with Home Assistant at this URL: only
+  # admins, and only these users when any are listed (names or user IDs). Who did what then comes
+  # from Home Assistant. Unset, GATEWAY_TOKEN alone can change the panel.
+  # home_assistant:
+  #   url: http://homeassistant.local:8123
+  #   users: [Dan]
   # [start, end) config addresses never read out or written. These are for a Premier Elite 64,
   # V6.06.02; other panels differ.
   protected:

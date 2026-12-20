@@ -74,8 +74,8 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	if !codeFormat.MatchString(body.Authority) {
 		return httpError{http.StatusBadRequest, `"authority" is the code of a user with Setup Users: 4 to 6 digits`, nil}
 	}
-	code, by := *body.Code, who(body.By)
-	if wait := s.Guard.Wait(); wait > 0 {
+	code, by := *body.Code, who(r, body.By)
+	if wait := s.codeWait(r); wait > 0 {
 		return lockedOut(wait)
 	}
 
@@ -97,7 +97,7 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	areas, _ := areasField.Decode(raw).([]int)
-	authority, err := s.guardedCode("that code can't set up this user (it needs Setup Users and the user's areas)", func() (codeUser, error) {
+	authority, err := s.guardedCode(r, "that code can't set up this user (it needs Setup Users and the user's areas)", func() (codeUser, error) {
 		return s.checkCode(ctx, body.Authority, areas, s.rules().SetupUsers, "set a code")
 	}, func() {
 		s.log.Warn("setting a code from the app refused: authority code not accepted", "user", n, "by", by)
@@ -144,7 +144,7 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	var journalID int64
 	if s.History != nil && s.History.Writes != nil {
 		e, err := s.History.Writes.Add(history.Write{Resource: res.Key, Number: n, Fields: []string{"code"},
-			Address: addr, Secret: true, By: by})
+			Address: addr, Secret: true, By: by, ByID: whoID(r)})
 		if err != nil {
 			return httpError{http.StatusInternalServerError, "couldn't record the change, so it wasn't sent: " + err.Error(), nil}
 		}

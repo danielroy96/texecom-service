@@ -9,6 +9,9 @@
 //	ssh -L 8710:127.0.0.1:8710 you@your-server   (if the service runs elsewhere)
 //	GATEWAY_TOKEN=… go run ./cmd/memwatch -range live:0x1600-0x1700 -range config:0x5518-0x5640
 //
+// A gateway with gateway.home_assistant set needs a Home Assistant admin's access token for a raw
+// read too (it's a POST): set HA_TOKEN to a long-lived one.
+//
 // It only reads (POST /v1/raw/read), so secrets come back zeroed, as for any raw read. Every read
 // is a UDL request on the panel's 19200-baud line, which the alarm shares: watch a few hundred
 // bytes at a time, not the whole 64 KB, and keep -every at a second or more.
@@ -60,6 +63,7 @@ const maxRead = 1024
 
 type client struct {
 	url, token string
+	haToken    string // a Home Assistant admin's access token, for a gateway that checks sign-ins
 	http       *http.Client
 }
 
@@ -70,6 +74,9 @@ func (c *client) read(s span) ([]byte, error) {
 		body, _ := json.Marshal(map[string]any{"region": s.region, "address": at, "length": n})
 		req, _ := http.NewRequest("POST", c.url+"/v1/raw/read", bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+c.token)
+		if c.haToken != "" {
+			req.Header.Set("X-Home-Assistant-Token", c.haToken)
+		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := c.http.Do(req)
 		if err != nil {
@@ -119,11 +126,11 @@ func main() {
 	flag.Parse()
 	token := os.Getenv("GATEWAY_TOKEN")
 	if len(watch) == 0 || token == "" {
-		fmt.Fprintln(os.Stderr, "usage: GATEWAY_TOKEN=… memwatch -range live:0x1600-0x1700 [-range …]")
+		fmt.Fprintln(os.Stderr, "usage: GATEWAY_TOKEN=… [HA_TOKEN=…] memwatch -range live:0x1600-0x1700 [-range …]")
 		flag.PrintDefaults()
 		os.Exit(2)
 	}
-	c := &client{strings.TrimRight(*url, "/"), token, &http.Client{Timeout: 30 * time.Second}}
+	c := &client{strings.TrimRight(*url, "/"), token, os.Getenv("HA_TOKEN"), &http.Client{Timeout: 30 * time.Second}}
 
 	notes := make(chan string)
 	go func() {

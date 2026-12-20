@@ -39,7 +39,10 @@ func Defaults(name, path string) Options {
 
 // Lockout describes a lockout that has just started.
 type Lockout struct {
-	Name  string        `json:"source"`
+	Name string `json:"source"`
+	// User is the Home Assistant user whose own wrong codes started it, for a per-user lockout
+	// (Set); empty for a service-wide one.
+	User  string        `json:"user,omitempty"`
 	Count int           `json:"lockouts"` // lockouts in a row, this one included
 	For   time.Duration `json:"-"`
 	Until time.Time     `json:"until"`
@@ -54,6 +57,8 @@ type Result struct {
 	Locked  bool
 	Started bool
 	Wait    time.Duration
+	// Lockouts is how many lockouts in a row this one makes (Started only).
+	Lockouts int
 	// Left is how many more wrong codes start a lockout.
 	Left int
 }
@@ -148,7 +153,7 @@ func (g *Guard) Check(check func() (bool, error)) (Result, error) {
 	if g.opts.OnLockout != nil {
 		go g.opts.OnLockout(l)
 	}
-	return Result{Locked: true, Started: true, Wait: d}, nil
+	return Result{Locked: true, Started: true, Wait: d, Lockouts: g.state.Lockouts}, nil
 }
 
 // save keeps the count (under g.mu). A count that can't be saved is still kept in memory.
@@ -168,4 +173,40 @@ func (g *Guard) save() {
 	if err != nil {
 		g.log.Warn("couldn't keep the wrong-code count", "err", err)
 	}
+}
+
+// Set keeps a guard per person: the Home Assistant user who sent the codes. A person's guard
+// counts only their own wrong codes, and only their own right code clears it, so someone else's
+// right code doesn't wipe the slate for a token that's been guessing. It's used alongside the
+// service-wide guard, never instead of it.
+type Set struct {
+	mu     sync.Mutex
+	opts   Options
+	path   func(id string) string
+	guards map[string]*Guard
+}
+
+// NewSet makes a set of guards counting as opts does. path gives the file a person's count is
+// kept in (nil: memory only). The guards don't report lockouts themselves (OnLockout is
+// ignored): the caller knows whether the service-wide guard reported the same one.
+func NewSet(opts Options, path func(id string) string) *Set {
+	opts.OnLockout = nil
+	return &Set{opts: opts, path: path, guards: map[string]*Guard{}}
+}
+
+// For is the guard for the person with this ID.
+func (s *Set) For(id string) *Guard {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if g, ok := s.guards[id]; ok {
+		return g
+	}
+	o := s.opts
+	o.Path = ""
+	if s.path != nil {
+		o.Path = s.path(id)
+	}
+	g := New(o)
+	s.guards[id] = g
+	return g
 }

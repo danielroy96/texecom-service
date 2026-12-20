@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 	_ "time/tzdata" // the image has no zoneinfo
 
@@ -105,6 +106,12 @@ type Gateway struct {
 	// Config addresses never read out or written, as [start, end) pairs: the UDL password and
 	// user codes. The memory map's secret fields are protected as well.
 	Protected [][2]int `yaml:"protected"`
+	// HomeAssistant, with its URL set, makes every request that changes anything (every one but a
+	// GET) carry the signed-in Home Assistant user's own access token, which the service checks
+	// with Home Assistant: only an admin (and one of Users, if set) gets through, and the write
+	// journal and logs say who. The gateway token alone then can't change the panel. Unset, the
+	// gateway token is enough, as before, and the service warns at startup.
+	HomeAssistant GatewayHomeAssistant `yaml:"home_assistant"`
 }
 
 // Secrets come from the environment, never from config.yml.
@@ -122,6 +129,16 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	return Parse(data)
+}
+
+// GatewayHomeAssistant is where the gateway checks people's sign-ins.
+type GatewayHomeAssistant struct {
+	// URL is Home Assistant as this service reaches it, such as http://192.168.0.11 or
+	// http://homeassistant.local:8123.
+	URL string `yaml:"url"`
+	// Users, if any, are the only Home Assistant users (by name or user ID) who may change the
+	// panel through the gateway. Empty: every Home Assistant admin.
+	Users []string `yaml:"users"`
 }
 
 func Parse(data []byte) (*Config, error) {
@@ -189,6 +206,12 @@ func Parse(data []byte) (*Config, error) {
 		if r[0] >= r[1] {
 			return nil, fmt.Errorf("config: gateway.protected range %#x-%#x is empty", r[0], r[1])
 		}
+	}
+	if u := c.Gateway.HomeAssistant.URL; u != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return nil, fmt.Errorf("config: gateway.home_assistant.url %q: want http://… or https://…", u)
+	}
+	if len(c.Gateway.HomeAssistant.Users) > 0 && c.Gateway.HomeAssistant.URL == "" {
+		return nil, fmt.Errorf("config: gateway.home_assistant.users needs gateway.home_assistant.url")
 	}
 	return &c, nil
 }

@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/danielroy96/texecom-service/internal/codeguard"
 	"github.com/danielroy96/texecom-service/internal/connect"
+	"github.com/danielroy96/texecom-service/internal/haauth"
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/panel"
@@ -65,7 +67,7 @@ func (s *Server) armArea(w http.ResponseWriter, r *http.Request) error {
 	if _, ok := panel.ArmModes[body.Mode]; !ok {
 		return httpError{http.StatusBadRequest, "mode must be full, part1, part2 or part3", nil}
 	}
-	by := who(body.By)
+	by := who(r, body.By)
 	release, err := s.actions.try(r.Context(), "setting an area", ActionWait)
 	if err != nil {
 		return err
@@ -91,7 +93,7 @@ func (s *Server) armArea(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusConflict, "zones are open that this arm would include",
 			map[string]any{"code": CodeZonesOpen, "zones": blocking}}
 	}
-	s.panel.NoteCommand(panel.Sent{Action: panel.SentArm, Areas: panel.AreaBit(n), By: sender(body.By, "")})
+	s.panel.NoteCommand(panel.Sent{Action: panel.SentArm, Areas: panel.AreaBit(n), By: sender(r, body.By, "")})
 	ok, err := s.panel.ArmArea(ctx, n, body.Mode, by)
 	if err != nil {
 		return err
@@ -127,8 +129,8 @@ func (s *Server) disarmArea(w http.ResponseWriter, r *http.Request) error {
 	if !codeFormat.MatchString(body.Code) {
 		return httpError{http.StatusBadRequest, "a code is 4 to 6 digits", nil}
 	}
-	by := who(body.By)
-	if wait := s.Guard.Wait(); wait > 0 {
+	by := who(r, body.By)
+	if wait := s.codeWait(r); wait > 0 {
 		return lockedOut(wait)
 	}
 	release, err := s.actions.try(r.Context(), "unsetting an area", ActionWait)
@@ -144,13 +146,13 @@ func (s *Server) disarmArea(w http.ResponseWriter, r *http.Request) error {
 	if flags.State(n) == "disarmed" && !flags.Has(connect.FlagAlarm, n) {
 		return httpError{http.StatusConflict, "the area is already unset", map[string]any{"code": CodeNotSet}}
 	}
-	user, err := s.guardedCode("that code isn't accepted for this area", func() (codeUser, error) {
+	user, err := s.guardedCode(r, "that code isn't accepted for this area", func() (codeUser, error) {
 		return s.checkCode(ctx, body.Code, []int{n}, s.rules().Disarming, "disarm")
 	}, func() { s.log.Warn("disarm from the app refused: code not accepted", "area", n, "by", by) })
 	if err != nil {
 		return err
 	}
-	s.panel.NoteCommand(panel.Sent{Action: panel.SentDisarm, Areas: panel.AreaBit(n), By: sender(body.By, user.name)})
+	s.panel.NoteCommand(panel.Sent{Action: panel.SentDisarm, Areas: panel.AreaBit(n), By: sender(r, body.By, user.name)})
 	ok, err := s.panel.DisarmArea(ctx, n, user.name+" (app)")
 	if err != nil {
 		return err
@@ -161,29 +163,6 @@ func (s *Server) disarmArea(w http.ResponseWriter, r *http.Request) error {
 	s.log.Info("area unset from the app", "area", n, "user", user.number, "user_name", user.name, "by", by)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "area": n, "user": user.name})
 	return nil
-}
-
-// who is the name the app passes (its signed-in Home Assistant user), tidied for the log.
-func who(by string) string {
-	if len(by) > 64 {
-		by = by[:64]
-	}
-	if by == "" {
-		return "the app"
-	}
-	return by
-}
-
-// sender is who asked for a command, for the log's app_user: the user signed in to the app (the
-// `by` it passes), else for a command that took a panel code that code's user, else "".
-func sender(by, codeUser string) string {
-	if len(by) > 64 {
-		by = by[:64]
-	}
-	if by == "" {
-		return codeUser
-	}
-	return by
 }
 
 // openZone is a zone that's open (or in tamper) when an area is about to be set.
@@ -426,35 +405,92 @@ func (s *Server) primeCodes() {
 }
 
 // guardedCode checks a code through the Guard, which counts wrong ones and locks codes out after
-// too many, one check at a time. check returns errWrongCode for a code that isn't accepted, and
-// logWrong notes a refusal. The error is what to answer with.
-func (s *Server) guardedCode(refused string, check func() (codeUser, error), logWrong func()) (codeUser, error) {
+// too many, one check at a time; and, for a signed-in person, through their own guard as well
+// (userGuard), so a lockout someone earns isn't cleared by someone else's right code. check
+// returns errWrongCode for a code that isn't accepted, and logWrong notes a refusal. The error is
+// what to answer with.
+func (s *Server) guardedCode(r *http.Request, refused string, check func() (codeUser, error), logWrong func()) (codeUser, error) {
 	var user codeUser
-	res, err := s.Guard.Check(func() (bool, error) {
-		u, err := check()
-		if errors.Is(err, errWrongCode) {
-			return false, nil
-		}
+	var service codeguard.Result
+	errServiceLocked := errors.New("codes are locked out")
+	// The service-wide check; run inside the person's guard, when there is one, so a wrong code
+	// counts against both, and a lockout of everyone's doesn't count against the person.
+	serviceCheck := func() (bool, error) {
+		res, err := s.Guard.Check(func() (bool, error) {
+			u, err := check()
+			if errors.Is(err, errWrongCode) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			user = u
+			return true, nil
+		})
 		if err != nil {
 			return false, err
 		}
-		user = u
-		return true, nil
-	})
+		service = res
+		if res.Locked && !res.Started {
+			return false, errServiceLocked
+		}
+		return res.OK, nil
+	}
+	var own codeguard.Result
+	var err error
+	g, person := s.userGuard(r)
+	if g != nil {
+		own, err = g.Check(serviceCheck)
+	} else {
+		_, err = serviceCheck()
+	}
 	switch {
+	case errors.Is(err, errServiceLocked):
+		return codeUser{}, lockedOut(service.Wait)
 	case err != nil:
 		return codeUser{}, err
-	case res.OK:
+	case own.Locked && !own.Started:
+		return codeUser{}, lockedOut(own.Wait)
+	case service.OK:
 		return user, nil
-	case res.Locked && !res.Started:
-		return codeUser{}, lockedOut(res.Wait)
 	}
 	logWrong()
-	extra := map[string]any{"code": CodeWrongCode, "tries_left": res.Left}
-	if res.Started {
-		extra = map[string]any{"code": CodeLockedOut, "retry_after": seconds(res.Wait)}
+	left, started, wait := service.Left, service.Started, service.Wait
+	if g != nil {
+		left, wait = min(left, own.Left), max(wait, own.Wait)
+		started = started || own.Started
+		if own.Started && !service.Started {
+			s.log.Warn("too many wrong codes from one person: their codes are locked out", "user", person.Name, "user_id", person.ID, "for", own.Wait.String())
+			if s.OnLockout != nil {
+				go s.OnLockout(codeguard.Lockout{Name: "app", User: person.Name, Count: own.Lockouts, For: own.Wait, Until: time.Now().Add(own.Wait)})
+			}
+		}
+	}
+	extra := map[string]any{"code": CodeWrongCode, "tries_left": left}
+	if started {
+		extra = map[string]any{"code": CodeLockedOut, "retry_after": seconds(wait)}
 	}
 	return codeUser{}, httpError{http.StatusForbidden, refused, extra}
+}
+
+// userGuard is the signed-in person's own code guard; nil when the gateway doesn't check
+// sign-ins.
+func (s *Server) userGuard(r *http.Request) (*codeguard.Guard, haauth.User) {
+	u, ok := signedIn(r)
+	if !ok || s.UserGuards == nil {
+		return nil, u
+	}
+	return s.UserGuards.For(u.ID), u
+}
+
+// codeWait is how long codes are still refused for this request: everyone's, or the signed-in
+// person's own (0: not locked out). A quick look for refusing early; guardedCode decides.
+func (s *Server) codeWait(r *http.Request) time.Duration {
+	wait := s.Guard.Wait()
+	if g, _ := s.userGuard(r); g != nil {
+		wait = max(wait, g.Wait())
+	}
+	return wait
 }
 
 // lockedOut is the answer while codes are locked out.

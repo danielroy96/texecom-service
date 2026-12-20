@@ -295,7 +295,7 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 		err := s.checkWritable(ctx)
 		if err == nil {
 			var item map[string]any
-			item, err = s.applyItem(ctx, steps[n].res, steps[n].i, itemChange{Values: p.Values, Expect: p.Expect, By: who(body.By), ConfirmRisk: true, group: group})
+			item, err = s.applyItem(ctx, steps[n].res, steps[n].i, itemChange{Values: p.Values, Expect: p.Expect, By: who(r, body.By), byID: whoID(r), ConfirmRisk: true, group: group})
 			if err == nil {
 				done = append(done, map[string]any{"resource": p.Resource, "number": p.Number, "changed": item["changed"]})
 				continue
