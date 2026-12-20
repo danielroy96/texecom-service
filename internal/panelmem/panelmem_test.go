@@ -16,6 +16,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/panel"
 	"github.com/danielroy96/texecom-service/internal/panelmem"
 	"github.com/danielroy96/texecom-service/internal/testutil"
+	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
 const zoneName = 0x0000 // zone 1's name in config memory (the fake panel's layout doesn't matter here)
@@ -232,5 +233,23 @@ func TestAnyAgeServesStaleButNotWrittenBytes(t *testing.T) {
 	}
 	if b, _ := m.Read(ctx, link.Normal, 0x400, 10, time.Minute); string(b) != "Workshop  " {
 		t.Errorf("a maxAge read after Invalidate: %q", b)
+	}
+}
+
+// A long read goes in 248-byte requests, the most a frame carries, and comes back whole.
+func TestReadRawTakesFullFrames(t *testing.T) {
+	p, m := rig(t, fast, "udl123")
+	want := make([]byte, 2*udl.MaxRead)
+	for i := range want {
+		want[i] = byte(i * 7)
+	}
+	setMem(p, 0x2000, want)
+	before := configReads(p)
+	got, err := m.ReadRaw(context.Background(), link.Normal, udl.Config, 0x2000, len(want))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("read %d bytes, err %v", len(got), err)
+	}
+	if n := configReads(p) - before; n != 2 {
+		t.Errorf("%d requests, want 2", n)
 	}
 }

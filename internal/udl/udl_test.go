@@ -64,10 +64,31 @@ func TestWriteRequest(t *testing.T) {
 }
 
 func TestChunks(t *testing.T) {
-	got := Chunks(0, 500, MaxChunk)
-	if len(got) != 3 || got[2] != (Chunk{480, 20}) {
+	got := Chunks(0, 500, MaxRead)
+	if len(got) != 3 || got[2] != (Chunk{496, 4}) {
 		t.Errorf("got %v", got)
 	}
+}
+
+// The largest read fits a frame both ways: the request, and the reply that carries its bytes.
+func TestLargestReadFitsAFrame(t *testing.T) {
+	if f := Frame(ReadRequest(Config, 0x7F00, MaxRead)); len(f) != 7 {
+		t.Errorf("request frame %d bytes", len(f))
+	}
+	body := append([]byte{'I', 0, 0x7F, 0, MaxRead}, make([]byte, MaxRead)...)
+	f := Frame(body)
+	if len(f) != 255 || int(f[0]) != 255 {
+		t.Fatalf("reply frame %d bytes, length byte %d", len(f), f[0])
+	}
+	if got, n, res := TakeFrame(f); res != Found || n != 255 || !bytes.Equal(got, body) {
+		t.Errorf("took %v, %d bytes, %d of body", res, n, len(got))
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("a read past MaxRead was built")
+		}
+	}()
+	ReadRequest(Config, 0, MaxRead+1)
 }
 
 func TestLoginBanner(t *testing.T) {

@@ -281,12 +281,12 @@ func (m *Memory) Test(ctx context.Context, sub, arg byte) error {
 	return nil
 }
 
-// ReadRaw reads [addr, addr+length) of a region straight from the panel, in MaxChunk requests.
+// ReadRaw reads [addr, addr+length) of a region straight from the panel, in MaxRead requests.
 // Config reads fill the cache.
 func (m *Memory) ReadRaw(ctx context.Context, p link.Priority, r udl.Region, addr, length int) ([]byte, error) {
 	start := time.Now()
 	out := make([]byte, 0, length)
-	for _, c := range udl.Chunks(addr, length, udl.MaxChunk) {
+	for _, c := range udl.Chunks(addr, length, udl.MaxRead) {
 		req := udl.ReadRequest(r, c.Addr, c.Len)
 		var data []byte
 		for attempt := 0; ; attempt++ {
@@ -547,7 +547,7 @@ func (m *Memory) Write(ctx context.Context, addr int, data []byte) error {
 		m.Invalidate()
 		m.drop(addr, len(data))
 	}()
-	for _, c := range udl.Chunks(addr, len(data), udl.MaxChunk) {
+	for _, c := range udl.Chunks(addr, len(data), udl.MaxWrite) {
 		l, err := m.acquire(ctx)
 		if err != nil {
 			return err

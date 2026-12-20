@@ -10,7 +10,7 @@
 //	Z                  login, step 1: reply 'Z' 05 + the panel serial, one BCD digit per byte
 //	Z + UDL password   login, step 2: reply 'Z' + banner, e.g. "Elite 64    V6.06.02"
 //	P                  heartbeat: reply 'P' FF FF. Wintex sends one every 10 s
-//	O addr(3) n        read n config bytes: reply 'I' addr(3) n + data. n up to 248 works
+//	O addr(3) n        read n config bytes: reply 'I' addr(3) n + data. n up to 248 (MaxRead)
 //	I addr(3) n data   write config bytes: reply ACK 06
 //	R addr(3) n        read live state: reply 'W' addr(3) n + data
 //	W addr(3) n data   write live state: reply ACK 06
@@ -40,7 +40,13 @@ const (
 	Hangup    = 'H'
 	Test      = 'T' // the panel's test command: see TestRequest
 
-	MaxChunk      = 240     // bytes per read or write. The panel took 248; Wintex uses 64
+	// MaxRead is the most a read asks for: the reply frame is 7 bytes and the data, and its length
+	// byte stops at 255. The panel answers it through the bridge (2026-12-03, 2026-12-20). Wintex
+	// asks for 64.
+	MaxRead = 248
+	// MaxWrite is the most a write sends. Writes are a few bytes each, so the frame's last bytes
+	// would gain nothing: they keep a margin.
+	MaxWrite      = 240
 	ConfigSize    = 0x8000  // the Elite 64's config memory, when the model isn't known
 	MaxConfigSize = 0x40000 // the largest model's (Elite 640): the most any read may cover
 	LiveSize      = 0x10000
@@ -125,7 +131,7 @@ func address(addr int) []byte { return []byte{byte(addr >> 16), byte(addr >> 8),
 
 func ReadRequest(r Region, addr, n int) []byte {
 	read, _, ok := r.commands()
-	if !ok || n < 1 || n > MaxChunk {
+	if !ok || n < 1 || n > MaxRead {
 		panic(fmt.Sprintf("udl: bad read %s %d", r, n))
 	}
 	return append(append([]byte{read}, address(addr)...), byte(n))
@@ -133,7 +139,7 @@ func ReadRequest(r Region, addr, n int) []byte {
 
 func WriteRequest(r Region, addr int, data []byte) []byte {
 	_, write, ok := r.commands()
-	if !ok || len(data) < 1 || len(data) > MaxChunk {
+	if !ok || len(data) < 1 || len(data) > MaxWrite {
 		panic(fmt.Sprintf("udl: bad write %s %d", r, len(data)))
 	}
 	return append(append(append([]byte{write}, address(addr)...), byte(len(data))), data...)
