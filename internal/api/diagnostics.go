@@ -13,6 +13,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
 	"github.com/danielroy96/texecom-service/internal/memmap"
+	"github.com/danielroy96/texecom-service/internal/panelmem"
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
@@ -39,6 +40,16 @@ func (s *Server) activity() *history.Activity { return s.Activity }
 
 // configItems reads every item of a resource (cached), keyed by number, or nil and the error.
 func (s *Server) configItems(ctx context.Context, key string) (map[int]map[string]any, error) {
+	return s.itemsAged(ctx, key, CacheAge)
+}
+
+// shownItems is configItems for settings that are only shown, never acted on (diagnostics):
+// whatever's cached, at once, read again behind when it's old. A "config" event says when.
+func (s *Server) shownItems(ctx context.Context, key string) (map[int]map[string]any, error) {
+	return s.itemsAged(ctx, key, panelmem.AnyAge)
+}
+
+func (s *Server) itemsAged(ctx context.Context, key string, age time.Duration) (map[int]map[string]any, error) {
 	m, err := s.memmap()
 	if err != nil {
 		return nil, err
@@ -47,9 +58,12 @@ func (s *Server) configItems(ctx context.Context, key string) (map[int]map[strin
 	if !ok {
 		return nil, errors.New("the memory map has no " + key)
 	}
-	items, _, err := s.readItems(ctx, res, allIndexes(res.Count), CacheAge, link.Normal)
+	items, info, err := s.readItems(ctx, res, allIndexes(res.Count), age, link.Normal)
 	if err != nil {
 		return nil, err
+	}
+	if age == panelmem.AnyAge {
+		s.freshness(res, info, age) // queues a check behind an old answer
 	}
 	out := map[int]map[string]any{}
 	for i, item := range items {
@@ -115,10 +129,10 @@ func (s *Server) diagDevices(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	}
-	keypads, err := s.configItems(ctx, "keypads")
+	keypads, err := s.shownItems(ctx, "keypads")
 	if err == nil {
 		var expanders map[int]map[string]any
-		expanders, err = s.configItems(ctx, "expanders")
+		expanders, err = s.shownItems(ctx, "expanders")
 		for n := 1; n <= len(expanders); n++ {
 			v := expanders[n]
 			out["expanders"] = append(out["expanders"].([]map[string]any), map[string]any{"number": n,
@@ -151,15 +165,26 @@ func (s *Server) network(ctx context.Context, m *memmap.Map) (func(expander bool
 	if err != nil {
 		return nil, err
 	}
-	kout, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, nl.KeypadOutputs, 2)
-	if err != nil {
-		return nil, err
+	// The keypads' and expanders' output bytes, in one read when they're close (8 bytes apart on
+	// the Elite 64): a request costs about 70 ms more than a byte.
+	lo, hi := min(nl.KeypadOutputs, nl.ExpanderOutputs), max(nl.KeypadOutputs+2, nl.ExpanderOutputs+16)
+	var kout, eout []byte
+	if hi-lo <= panelmem.Gap+18 {
+		outs, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, lo, hi-lo)
+		if err != nil {
+			return nil, err
+		}
+		kout, eout = outs[nl.KeypadOutputs-lo:][:2], outs[nl.ExpanderOutputs-lo:][:16]
+	} else {
+		if kout, err = s.mem.ReadRaw(ctx, link.Normal, udl.Live, nl.KeypadOutputs, 2); err != nil {
+			return nil, err
+		}
+		if eout, err = s.mem.ReadRaw(ctx, link.Normal, udl.Live, nl.ExpanderOutputs, 16); err != nil {
+			return nil, err
+		}
 	}
-	eout, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, nl.ExpanderOutputs, 16)
-	if err != nil {
-		return nil, err
-	}
-	conf, err := s.mem.ReadRaw(ctx, link.Normal, udl.Config, nl.Confirmed, 4)
+	// Which devices have been confirmed: config, so cached like any setting.
+	conf, err := s.mem.Read(ctx, link.Normal, nl.Confirmed, 4, CacheAge)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +233,7 @@ func (s *Server) diagZones(w http.ResponseWriter, r *http.Request) error {
 		t, c := a.Get()
 		since, counts, persisted = t, c, a.Persisted()
 	}
-	cfg, cfgErr := s.configItems(r.Context(), "zones")
+	cfg, cfgErr := s.shownItems(r.Context(), "zones")
 	alarms := s.lastByZone(zoneAlarmCodes)
 	zones := []map[string]any{}
 	numbers := slices.Sorted(func(yield func(int) bool) {
@@ -285,7 +310,7 @@ func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	devices, err := s.configItems(ctx, "wireless")
+	devices, err := s.shownItems(ctx, "wireless")
 	if err == nil {
 		var raw []byte
 		tbl := m.WirelessDiagnostics
@@ -305,7 +330,7 @@ func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 			out["devices"] = append(out["devices"].([]map[string]any), d)
 		}
 	}
-	zones, zerr := s.configItems(ctx, "zones")
+	zones, zerr := s.shownItems(ctx, "zones")
 	if err == nil {
 		err = zerr
 	}

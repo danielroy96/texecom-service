@@ -53,6 +53,7 @@ type LEDReader struct {
 	at      time.Time
 	started time.Time
 	busy    bool
+	done    chan struct{} // closed when the read under way ends
 }
 
 func NewLEDReader(mem *panelmem.Memory, addr func() int) *LEDReader {
@@ -68,8 +69,8 @@ func (r *LEDReader) Latest() *LEDs {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.busy && time.Since(r.started) >= r.Every {
-		r.busy, r.started = true, time.Now()
-		go r.read(r.Addr())
+		r.busy, r.started, r.done = true, time.Now(), make(chan struct{})
+		go r.read(r.Addr(), r.done)
 	}
 	if r.last == nil || time.Since(r.at) > r.Fresh {
 		return nil
@@ -78,12 +79,36 @@ func (r *LEDReader) Latest() *LEDs {
 	return &l
 }
 
-func (r *LEDReader) read(addr int) {
+// Await is Latest, waiting up to d for a read under way when there's no fresh reading: for a
+// watcher's first screen, which would otherwise come without its lights.
+func (r *LEDReader) Await(ctx context.Context, d time.Duration) *LEDs {
+	if l := r.Latest(); l != nil || r == nil {
+		return l
+	}
+	r.mu.Lock()
+	done := r.done
+	busy := r.busy
+	r.mu.Unlock()
+	if !busy || done == nil {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return r.Latest()
+}
+
+func (r *LEDReader) read(addr int, done chan struct{}) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	data, err := r.Mem.ReadRaw(ctx, link.Low, udl.Live, addr, 1)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer close(done)
 	r.busy = false
 	if err == nil && len(data) == 1 {
 		r.last, r.at = DecodeLEDs(data[0]), time.Now()

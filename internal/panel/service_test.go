@@ -36,7 +36,12 @@ type rig struct {
 
 func start(t *testing.T, timing Timing) *rig {
 	t.Helper()
-	p := fakepanel.New("udl123")
+	return startOn(t, timing, fakepanel.New("udl123"), "")
+}
+
+// startOn runs a service on panel p, keeping its data in dataDir ("" for none).
+func startOn(t *testing.T, timing Timing, p *fakepanel.Panel, dataDir string) *rig {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +51,7 @@ func start(t *testing.T, timing Timing) *rig {
 	cfg, err := config.Parse([]byte(`
 bridge: {host: 127.0.0.1, port: ` + strconv.Itoa(addr.Port) + `}
 mqtt: {host: unused, username: t, topic: texecom}
+data_dir: "` + dataDir + `"
 areas:
   - {number: 1, entity_id: alarm_control_panel.house_alarm}
 zones:

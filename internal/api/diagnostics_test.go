@@ -9,6 +9,24 @@ import (
 	"github.com/danielroy96/texecom-service/internal/testutil"
 )
 
+// Once its settings are cached, the devices page reads the panel twice: the network's status
+// table, and the keypads' and expanders' outputs together.
+func TestDiagnosticsDevicesReadsLittle(t *testing.T) {
+	r := start(t, false)
+	if code, d := r.get(t, "/v1/diagnostics/devices"); code != 200 || d["status_mapped"] != true {
+		t.Fatalf("%d %v", code, d)
+	}
+	var live, cfg int
+	r.panel.Lock(func(p *fakepanel.Panel) { live, cfg = p.LiveReads, p.ConfigReads })
+	if code, _ := r.get(t, "/v1/diagnostics/devices"); code != 200 {
+		t.Fatal(code)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { live, cfg = p.LiveReads-live, p.ConfigReads-cfg })
+	if live != 2 || cfg != 0 {
+		t.Errorf("%d live reads and %d config reads, want 2 and 0", live, cfg)
+	}
+}
+
 func TestDiagnosticsDevices(t *testing.T) {
 	r := start(t, false, "  keypad_names: [Hall]")
 	code, d := r.get(t, "/v1/diagnostics/devices")

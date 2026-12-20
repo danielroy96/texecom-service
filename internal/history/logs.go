@@ -51,74 +51,200 @@ type LogSource interface {
 // (memmap.Log.Connect) is read that way when src isn't nil, so no UDL login is needed; if that
 // fails, or for the other logs, it's read over UDL (ReadPanelLog).
 func ReadLog(ctx context.Context, src LogSource, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration) ([]Record, error) {
-	if src != nil && lg.Connect {
-		records, err := readLogConnect(ctx, src, lg, p)
+	img, err := readLogImage(ctx, src, mem, lg, p, maxAge, false)
+	if err != nil {
+		return nil, err
+	}
+	return img.records(lg), nil
+}
+
+// ReadPanelLog reads one of the panel's logs over UDL, oldest first: in the order the panel wrote
+// them when the log has a pointer, else in slot order.
+func ReadPanelLog(ctx context.Context, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration) ([]Record, error) {
+	img, err := readImageUDL(ctx, mem, lg, p, maxAge)
+	if err != nil {
+		return nil, err
+	}
+	return img.records(lg), nil
+}
+
+// logImage is a log as the panel holds it: every slot's record in slot order, and the slot
+// written next. A log is read whole now and then, and in between only the slots written since
+// (updateLog): the pointer says which.
+type logImage struct {
+	data  []byte
+	size  int       // bytes a record: 8, or 9 with the second area byte (memmap.Log.HighAreas)
+	next  int       // the slot written next
+	whole time.Time // when the log was last read whole
+	udl   bool      // read over UDL, not Connect
+}
+
+func (img *logImage) records(lg memmap.Log) []Record {
+	lg.RecordSize = img.size
+	return orderLog(lg, img.next, img.data)
+}
+
+// readLogImage reads a log whole: over Connect when it's served there and src isn't nil, unless
+// preferUDL (UDL is logged in already: a 248-byte read costs less than a 10-entry Get Log Events),
+// and over UDL when Connect can't.
+func readLogImage(ctx context.Context, src LogSource, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration, preferUDL bool) (*logImage, error) {
+	if src != nil && lg.Connect && !preferUDL {
+		img, err := readImageConnect(ctx, src, lg, p)
 		if err == nil {
-			return records, nil
+			return img, nil
 		}
 		if ctx.Err() != nil || errors.Is(err, panel.ErrNoSession) { // UDL needs the session too
 			return nil, err
 		}
 		slog.Warn("couldn't read the log over Connect: reading it over UDL", "log", lg.Key, "err", err)
 	}
-	return ReadPanelLog(ctx, mem, lg, p, maxAge)
+	img, err := readImageUDL(ctx, mem, lg, p, maxAge)
+	if err != nil && preferUDL && src != nil && lg.Connect && ctx.Err() == nil {
+		return readImageConnect(ctx, src, lg, p)
+	}
+	return img, err
 }
 
-func readLogConnect(ctx context.Context, src LogSource, lg memmap.Log, p link.Priority) ([]Record, error) {
+func readImageConnect(ctx context.Context, src LogSource, lg memmap.Log, p link.Priority) (*logImage, error) {
+	next, err := pointerConnect(ctx, src, lg, p)
+	if err != nil {
+		return nil, err
+	}
+	data, err := slotsConnect(ctx, src, lg, p, 0, lg.Entries)
+	if err != nil {
+		return nil, err
+	}
+	return &logImage{data: data, size: lg.EntrySize(), next: next, whole: time.Now()}, nil
+}
+
+func pointerConnect(ctx context.Context, src LogSource, lg memmap.Log, p link.Priority) (int, error) {
 	next, err := src.LogPointer(ctx, p)
+	if err != nil {
+		return 0, err
+	}
+	if next < 0 || next >= lg.Entries {
+		return 0, fmt.Errorf("log pointer %d out of range", next)
+	}
+	return next, nil
+}
+
+// slotsConnect reads n slots from slot on (n <= lg.Entries-slot), ten at a time.
+func slotsConnect(ctx context.Context, src LogSource, lg memmap.Log, p link.Priority, slot, n int) ([]byte, error) {
+	size := lg.EntrySize()
+	data := make([]byte, 0, n*size)
+	for s := slot; s < slot+n; s += connect.MaxLogEvents {
+		k := min(connect.MaxLogEvents, slot+n-s)
+		b, err := src.LogEvents(ctx, p, s, k)
+		if err != nil {
+			return nil, err
+		}
+		if len(b) != k*size {
+			return nil, fmt.Errorf("log entries from slot %d: %d bytes, want %d", s, len(b), k*size)
+		}
+		data = append(data, b...)
+	}
+	return data, nil
+}
+
+func readImageUDL(ctx context.Context, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration) (*logImage, error) {
+	next := 0
+	if lg.Pointer != 0 {
+		var err error
+		if next, err = pointerUDL(ctx, mem, lg, p, maxAge); err != nil {
+			return nil, err
+		}
+	}
+	data, size, err := slotsUDL(ctx, mem, lg, p, maxAge, 0, lg.Entries)
+	if err != nil {
+		return nil, err
+	}
+	return &logImage{data: data, size: size, next: next, whole: time.Now(), udl: true}, nil
+}
+
+func pointerUDL(ctx context.Context, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration) (int, error) {
+	ptr, err := mem.Read(ctx, p, lg.Pointer, lg.PointerLen(), maxAge)
+	if err != nil {
+		return 0, err
+	}
+	next := 0
+	for i, b := range ptr {
+		next |= int(b) << (8 * i)
+	}
+	return next, nil
+}
+
+// slotsUDL reads n slots from slot on, with each one's second area byte after its record when
+// the log keeps them apart (memmap.Log.HighAreas), as a LOG message has it.
+func slotsUDL(ctx context.Context, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration, slot, n int) ([]byte, int, error) {
+	data, err := mem.Read(ctx, p, lg.Base+slot*lg.RecordSize, n*lg.RecordSize, maxAge)
+	if err != nil {
+		return nil, 0, err
+	}
+	if lg.HighAreas == 0 || lg.RecordSize != 8 {
+		return data, lg.RecordSize, nil
+	}
+	high, err := mem.Read(ctx, p, lg.HighAreas+slot, n, maxAge)
+	if err != nil {
+		return nil, 0, err
+	}
+	nine := make([]byte, 0, n*9)
+	for i := range n {
+		nine = append(append(nine, data[i*8:(i+1)*8]...), high[i])
+	}
+	return nine, 9, nil
+}
+
+// errLogRewritten: a slot updateLog already held has changed, so the log went round, or was
+// cleared, since: read it whole.
+var errLogRewritten = errors.New("the log was rewritten since it was last read")
+
+// updateLog reads the log's pointer, then only the slots written since img was read (in one or
+// two runs, if the log wrapped round), the same way img was read. It reads the newest slot img
+// held too, which usually costs nothing (it's in the same request): if that's changed, the log
+// has gone round or been cleared (errLogRewritten), which the pointer alone can't show.
+func updateLog(ctx context.Context, src LogSource, mem Reader, lg memmap.Log, p link.Priority, img *logImage) (*logImage, error) {
+	var next int
+	var err error
+	if img.udl {
+		next, err = pointerUDL(ctx, mem, lg, p, 0)
+	} else {
+		next, err = pointerConnect(ctx, src, lg, p)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if next < 0 || next >= lg.Entries {
 		return nil, fmt.Errorf("log pointer %d out of range", next)
 	}
-	size := lg.EntrySize()
-	data := make([]byte, 0, lg.Entries*size)
-	for slot := 0; slot < lg.Entries; slot += connect.MaxLogEvents {
-		n := min(connect.MaxLogEvents, lg.Entries-slot)
-		b, err := src.LogEvents(ctx, p, slot, n)
+	from := (img.next - 1 + lg.Entries) % lg.Entries // the newest slot img holds
+	count := (next-img.next+lg.Entries)%lg.Entries + 1
+	read := make([]byte, 0, count*img.size)
+	for slot, left := from, count; left > 0; slot = 0 { // to the end of the log, then from 0
+		n := min(left, lg.Entries-slot)
+		var data []byte
+		if img.udl {
+			data, _, err = slotsUDL(ctx, mem, lg, p, 0, slot, n)
+		} else {
+			data, err = slotsConnect(ctx, src, lg, p, slot, n)
+		}
 		if err != nil {
 			return nil, err
 		}
-		if len(b) != n*size {
-			return nil, fmt.Errorf("log entries from slot %d: %d bytes, want %d", slot, len(b), n*size)
+		if len(data) != n*img.size {
+			return nil, fmt.Errorf("log slots from %d: %d bytes, want %d", slot, len(data), n*img.size)
 		}
-		data = append(data, b...)
+		read = append(read, data...)
+		left -= n
 	}
-	lg.RecordSize = size
-	return orderLog(lg, next, data), nil
-}
-
-// ReadPanelLog reads one of the panel's logs over UDL, oldest first: in the order the panel wrote
-// them when the log has a pointer, else in slot order.
-func ReadPanelLog(ctx context.Context, mem Reader, lg memmap.Log, p link.Priority, maxAge time.Duration) ([]Record, error) {
-	next := 0
-	if lg.Pointer != 0 {
-		ptr, err := mem.Read(ctx, p, lg.Pointer, lg.PointerLen(), maxAge)
-		if err != nil {
-			return nil, err
-		}
-		for i, b := range ptr {
-			next |= int(b) << (8 * i)
-		}
+	if !bytes.Equal(read[:img.size], img.data[from*img.size:(from+1)*img.size]) {
+		return nil, errLogRewritten
 	}
-	data, err := mem.Read(ctx, p, lg.Base, lg.Entries*lg.RecordSize, maxAge)
-	if err != nil {
-		return nil, err
+	out := &logImage{data: slices.Clone(img.data), size: img.size, next: next, whole: img.whole, udl: img.udl}
+	for i := range count {
+		slot := (from + i) % lg.Entries
+		copy(out.data[slot*img.size:], read[i*img.size:(i+1)*img.size])
 	}
-	if lg.HighAreas != 0 && lg.RecordSize == 8 {
-		// Put each entry's second area byte after its record, as a LOG message has it.
-		high, err := mem.Read(ctx, p, lg.HighAreas, lg.Entries, maxAge)
-		if err != nil {
-			return nil, err
-		}
-		nine := make([]byte, 0, lg.Entries*9)
-		for i := range lg.Entries {
-			nine = append(append(nine, data[i*8:(i+1)*8]...), high[i])
-		}
-		data, lg.RecordSize = nine, 9
-	}
-	return orderLog(lg, next, data), nil
+	return out, nil
 }
 
 // orderLog turns a log's slots into records, oldest first, given the slot written next.

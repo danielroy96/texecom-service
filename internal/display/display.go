@@ -57,12 +57,13 @@ type MemoryReader struct {
 }
 
 func (r MemoryReader) Read(ctx context.Context) (Screen, error) {
+	r.LEDs.Latest() // starts the lights' read now, so it's done by the time the screen is
 	data, err := r.Mem.ReadRaw(ctx, link.Low, udl.Live, r.Addr, Size)
 	if err != nil {
 		return Screen{}, err
 	}
 	s := decode(data, "udl")
-	s.LEDs = r.LEDs.Latest()
+	s.LEDs = r.LEDs.Await(ctx, 300*time.Millisecond)
 	return s, nil
 }
 
@@ -88,11 +89,14 @@ func NewReader(src Linker, mem *panelmem.Memory, addr func() int) *Reader {
 	return &Reader{src: src, mem: mem, addr: addr, log: slog.With("component", "display")}
 }
 
-// Read reads the screen once, with the keypad's lights when they've been read lately.
+// Read reads the screen once, with the keypad's lights when they've been read lately. The lights'
+// read is started first, so the first screen a watcher gets has them (a 1-byte UDL read, done
+// well before Connect's Get LCD Display, about 0.3 s on the test panel).
 func (r *Reader) Read(ctx context.Context) (Screen, error) {
+	r.LEDs.Latest()
 	s, err := r.read(ctx)
 	if err == nil {
-		s.LEDs = r.LEDs.Latest()
+		s.LEDs = r.LEDs.Await(ctx, 300*time.Millisecond)
 	}
 	return s, err
 }

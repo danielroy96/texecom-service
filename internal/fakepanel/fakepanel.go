@@ -146,6 +146,7 @@ type Panel struct {
 	Received    []int // Connect commands, in order
 	UDLLogins   int
 	ConfigReads int // UDL config reads (O) answered
+	LiveReads   int // UDL live reads (R) answered
 	// SlowUDL answers UDL as slowly as the live panel: about 70 ms, then each byte at 19200 baud 8N2.
 	SlowUDL     bool
 	Keys        []byte // UDL keypresses, in order
@@ -880,6 +881,8 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 		}
 		if cmd == 'O' {
 			p.ConfigReads++
+		} else {
+			p.LiveReads++
 		}
 		addr %= len(mem) // the real panel's memory repeats
 		if p.Interleave {

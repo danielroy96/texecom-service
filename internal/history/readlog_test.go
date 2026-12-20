@@ -191,3 +191,73 @@ func TestReadLogOverConnectWideEntries(t *testing.T) {
 		}
 	}
 }
+
+// countingMem counts reads, and the bytes they cover.
+type countingMem struct {
+	memBytes
+	reads, bytes int
+}
+
+func (m *countingMem) Read(ctx context.Context, p link.Priority, addr, length int, age time.Duration) ([]byte, error) {
+	m.reads++
+	m.bytes += length
+	return m.memBytes.Read(ctx, p, addr, length, age)
+}
+
+// After a whole read, a sync reads the pointer and only the slots written since (and the newest
+// it held), round the end of the log if it wrapped, over the same way as the whole read; the log
+// comes out the same as reading it whole again. A log rewritten under the pointer is caught.
+func TestUpdateLogReadsOnlyNewSlots(t *testing.T) {
+	ctx := context.Background()
+	lg := memmap.Log{Key: "system", Pointer: 0x10, Base: 0x20, Entries: 25, RecordSize: 8, Connect: true}
+	mem := make(memBytes, 0x20+8*25)
+	write := func(slot, code int) {
+		copy(mem[0x20+8*slot:], []byte{byte(code), 3, 9, 1, 0x01, 0x10, 0x8C, 0x67})
+	}
+	for slot := range 22 {
+		write(slot, slot+1)
+	}
+	mem[0x10] = 22
+	for _, udl := range []bool{false, true} {
+		src, cm := &connectLog{mem: mem, lg: lg}, &countingMem{memBytes: mem}
+		img, err := readLogImage(ctx, src, cm, lg, link.Low, 0, udl)
+		if err != nil || img.udl != udl {
+			t.Fatalf("whole read (udl %v): %v", udl, err)
+		}
+		src.calls, cm.reads, cm.bytes = 0, 0, 0
+		same, err := updateLog(ctx, src, cm, lg, link.Low, img)
+		if err != nil || (!udl && src.calls != 1) || (udl && cm.bytes != 2+8) {
+			t.Errorf("nothing new (udl %v): %d Connect requests, %d UDL bytes, %v", udl, src.calls, cm.bytes, err)
+		}
+		// Five more: slots 22-24, then round to 0 and 1.
+		saved := append(memBytes(nil), mem...)
+		for i, slot := range []int{22, 23, 24, 0, 1} {
+			write(slot, 100+i)
+		}
+		mem[0x10] = 2
+		src.calls, cm.reads, cm.bytes = 0, 0, 0
+		got, err := updateLog(ctx, src, cm, lg, link.Low, same)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if udl && (cm.reads != 3 || cm.bytes != 2+6*8) || !udl && src.calls != 2 {
+			t.Errorf("udl %v: %d UDL reads of %d bytes, %d Connect requests", udl, cm.reads, cm.bytes, src.calls)
+		}
+		want, _ := ReadPanelLog(ctx, mem, lg, link.Low, 0)
+		if recs := got.records(lg); len(recs) != len(want) || recs[len(recs)-1].Code != 104 {
+			t.Fatalf("udl %v: %d records, want %d", udl, len(recs), len(want))
+		} else {
+			for i := range want {
+				if recs[i] != want[i] {
+					t.Fatalf("udl %v, entry %d: %v, want %v", udl, i, recs[i], want[i])
+				}
+			}
+		}
+		// Gone round once more, back to the same pointer: the slot before it has changed.
+		write(1, 200)
+		if _, err := updateLog(ctx, src, cm, lg, link.Low, got); !errors.Is(err, errLogRewritten) {
+			t.Errorf("udl %v: a rewritten log gave %v", udl, err)
+		}
+		copy(mem, saved)
+	}
+}

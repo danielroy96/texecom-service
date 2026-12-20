@@ -158,6 +158,16 @@ func (s *Service) announceZone(z int) {
 	}
 }
 
+// forgetZone takes a zone that's no longer used off Home Assistant (unless config.yml names it).
+func (s *Service) forgetZone(z int) {
+	if _, named := s.cfg.Zones[z]; named {
+		return
+	}
+	for _, id := range []string{"zone_%03d", "zone_%03d_tamper", "zone_%03d_fault"} {
+		s.broker.Publish(fmt.Sprintf("%s/binary_sensor/texecom/%s/config", s.disco, fmt.Sprintf(id, z)), nil, true)
+	}
+}
+
 func (s *Service) announcePanel() {
 	for _, p := range [][5]string{
 		{"panel_voltage", "Panel voltage", "voltage", "V", "sensor.alarm_panel_voltage"},

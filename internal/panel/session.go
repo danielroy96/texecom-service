@@ -90,6 +90,8 @@ func (s *Service) session(ctx context.Context, conn net.Conn) error {
 	}
 	l := link.New(conn, s.timing.Link, s.onFrame)
 	defer l.Close()
+	ctx, cancel := context.WithCancel(ctx) // ends what runs behind the session with it
+	defer cancel()
 	s.mu.Lock()
 	s.link = l
 	s.mu.Unlock()
@@ -98,28 +100,38 @@ func (s *Service) session(ctx context.Context, conn net.Conn) error {
 		s.link = nil
 		s.mu.Unlock()
 	}()
-	if err := s.setup(ctx, l); err != nil {
+	recheck, err := s.setup(ctx, l)
+	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.alive = true
 	s.publishAvailability()
 	s.log.Info("session up: listening for events", "zones", len(s.zoneDetails))
+	info, size := *s.info, s.areaBytes
 	s.mu.Unlock()
+	go func() { // behind the session: Home Assistant needn't wait for either
+		s.refreshOutputs(ctx, l)
+		if recheck {
+			s.recheckZones(ctx, l, info, size)
+		}
+	}()
 	return s.driver(ctx, l)
 }
 
-func (s *Service) setup(ctx context.Context, l *link.Link) error {
+// setup logs in and reads what a session needs. recheck: the zone details came from data_dir,
+// so they should be read again behind the session (recheckZones).
+func (s *Service) setup(ctx context.Context, l *link.Link) (recheck bool, err error) {
 	ok, err := l.Acked(ctx, link.Normal, connect.CmdLogin, []byte(s.sec.UDLPassword))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !ok {
-		return errors.New("login refused: check the UDL password")
+		return false, errors.New("login refused: check the UDL password")
 	}
 	data, err := l.Request(ctx, link.Normal, connect.CmdGetPanelIdentification, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	info := connect.ParseIdentification(data)
 	s.mu.Lock()
@@ -131,37 +143,35 @@ func (s *Service) setup(ctx context.Context, l *link.Link) error {
 	s.log.Info("panel", "model", info.Model, "zones", info.Zones, "firmware", info.Firmware)
 	events := connect.EventsZone | connect.EventsArea | connect.EventsOutput | connect.EventsUser | connect.EventsLog
 	if ok, err := l.Acked(ctx, link.Normal, connect.CmdSetEventMessages, []byte{byte(events), byte(events >> 8)}); err != nil {
-		return err
+		return false, err
 	} else if !ok {
-		return errors.New("panel refused the event subscription")
+		return false, errors.New("panel refused the event subscription")
 	}
 	if !known { // names and types only change in engineer programming
-		details := map[int]connect.ZoneDetails{}
-		for z := 1; z <= min(info.Zones, 255); z++ {
-			data, err := l.Request(ctx, link.Normal, connect.CmdGetZoneDetails, []byte{byte(z)})
-			if err != nil {
-				return err
+		details := s.loadZones(info)
+		if details != nil {
+			recheck = true
+		} else {
+			if details, err = s.readZoneDetails(ctx, l, link.Normal, info.Zones, size); err != nil {
+				return false, err
 			}
-			if d := connect.ParseZoneDetails(data, size); d.Used() {
-				details[z] = d
-				s.log.Info("zone", "zone", z, "name", d.Name, "type", connect.ZoneTypes[d.Type])
-			}
+			s.saveZones(info, details)
 		}
 		s.mu.Lock()
 		s.zoneDetails = details
+		s.logZones()
 		s.mu.Unlock()
 	}
 	s.mu.Lock()
 	s.announceAll()
 	s.mu.Unlock()
 	if err := s.refreshZones(ctx, l); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.refreshAreas(ctx, l); err != nil {
-		return err
+		return false, err
 	}
-	s.refreshOutputs(ctx, l)
-	return s.refreshPower(ctx, l)
+	return recheck, s.refreshPower(ctx, l)
 }
 
 // OutputLocations are the panel's own output locations (Connect's numbering, as
@@ -169,7 +179,7 @@ func (s *Service) setup(ctx context.Context, l *link.Link) error {
 const OutputLocations = 10
 
 // refreshOutputs reads each of the panel's own output locations with Get Outputs, so they're
-// known before the first OUTPUT message. In the firmware, Get Outputs' location numbers are the
+// known without waiting for an OUTPUT message. It runs just after a session comes up. In the firmware, Get Outputs' location numbers are the
 // ten output bytes in the same order as OutputLocationName's names (checked on the panel
 // 2026-12-09: a fresh read matched the last OUTPUT messages). A location the panel won't
 // read stays unknown; nothing here stops the session.

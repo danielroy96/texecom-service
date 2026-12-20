@@ -45,7 +45,8 @@ type Keeper struct {
 	timing    Timing
 	log       *slog.Logger
 
-	work    sync.Mutex // one UDL job at a time
+	work    sync.Mutex           // one UDL job at a time
+	images  map[string]*logImage // each log as last read (under work)
 	mu      sync.Mutex
 	logsAt  time.Time // next log read due
 	snapAt  time.Time // next snapshot due
@@ -132,7 +133,7 @@ func (k *Keeper) Run(ctx context.Context) {
 		doLogs, doSnap, reason := !now.Before(k.logsAt), !now.Before(k.snapAt), k.reason
 		k.mu.Unlock()
 		if doLogs {
-			err := k.SyncLogs(ctx)
+			err := k.syncLogs(ctx, doSnap) // the snapshot logs UDL in anyway: read over it
 			k.mu.Lock()
 			k.logsAt = time.Now().Add(k.next(err))
 			k.mu.Unlock()
@@ -222,28 +223,55 @@ func (k *Keeper) SnapshotDue() (asked time.Time, ok bool) {
 }
 
 // SyncLogs reads every log from the panel and archives what's new.
-func (k *Keeper) SyncLogs(ctx context.Context) error {
+func (k *Keeper) SyncLogs(ctx context.Context) error { return k.syncLogs(ctx, false) }
+
+// syncLogs: with udl, logs read whole go over UDL even when it isn't logged in yet.
+func (k *Keeper) syncLogs(ctx context.Context, udl bool) error {
 	m, _, err := k.memmap()
 	if err != nil {
 		return err
 	}
 	for _, lg := range m.Logs {
-		if err := k.SyncLog(ctx, lg, link.Low); err != nil {
+		if err := k.syncLog(ctx, lg, link.Low, udl); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// SyncLog reads one log from the panel and archives what's new.
+// LogWholeEvery is how often a log is read whole: between, a sync reads only the slots written
+// since the last read (updateLog), and the whole log only when it's been rewritten.
+const LogWholeEvery = 12 * time.Hour
+
+// SyncLog reads what's new in one log from the panel and archives it.
 func (k *Keeper) SyncLog(ctx context.Context, lg memmap.Log, p link.Priority) error {
+	return k.syncLog(ctx, lg, p, false)
+}
+
+func (k *Keeper) syncLog(ctx context.Context, lg memmap.Log, p link.Priority, udl bool) error {
 	k.work.Lock()
 	defer k.work.Unlock()
 	src, _ := k.panel.(LogSource)
-	records, err := ReadLog(ctx, src, k.mem, lg, p, 0)
+	img := k.images[lg.Key]
+	var err error
+	if img == nil || lg.Pointer == 0 || time.Since(img.whole) >= LogWholeEvery {
+		img, err = readLogImage(ctx, src, k.mem, lg, p, 0, udl || k.udlUp())
+	} else {
+		udlWhole := udl || img.udl
+		img, err = updateLog(ctx, src, k.mem, lg, p, img)
+		if errors.Is(err, errLogRewritten) {
+			img, err = readLogImage(ctx, src, k.mem, lg, p, 0, udlWhole || k.udlUp())
+		}
+	}
 	if err != nil {
+		delete(k.images, lg.Key) // read it whole next time
 		return err
 	}
+	if k.images == nil {
+		k.images = map[string]*logImage{}
+	}
+	k.images[lg.Key] = img
+	records := img.records(lg)
 	var sent SentBy
 	if m, ok := k.panel.(interface {
 		SentBy(connect.LogEvent) (string, bool)
@@ -258,6 +286,16 @@ func (k *Keeper) SyncLog(ctx context.Context, lg memmap.Log, p link.Priority) er
 		k.log.Info("archived log entries", "log", lg.Key, "new", added, "on_panel", len(records))
 	}
 	return nil
+}
+
+// udlUp: UDL is logged in, so reading over it adds no login to the panel's log.
+func (k *Keeper) udlUp() bool {
+	m, ok := k.mem.(interface{ Status() (bool, string) })
+	if !ok {
+		return false
+	}
+	up, _ := m.Status()
+	return up
 }
 
 // Snapshot reads the whole of config memory (low priority, so arming never waits) and keeps

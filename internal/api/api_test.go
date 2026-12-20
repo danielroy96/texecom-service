@@ -713,6 +713,30 @@ func TestDisplayStreamReadsOnlyWhileWatched(t *testing.T) {
 	}
 }
 
+// A watcher's first screen comes with the keypad's lights: their read starts with the screen's.
+func TestFirstScreenHasTheLights(t *testing.T) {
+	r := start(t, false)
+	req, _ := http.NewRequest("GET", r.url+"/v1/display/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		if line := sc.Text(); strings.HasPrefix(line, "data: ") {
+			if !strings.Contains(line, `"leds"`) {
+				t.Errorf("first screen without the lights: %s", line)
+			}
+			return
+		}
+	}
+	t.Fatal("no screen")
+}
+
 // After a keypress the screen is read back to back for a while, not once a second, so it
 // follows the keys.
 func TestDisplayFollowsKeypresses(t *testing.T) {

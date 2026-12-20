@@ -3,6 +3,7 @@ package testutil
 
 import (
 	"encoding/json"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -54,6 +55,13 @@ func (b *Broker) JSON(topic string) map[string]any {
 	var m map[string]any
 	json.Unmarshal([]byte(v), &m)
 	return m
+}
+
+// Published is every message published, in order: topic and payload.
+func (b *Broker) Published() [][2]string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.Log)
 }
 
 // History is every payload published to topic, in order.
