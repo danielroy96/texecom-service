@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -106,13 +107,42 @@ func TestDiagnosticsWireless(t *testing.T) {
 		zones[12]["signal"] != 77.0 {
 		t.Errorf("zone 12 %v", zones[12])
 	}
+	if p := radio(12); fmt.Sprint(p["via"]) != "[10]" || fmt.Sprint(p["in_range"]) != "[9 10 11]" ||
+		p["model"] != "Capture P15-W or Q20-W" || p["fault"] != false || radio(9)["via"] != nil {
+		t.Errorf("zone 12's route %v", p)
+	}
 	_, d := r.get(t, "/v1/diagnostics/wireless")
 	if d["signal_mapped"] != true || d["live_error"] != nil {
 		t.Errorf("wireless %v", d)
 	}
+	if rc := d["receivers"].([]any); len(rc) != 1 || rc[0].(map[string]any)["version"] != "3.1.15" || rc[0].(map[string]any)["frequency_mhz"] != 868.0 ||
+		rc[0].(map[string]any)["network"] != 5.0 || rc[0].(map[string]any)["last_zone"] != 40.0 || rc[0].(map[string]any)["jamming"] != false {
+		t.Errorf("receivers %v", rc)
+	}
+	if s := fmt.Sprint(radio(9)["sensors"]); s != "[map[active:false label:Contact]]" {
+		t.Errorf("zone 9's sensors %s", s)
+	}
 	devs := d["devices"].([]any)
 	if len(devs) != 4 || devs[0].(map[string]any)["device_id"] != "200001" || len(devs[0].(map[string]any)["raw"].(string)) != 18 {
 		t.Errorf("devices %v", devs)
+	}
+	if zones[9]["temperature_c"] != 19.0 || zones[12]["temperature_c"] != 23.0 {
+		t.Errorf("temperatures: %v, %v", zones[9]["temperature_c"], zones[12]["temperature_c"])
+	}
+}
+
+// Deleting a device at the keypad clears its type, and may leave its ID.
+func TestDiagnosticsWirelessDeletedDevice(t *testing.T) {
+	r := startWith(t, fastHistory, false)
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Mem[0x06E8+2] = 0xFF })
+	_, d := r.get(t, "/v1/diagnostics/wireless")
+	for _, v := range d["devices"].([]any) {
+		if v.(map[string]any)["zone"] == 11.0 {
+			t.Errorf("zone 11's device was deleted: %v", v)
+		}
+	}
+	if n := len(d["devices"].([]any)); n != 3 {
+		t.Errorf("%d devices, not 3", n)
 	}
 }
 

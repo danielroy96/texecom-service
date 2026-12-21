@@ -23,6 +23,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/haauth"
 	"github.com/danielroy96/texecom-service/internal/history"
+	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/mqttclient"
 	"github.com/danielroy96/texecom-service/internal/panel"
 	"github.com/danielroy96/texecom-service/internal/panelmem"
@@ -132,6 +133,8 @@ func main() {
 			}
 			defer keeper.Logs.Close()
 			srv.History = keeper
+			// Home Assistant's battery and supervision entities, for the zones with a wireless device.
+			keeper.OnConfig = func(m *memmap.Map, config []byte) { svc.SetWirelessZones(m.WirelessZones(config)) }
 			go keeper.Run(ctx)
 			if cfg.Gateway.Tests {
 				srv.StopLeftoverTests(ctx) // the panel's own tests never stop by themselves

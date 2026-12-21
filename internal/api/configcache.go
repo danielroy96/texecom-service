@@ -344,5 +344,8 @@ func (s *Server) warmCache(ctx context.Context) {
 		return
 	}
 	s.mem.Seed(data, latest.Taken, s.History.Ignored(m))
+	if s.History.OnConfig != nil {
+		s.History.OnConfig(m, data)
+	}
 	s.log.Info("settings cache warmed from a snapshot", "snapshot", latest.ID, "taken", latest.Taken)
 }

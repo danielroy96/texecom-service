@@ -9,6 +9,7 @@
 // Home Assistant gets, all on one "Texecom alarm" device:
 //   - an alarm panel per configured area, with "ready to arm" and "last changed by" sensors;
 //   - per used zone: a binary sensor, plus tamper and fault binary sensors;
+//   - per wireless device: battery (low or not) and supervision fault binary sensors;
 //   - panel conditions: mains power, battery low, panel tamper and panel fault binary sensors
 //     (kept across restarts in a retained topic), power readings, and an event entity for the
 //     panel's log;
@@ -139,6 +140,9 @@ type Service struct {
 	listeners          map[int]chan Event
 	nextListener       int
 	outputs            map[int]OutputState // by Connect output location, from OUTPUT messages
+	wireless           map[int]bool        // zones with a wireless device (SetWirelessZones, or a log entry about one)
+	wirelessFaults     map[wirelessFault]bool
+	wirelessKnown      bool // SetWirelessZones has said, so the other zones have none
 
 	// Guard counts wrong ALARM_CODEs from Home Assistant's disarm. New gives one kept in memory;
 	// main replaces it with one kept in data_dir that reports lockouts (CodeLockout).
@@ -170,7 +174,7 @@ func New(cfg *config.Config, sec config.Secrets, broker Broker, timing Timing) *
 		zoneState: map[int]connect.ZoneState{}, users: map[int]string{}, fetching: map[int]bool{},
 		lastOwn: map[int]time.Time{}, ownBy: map[int]string{}, tampers: map[string]bool{}, faults: map[string]bool{},
 		areaBytes: 1, queued: map[Command]bool{}, lastDone: map[int]done{}, listeners: map[int]chan Event{},
-		outputs: map[int]OutputState{}, sent: newSentLog(), Guard: codeguard.New(codeguard.Defaults("home_assistant", ""))}
+		outputs: map[int]OutputState{}, wireless: map[int]bool{}, wirelessFaults: map[wirelessFault]bool{}, sent: newSentLog(), Guard: codeguard.New(codeguard.Defaults("home_assistant", ""))}
 	for _, a := range cfg.Areas {
 		s.areaCfg[a.Number] = a
 		s.areaState[a.Number] = ""

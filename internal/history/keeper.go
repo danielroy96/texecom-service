@@ -39,6 +39,8 @@ type Keeper struct {
 	Snapshots *Snapshots
 	Writes    *Writes   // the write journal
 	Tests     *TestRuns // panel tests run from the app
+	// OnConfig, if set before Run, gets config memory (secrets zeroed) each time a snapshot reads it.
+	OnConfig  func(m *memmap.Map, config []byte)
 	panel     Panel
 	mem       Reader
 	protected [][2]int // config ranges never kept, besides the map's own secrets
@@ -320,6 +322,9 @@ func (k *Keeper) Snapshot(ctx context.Context, reason string) (Snapshot, bool, e
 		k.mu.Unlock()
 	}()
 	Mask(data, k.Ignored(m))
+	if k.OnConfig != nil {
+		k.OnConfig(m, data)
+	}
 	snap, added, err := k.Snapshots.AddAt(data, began, reason, info.Model, info.Firmware)
 	if err != nil {
 		return Snapshot{}, false, err

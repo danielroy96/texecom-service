@@ -49,6 +49,12 @@ func wireless() Resource {
 			Help: "The Ricochet device's ID. Device n is zone n+8; learning or deleting one is done at the keypad."},
 		{Key: "device_type", Label: "Device type", Kind: Enum, Base: 0x06E8, Stride: 1, Size: 1, Mask: 0xF0, Status: Inferred,
 			ReadOnly: true, Options: ricochetTypes(),
+			DecodeFn: func(b []byte) any { // the panel's delete leaves FF here (firmware 0x0DE95C)
+				if b[0] == 0xFF {
+					return nil
+				}
+				return int(b[0] >> 4)
+			},
 			Help: "What kind of Ricochet device it is, as the device reported it when learned (the keypad's Ricochet diagnostics show the same names)."},
 	}}
 }

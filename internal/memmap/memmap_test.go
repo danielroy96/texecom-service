@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
@@ -702,24 +703,135 @@ func TestSettingsFromTheFirmware(t *testing.T) {
 
 func TestDecodeRicochet(t *testing.T) {
 	// The test panel's contact and a PIR as read on 2026-12-09.
-	st, ok := memmap.DecodeRicochet(0, []byte{0x21, 0x22, 0x02, 0x00, 0x00, 0x2e, 0x4a},
+	st, ok := memmap.DecodeRicochet(0, 9, []byte{0x21, 0x22, 0x02, 0x00, 0x00, 0x2e, 0x4a},
 		[]byte{0x00, 0x06, 0, 0, 0, 0, 0x0e, 0x0e, 0, 0, 0})
 	if !ok || st.TypeName != "Contact" || st.LowBattery || *st.LastMessageSeconds != 690 ||
 		len(st.Signal) != 1 || st.Signal[0] != 84 || *st.Repeaters != 0 {
 		t.Errorf("contact %+v", st)
 	}
-	st, _ = memmap.DecodeRicochet(1, []byte{0x12, 0x33, 0x03, 0x00, 0x10, 0xF5, 0x4e},
+	st, _ = memmap.DecodeRicochet(1, 9, []byte{0x12, 0x33, 0x03, 0x00, 0x10, 0xF5, 0x4e},
 		[]byte{0x01, 0x06, 3, 0, 0x44, 0, 0xf9, 0x0d, 0, 0, 0})
 	if st.TypeName != "PIR" || !st.LowBattery || !st.OverAnHour || st.LastMessageSeconds != nil ||
 		*st.Repeaters != 1 || len(st.Signal) != 2 || st.Signal[0] != 100 || st.Signal[1] != 61 {
 		t.Errorf("PIR %+v", st)
 	}
 	// A message record for another device doesn't count.
-	if st, _ := memmap.DecodeRicochet(2, []byte{0x12, 0x33, 0x03, 0, 0, 0xFF, 0x4e}, []byte{0x01, 0x06, 0, 0, 0, 0, 0x44, 0, 0, 0, 0}); st.Signal != nil || st.LastMessageSeconds != nil {
+	if st, _ := memmap.DecodeRicochet(2, 9, []byte{0x12, 0x33, 0x03, 0, 0, 0xFF, 0x4e}, []byte{0x01, 0x06, 0, 0, 0, 0, 0x44, 0, 0, 0, 0}); st.Signal != nil || st.LastMessageSeconds != nil {
 		t.Errorf("other device's message %+v", st)
 	}
-	if _, ok := memmap.DecodeRicochet(4, []byte{0xFF, 0, 0, 0, 0, 0xFF, 0xFF}, nil); ok {
+	if _, ok := memmap.DecodeRicochet(4, 0, []byte{0xFF, 0, 0, 0, 0, 0xFF, 0xFF}, nil); ok {
 		t.Error("empty slot decoded")
+	}
+}
+
+func TestRicochetRoutes(t *testing.T) {
+	// The test panel's contact on 2026-12-21: straight to the receiver, the three PIRs in range.
+	rec := []byte{0x21, 0x22, 0x02, 0, 0, 0x15, 0x3b}
+	st, _ := memmap.DecodeRicochet(0, 9, rec, []byte{0x00, 0x06, 0, 0, 0, 0, 0x15, 0x0e, 0, 0, 0})
+	if st.Model != "Premier Elite Micro Contact-W" || st.Fault || st.Via != nil || !slices.Equal(st.InRange, []int{10, 11, 12}) {
+		t.Errorf("contact %+v", st)
+	}
+	// Relayed through the receiver's devices 2 and 32, nothing reported in range yet.
+	msg := []byte{0x00, 0x02, 2, 32, 0, 0, 0x15, 0x0e, 0, 0, 0}
+	if st, _ = memmap.DecodeRicochet(0, 9, rec, msg); !slices.Equal(st.Via, []int{10, 40}) || st.InRange != nil {
+		t.Errorf("relayed %+v", st)
+	}
+	// Without knowing the receiver there are no zones to name, but the signal still counts.
+	if st, _ = memmap.DecodeRicochet(0, 0, rec, msg); st.Via != nil || *st.Repeaters != 2 {
+		t.Errorf("receiver not known %+v", st)
+	}
+	// Reported, and nothing in range: an empty list, not nil.
+	if st, _ = memmap.DecodeRicochet(0, 9, rec, []byte{0x00, 0x06, 0, 0, 0, 0, 0x15, 0, 0, 0, 0}); st.InRange == nil || len(st.InRange) != 0 {
+		t.Errorf("alone %+v", st)
+	}
+	if st, _ = memmap.DecodeRicochet(1, 9, []byte{0x12, 0x33, 3, 0, 0x08, 1, 0xFF}, nil); !st.Fault || st.LowBattery {
+		t.Errorf("device fault %+v", st)
+	}
+	// On an Optex beam that flag is the detector's battery.
+	if st, _ = memmap.DecodeRicochet(1, 9, []byte{0xA0, 0x33, 3, 0, 0x08, 1, 0xFF}, nil); st.Fault || !st.LowBattery {
+		t.Errorf("beam %+v", st)
+	}
+	// Receivers of 32, 8 and 8 zones: the second starts at zone 41, the third at 49.
+	blocks := []byte{0, 0, 0, 0, 3, 1, 0xFF, 0xFF}
+	for device, want := range map[int]int{0: 9, 31: 9, 32: 41, 39: 41, 40: 49, 48: 0, 64: 0} {
+		if got := memmap.ReceiverFirstZone(blocks, device); got != want {
+			t.Errorf("device %d: first zone %d, not %d", device, got, want)
+		}
+	}
+	if memmap.ReceiverFirstZone(nil, 0) != 0 {
+		t.Error("no table: the first zone isn't known")
+	}
+}
+
+// Models whose bits differ from the usual, from Ricochet Monitor's list.
+func TestRicochetAttributes(t *testing.T) {
+	for _, tc := range []struct {
+		model, data, status   byte
+		sensors, conditions   string // the active ones in capitals
+		alarm, battery, fault bool
+	}{
+		{0x21, 0x00, 0x00, "contact", "device fault, low battery", false, false, false},
+		{0x12, 0x01, 0x10, "MOVEMENT", "device fault, LOW BATTERY", true, true, false},
+		{0x20, 0x04, 0x00, "magnet contact, input 1, INPUT 2", "device fault, low battery", true, false, false},
+		{0x30, 0x02, 0x08, "magnet contact, SHOCK", "DEVICE FAULT, low battery", true, false, true},
+		{0x2F, 0x10, 0x00, "SHOCK", "device fault, low battery", true, false, false},
+		{0x3E, 0x80, 0x00, "contact, t1, SHOCK", "device fault, low battery", true, false, false},
+		{0x40, 0x00, 0x04, "smoke, heat, freeze, test", "DIRTY, device fault, low battery", false, false, false},
+		{0x40, 0x08, 0x00, "smoke, heat, freeze, TEST", "dirty, device fault, low battery", false, false, false},
+		{0x93, 0x00, 0x04, "movement", "MASKED, device fault, low battery", false, false, false},
+		{0xA0, 0x00, 0x0C, "beam", "POOR VISIBILITY (DQ), LOW SENSOR BATTERY, low radio module battery", false, true, false},
+		{0xA1, 0x00, 0x10, "", "low sensor battery, LOW RADIO MODULE BATTERY", false, true, false},
+		{0x42, 0x00, 0x04, "fire", "POWER FAULT, device fault, low battery", false, false, false},
+		{0x52, 0x00, 0x10, "fog active", "device fault, LOW FLUID", false, false, false},
+		{0x60, 0x00, 0x08, "panic", "low battery", false, false, false},
+		{0xD2, 0x00, 0x18, "", "", false, false, false},
+		{0x4F, 0x02, 0x10, "", "device fault, LOW BATTERY", true, true, false}, // not in the list
+	} {
+		st, ok := memmap.DecodeRicochet(0, 9, []byte{tc.model, 0, 0, tc.data, tc.status, 0, 0xFF}, nil)
+		var sensors, conditions []string
+		show := func(label string, on bool) string {
+			if on {
+				return strings.ToUpper(label)
+			}
+			return strings.ToLower(label)
+		}
+		for _, s := range st.Sensors {
+			sensors = append(sensors, show(s.Label, s.Active))
+		}
+		for _, c := range st.Conditions {
+			conditions = append(conditions, show(c.Label, c.Active))
+		}
+		if !ok || strings.Join(sensors, ", ") != tc.sensors || strings.Join(conditions, ", ") != tc.conditions ||
+			st.Alarm != tc.alarm || st.LowBattery != tc.battery || st.Fault != tc.fault {
+			t.Errorf("%02X %02X %02X: %q, %q, %+v", tc.model, tc.data, tc.status, sensors, conditions, st)
+		}
+	}
+}
+
+func TestDecodeReceiver(t *testing.T) {
+	// The test panel's receiver as read on 2026-12-21, on another network number.
+	rec := make([]byte, memmap.ReceiverRecordSize)
+	copy(rec, []byte{0x00, 0x20, 0x20, 0x00, 0x05})
+	copy(rec[0x1D:], []byte{0x82, 3, 1, 15, 0x10})
+	r, ok := memmap.DecodeReceiver(rec)
+	if !ok || r.Expander != 1 || r.FirstZone != 9 || r.LastZone != 40 || r.Version != "3.1.15" || r.Network != 5 ||
+		*r.FrequencyMHz != 868 || r.Tamper || r.Jamming || r.NetworkClash {
+		t.Errorf("receiver %+v", r)
+	}
+	// A second one with eight zones on 433 MHz, its cover off, jammed, sharing a network number.
+	copy(rec, []byte{0x04, 0x08, 0x08, 0x01, 0x45, 0x82, 0x01})
+	r, _ = memmap.DecodeReceiver(rec)
+	if r.Expander != 5 || r.FirstZone != 41 || r.LastZone != 48 || r.Network != 5 || *r.FrequencyMHz != 433 ||
+		!r.Tamper || !r.Jamming || !r.NetworkClash {
+		t.Errorf("second receiver %+v", r)
+	}
+	rec[4] = 0xC5
+	copy(rec[0x1E:], []byte{0, 0, 0})
+	if r, _ = memmap.DecodeReceiver(rec); r.FrequencyMHz != nil || r.Version != "" {
+		t.Errorf("unknown band, no version yet: %+v", r)
+	}
+	if _, ok := memmap.DecodeReceiver(make([]byte, memmap.ReceiverRecordSize)); ok {
+		t.Error("empty record decoded")
 	}
 }
 
@@ -965,5 +1077,44 @@ func TestHelpQuotesNoKeypadLetters(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestReportTemperature(t *testing.T) {
+	for _, c := range []struct {
+		report []byte
+		want   any
+	}{
+		{[]byte{4, 0x15, 0xA7, 0, 0x0E, 0, 0, 0, 0}, 21},
+		{[]byte{4, 0xFB, 0xA7, 0, 0x0E, 0, 0, 0, 0}, -5},
+		{[]byte{0, 0x15, 0, 0, 0, 0, 0, 0, 0}, nil},    // nothing reported
+		{[]byte{4, 0x7F, 0xA7, 0, 0, 0, 0, 0, 0}, nil}, // not a temperature
+		{nil, nil},
+	} {
+		got := memmap.ReportTemperature(c.report)
+		if (got == nil) != (c.want == nil) || got != nil && *got != c.want {
+			t.Errorf("% x: %v, not %v", c.report, got, c.want)
+		}
+	}
+}
+
+func TestWirelessZones(t *testing.T) {
+	m, _ := memmap.Resolve("Elite 64", "V6.06.02LS1")
+	mem := make([]byte, m.ConfigBytes())
+	for i := range 64 {
+		copy(mem[0x51EA+3*i:], []byte{0xFF, 0xFF, 0xFF})
+		mem[0x06E8+i] = 0xFF
+	}
+	learn := func(zone int) { copy(mem[0x51EA+3*(zone-9):], []byte{2, 0x3C, 1}); mem[0x06E8+zone-9] = 0x12 }
+	learn(9)
+	learn(10)
+	learn(11)
+	mem[0x0F0+8], mem[0x0F0+9], mem[0x0F0+11] = 0x80, 0x80, 0x80 // zones 9, 10 and 12 are wireless
+	mem[0x06E8+1] = 0xFF                                         // zone 10's device deleted, its ID left
+	if got := m.WirelessZones(mem); !slices.Equal(got, []int{9}) {
+		t.Errorf("wireless zones %v, not [9]", got)
+	}
+	if got := m.WirelessZones(nil); got != nil {
+		t.Errorf("no memory: %v", got)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,14 @@ func (s *Service) announceAll() {
 	for _, a := range s.cfg.Areas {
 		s.announceArea(a.Number)
 	}
+	for _, z := range s.usedZones() {
+		s.announceZone(z)
+	}
+	s.announcePanel()
+}
+
+// usedZones are the zones Home Assistant gets: the panel's zones in use, and config.yml's.
+func (s *Service) usedZones() []int {
 	zones := map[int]bool{}
 	for z := range s.cfg.Zones {
 		zones[z] = true
@@ -44,15 +53,7 @@ func (s *Service) announceAll() {
 	for z := range s.zoneDetails {
 		zones[z] = true
 	}
-	keys := make([]int, 0, len(zones))
-	for z := range zones {
-		keys = append(keys, z)
-	}
-	slices.Sort(keys)
-	for _, z := range keys {
-		s.announceZone(z)
-	}
-	s.announcePanel()
+	return slices.Sorted(maps.Keys(zones))
 }
 
 // withEntity sets default_entity_id from an area's entity_id, swapping its domain.
@@ -156,6 +157,68 @@ func (s *Service) announceZone(z int) {
 		}
 		s.entity("binary_sensor", fmt.Sprintf("zone_%03d_%s", z, k[0]), extra)
 	}
+	s.announceWireless(z)
+}
+
+// A wireless device's own faults, each with an entity: the panel log's code, the object ID's
+// suffix, what its name adds to the zone's, and the device class.
+type wirelessEntity struct {
+	code                int
+	suffix, name, class string
+}
+
+var wirelessEntities = []wirelessEntity{
+	{99, "battery", "battery", "battery"}, // on = low
+	{97, "supervision", "supervision fault", "problem"},
+}
+
+// announceWireless gives a zone's wireless device its battery and supervision entities, or takes
+// them away once it's known to have no device. They follow the conditions topic, which is
+// retained, so a fault still shows after a restart.
+func (s *Service) announceWireless(z int) {
+	if !s.wireless[z] {
+		if s.wirelessKnown {
+			s.forgetWireless(z)
+		}
+		return
+	}
+	name, entityID := s.zoneName(z), s.cfg.Zones[z].EntityID
+	for _, e := range wirelessEntities {
+		cfg := map[string]any{
+			"name": name + " " + e.name, "unique_id": fmt.Sprintf("texecom_zone_%03d_%s", z, e.suffix),
+			"state_topic":    s.base + "/conditions",
+			"value_template": fmt.Sprintf("{{ 'ON' if %d in value_json.wireless.%s else 'OFF' }}", z, e.suffix),
+			"payload_on":     "ON", "payload_off": "OFF", "device_class": e.class, "entity_category": "diagnostic",
+		}
+		if entityID != "" {
+			cfg["default_entity_id"] = entityID + "_" + e.suffix
+		}
+		s.entity("binary_sensor", fmt.Sprintf("zone_%03d_%s", z, e.suffix), cfg)
+	}
+}
+
+func (s *Service) forgetWireless(z int) {
+	for _, e := range wirelessEntities {
+		s.broker.Publish(fmt.Sprintf("%s/binary_sensor/texecom/zone_%03d_%s/config", s.disco, z, e.suffix), nil, true)
+	}
+}
+
+// SetWirelessZones says which zones have a wireless device, from the panel's settings.
+func (s *Service) SetWirelessZones(zones []int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	set := map[int]bool{}
+	for _, z := range zones {
+		set[z] = true
+	}
+	if s.wirelessKnown && maps.Equal(set, s.wireless) {
+		return
+	}
+	s.wireless, s.wirelessKnown = set, true
+	s.log.Info("wireless devices", "zones", zones)
+	for _, z := range s.usedZones() {
+		s.announceWireless(z)
+	}
 }
 
 // forgetZone takes a zone that's no longer used off Home Assistant (unless config.yml names it).
@@ -166,6 +229,7 @@ func (s *Service) forgetZone(z int) {
 	for _, id := range []string{"zone_%03d", "zone_%03d_tamper", "zone_%03d_fault"} {
 		s.broker.Publish(fmt.Sprintf("%s/binary_sensor/texecom/%s/config", s.disco, fmt.Sprintf(id, z)), nil, true)
 	}
+	s.forgetWireless(z)
 }
 
 func (s *Service) announcePanel() {
@@ -268,9 +332,11 @@ func (s *Service) HandleMQTT(topic string, payload []byte) {
 			Mains   *bool    `json:"mains"`
 			Tampers []string `json:"tampers"`
 			Faults  []string `json:"faults"`
+			// Missing from a copy an older version left.
+			Wireless map[string][]int `json:"wireless"`
 		}
 		if json.Unmarshal(payload, &saved) == nil {
-			s.RestoreConditions(saved.Mains, saved.Tampers, saved.Faults)
+			s.RestoreConditions(saved.Mains, saved.Tampers, saved.Faults, saved.Wireless)
 		}
 		return
 	}

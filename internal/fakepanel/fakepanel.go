@@ -958,6 +958,11 @@ func Fixture(password string) []byte {
 	}
 	copy(m[0x51EA:], []byte{0x20, 0x00, 0x01, 0x02, 0x3C, 0x01, 0x02, 0x3C, 0x02, 0x02, 0x3C, 0x03})
 	copy(m[0x06E8:], []byte{0x21, 0x12, 0x12, 0x12})
+	// The receiver's last report about each (9 bytes a zone, zone 9 first), as read on 2026-12-21:
+	// a count, then perhaps the temperature in °C, the battery and two bytes that vary.
+	for i, r := range [][]byte{{4, 0x13, 0xA7, 0x00, 0x10}, {4, 0x14, 0xA4, 0x00, 0x11}, {4, 0x15, 0xA2, 0x0E, 0x03}, {4, 0x17, 0xA1, 0x00, 0x0F}} {
+		copy(m[0x5518+9*i:], r)
+	}
 	// Secrets outside any resource: the Unique ID, the second code table and module PINs.
 	copy(m[0x5CF4:], []byte("UNIQUE-ID-AND-RADIO-KEY-32-BYTES"))
 	for i := range 8 {
@@ -1054,7 +1059,8 @@ func (p *Panel) networkLive() {
 
 // ricochetLive fills the live Ricochet records (memmap.RicochetLive: at UDL live 0x2224 and
 // 0x261C) for the four devices as the real panel had them on 2026-12-09, with zone 12 relayed
-// through zone 10, its battery low and its last message over an hour ago.
+// through zone 10, its battery low and its last message over an hour ago. One receiver has the
+// first 32 wireless zones, as there.
 func (p *Panel) ricochetLive() {
 	for d := range 64 {
 		copy(p.Live[0x2224+7*d:], []byte{0xFF, 0, 0, 0, 0, 0xFF, 0xFF})
@@ -1077,6 +1083,10 @@ func (p *Panel) ricochetLive() {
 	for k, m := range msgs {
 		copy(p.Live[0x261C+11*k:], m)
 	}
+	copy(p.Live[0x2C70:], []byte{0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF})
+	// The receiver's own record: expander 1, 32 zones, network 5 on 868 MHz, version 3.1.15.
+	copy(p.Live[0x23EC:], []byte{0x00, 0x20, 0x20, 0x00, 0x05})
+	copy(p.Live[0x23EC+0x1D:], []byte{0x82, 3, 1, 15, 0x10})
 }
 
 // systemLog is the system log of the model the panel says it is (Identity), from its memory map;

@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"slices"
 	"strconv"
@@ -265,11 +266,11 @@ func TestPanelConditions(t *testing.T) {
 func TestConditionsSurviveARestart(t *testing.T) {
 	r := start(t, testTiming())
 	on := true
-	r.svc.RestoreConditions(&on, nil, []string{"Supervision Fault: Bedroom"})
-	r.svc.RestoreConditions(nil, nil, []string{"something stale"}) // only the first copy counts
+	r.svc.RestoreConditions(&on, nil, []string{"Supervision Fault: Bedroom"}, map[string][]int{"supervision": {11}})
+	r.svc.RestoreConditions(nil, nil, []string{"something stale"}, nil) // only the first copy counts
 	r.svc.mu.Lock()
 	defer r.svc.mu.Unlock()
-	if !r.svc.faults["Supervision Fault: Bedroom"] || len(r.svc.faults) != 1 {
+	if !r.svc.faults["Supervision Fault: Bedroom"] || len(r.svc.faults) != 1 || !r.svc.wirelessFaults[wirelessFault{97, 11}] {
 		t.Errorf("faults %v", r.svc.faults)
 	}
 }
@@ -393,4 +394,44 @@ func TestSnapshotAndEvents(t *testing.T) {
 	if z := zones[9].(map[string]any); z["name"] != "Front Door" || z["type_name"] != "Entry/Exit 1" {
 		t.Errorf("zone 9 %v", z)
 	}
+}
+
+// A wireless device's battery and supervision each have an entity, once its zone is known to
+// have one, reading the retained conditions; they go when the device does.
+func TestWirelessDeviceEntities(t *testing.T) {
+	r := start(t, testTiming())
+	r.online(t)
+	cfg := func(z int, suffix string) string {
+		v, _ := r.broker.Get(fmt.Sprintf("homeassistant/binary_sensor/texecom/zone_%03d_%s/config", z, suffix))
+		return v
+	}
+	if cfg(9, "battery") != "" {
+		t.Error("a battery entity before the zone is known to be wireless")
+	}
+	r.svc.SetWirelessZones([]int{9, 11})
+	door := r.broker.JSON("homeassistant/binary_sensor/texecom/zone_009_battery/config")
+	if door["name"] != "Front door battery" || door["device_class"] != "battery" || door["state_topic"] != "texecom/conditions" ||
+		door["default_entity_id"] != "binary_sensor.alarm_front_door_battery" ||
+		door["value_template"] != "{{ 'ON' if 9 in value_json.wireless.battery else 'OFF' }}" {
+		t.Errorf("zone 9's battery: %v", door)
+	}
+	sup := r.broker.JSON("homeassistant/binary_sensor/texecom/zone_011_supervision/config")
+	if sup["name"] != "Bedroom supervision fault" || sup["device_class"] != "problem" {
+		t.Errorf("zone 11's supervision: %v", sup)
+	}
+	// The conditions keep them by zone number, so zones with the same name don't share one.
+	faults := func() string { return fmt.Sprint(r.broker.JSON("texecom/conditions")["wireless"]) }
+	r.panel.Push(logMsg(97, 20, 11))
+	r.panel.Push(logMsg(99, 20, 9))
+	testutil.Eventually(t, wait, "both faults", func() bool { return faults() == "map[battery:[9] supervision:[11]]" })
+	r.panel.Push(logMsg(97, 10, 11))
+	testutil.Eventually(t, wait, "supervision back", func() bool { return faults() == "map[battery:[9] supervision:[]]" })
+
+	r.svc.SetWirelessZones([]int{9})
+	if cfg(11, "battery") != "" || cfg(11, "supervision") != "" || cfg(9, "battery") == "" {
+		t.Error("only zone 11's should have gone")
+	}
+	// A log entry about a device the settings didn't show still gives it its entities.
+	r.panel.Push(logMsg(99, 20, 10))
+	testutil.Eventually(t, wait, "zone 10's battery", func() bool { return cfg(10, "battery") != "" })
 }

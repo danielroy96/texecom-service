@@ -10,7 +10,8 @@ settings, users, keypad, tests and history.
 
 ![The dashboard, running against the simulated panel](docs/images/dashboard.png)
 
-- **Home Assistant over MQTT:** an alarm panel per area, a sensor per zone (with tamper and fault),
+- **Home Assistant over MQTT:** an alarm panel per area, a sensor per zone (with tamper and fault, and
+  low battery and supervision for a wireless device),
   panel power and conditions, and the panel's event log. Discovered automatically.
 - **The panel's settings, safely:** zones, areas, users, keypads, outputs, timers and more, read
   and (when you turn it on) changed. Every change is journalled and can be undone.

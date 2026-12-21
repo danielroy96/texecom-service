@@ -5,6 +5,7 @@ package panel
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/connect"
@@ -14,7 +15,7 @@ import (
 // ---------------------------------------------------------------------------- conditions
 
 // RestoreConditions applies our retained copy, from before a restart, if nothing newer is known.
-func (s *Service) RestoreConditions(mains *bool, tampers, faults []string) {
+func (s *Service) RestoreConditions(mains *bool, tampers, faults []string, wireless map[string][]int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.conditionsRestored {
@@ -27,6 +28,11 @@ func (s *Service) RestoreConditions(mains *bool, tampers, faults []string) {
 	for _, f := range faults {
 		s.faults[f] = true
 	}
+	for _, e := range wirelessEntities {
+		for _, z := range wireless[e.suffix] {
+			s.wirelessFaults[wirelessFault{e.code, z}] = true
+		}
+	}
 	if s.mains == nil && mains != nil {
 		s.mains = mains
 	}
@@ -35,7 +41,18 @@ func (s *Service) RestoreConditions(mains *bool, tampers, faults []string) {
 }
 
 func (s *Service) conditions() map[string]any {
-	return map[string]any{"mains": s.mains, "tampers": sortedKeys(s.tampers), "faults": sortedKeys(s.faults)}
+	wireless := map[string][]int{} // the zones with each wireless fault, by number: names can change or repeat
+	for _, e := range wirelessEntities {
+		zones := []int{}
+		for f := range s.wirelessFaults {
+			if f.code == e.code {
+				zones = append(zones, f.zone)
+			}
+		}
+		slices.Sort(zones)
+		wireless[e.suffix] = zones
+	}
+	return map[string]any{"mains": s.mains, "tampers": sortedKeys(s.tampers), "faults": sortedKeys(s.faults), "wireless": wireless}
 }
 
 func (s *Service) publishConditions() { s.pub(s.base+"/conditions", s.conditions(), true) }
@@ -200,6 +217,29 @@ func (s *Service) onMessage(m connect.Message) {
 	}
 }
 
+// wirelessFault is a fault only a wireless device logs (wirelessEntities), and its zone.
+type wirelessFault struct{ code, zone int }
+
+// onWirelessFault keeps a wireless device's fault by its zone.
+func (s *Service) onWirelessFault(code, zone int, active bool) {
+	// Its zone has a wireless device, then, even if the settings haven't said.
+	if !s.wireless[zone] {
+		s.wireless[zone] = true
+		s.announceWireless(zone)
+	}
+	f := wirelessFault{code, zone}
+	if s.wirelessFaults[f] == active {
+		return
+	}
+	if active {
+		s.wirelessFaults[f] = true
+	} else {
+		delete(s.wirelessFaults, f)
+	}
+	s.conditionsRestored = true // as setCondition
+	s.publishConditions()
+}
+
 func (s *Service) flagsSoon() {
 	if s.flagsDue.IsZero() {
 		s.flagsDue = time.Now().Add(s.timing.FlagsAfterEvent)
@@ -232,6 +272,9 @@ func (s *Service) onLog(m connect.LogEvent) {
 	} else if name, ok := connect.FaultLogs[m.Code]; ok {
 		if zone, ok := event["zone"]; ok && connect.ZoneFaultLogs[m.Code] {
 			name = fmt.Sprintf("%s: %s", name, zone)
+			if slices.ContainsFunc(wirelessEntities, func(e wirelessEntity) bool { return e.code == m.Code }) {
+				s.onWirelessFault(m.Code, m.Parameter, active)
+			}
 		}
 		if m.Code == 47 && active { // AC Fail; mains coming back shows in the power readings
 			f := false

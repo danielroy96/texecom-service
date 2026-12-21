@@ -170,10 +170,10 @@ because the devices sit on zones 9–12.
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
 | 0x51EA | 3 × 64 | Device ID, by zone − 9 (`FF FF FF` empty). The panel sends it to the receiver with the type byte below | decoded (firmware) |
-| 0x06E8 | 1 × 64 | Device type, by zone − 9 (`FF` empty). High nibble = type, in the order of the keypad's Ricochet diagnostics names: 0 Mstrs, 1 PIR, 2 Cntct, 3 Shock, 4 Sfty, 5 Sndrs, 6 PA, 7 Input, 8 Bldg, 9 EPIR, 10 Beam, 11–12 `?????`, 13 I/O, 14–15 Devel. Low nibble not known (1 on the contact, 2 on the PIRs). The live record's first byte is a copy | decoded (firmware; `21` contact, `12` PIRs here) |
-| 0x54D0 | 9 × 64 | What the receiver last reported about each device, by **zone − 1** (so zone 9 is 0x5518; zones 1–8 unused). Byte 0 = how many bytes follow (4 here), then the bytes. Written only by the receiver's report (0x0DE2BD), which raises byte 0 if a longer report comes; nothing in the panel reads them back, so their meaning is the receiver's. They change on their own (`Volatile`). This panel: byte 1 is 0x14–0x18 and steady per device (room temperature in °C?), byte 2 is 0xA1–0xA4 (battery?), bytes 3–4 vary. Served raw by `/v1/diagnostics/wireless` | located; bytes not decoded |
+| 0x06E8 | 1 × 64 | Device type, by zone − 9 (`FF` empty: the panel's delete, 0x0DE95C, sets it, and wasn't seen to clear the ID above, so this says whether a device is learned). High nibble = type, in the order of the keypad's Ricochet diagnostics names: 0 Mstrs, 1 PIR, 2 Cntct, 3 Shock, 4 Sfty, 5 Sndrs, 6 PA, 7 Input, 8 Bldg, 9 EPIR, 10 Beam, 11–12 `?????`, 13 I/O, 14–15 Devel. The whole byte is the model, as Texecom's Ricochet Monitor 2.20 lists them (its `devices.txt`; the names are in `internal/memmap/ricochet.go`): `21` Premier Elite Micro Contact-W, `12` Capture P15-W or Q20-W here, both matching the labels on the devices (2026-12-21). The live record's first byte is a copy | decoded (firmware; `21` contact, `12` PIRs here) |
+| 0x54D0 | 9 × 64 | What the receiver last reported about each device, by **zone − 1** (so zone 9 is 0x5518; zones 1–8 unused). Byte 0 = how many bytes follow (4 here), then the bytes. Written only by the receiver's report (0x0DE2BD), which raises byte 0 if a longer report comes; nothing in the panel reads them back, so their meaning is the receiver's. They change on their own (`Volatile`). This panel, zones 9–12: byte 1 was 21, 20, 22, 24 on 2026-12-03 and 19, 20, 21, 23 on 2026-12-21, so probably the temperature in °C (the manual says some devices report one); not checked against a thermometer. Byte 2 was `A7 A0 A3 A0`, then `A7 A4 A2 A1`: perhaps the battery, but its scale isn't known. Ricochet Monitor 2.20 doesn't help: the device record it gets from the receiver (type, ID, mode, route, signal, poll time, status, data, zone text) has no battery level or temperature, only the power fault bit. Bytes 3–4 vary. Served raw by `/v1/diagnostics/wireless`, with byte 1 as `temperature_c` | byte 1 inferred; the rest not decoded |
 | 0x5710 | 9 × 64 | A second per-zone table of the same shape, cleared with the first; blank here and nothing else in the firmware uses it | unknown |
-| 0x54C8 | 1 × 8 | A byte per wireless expander, sent to it when it starts (`17` for this one). Probably the "Configure Radio" setting | located |
+| 0x54C8 | 1 × 8 | A byte per wireless expander, sent to it when it starts (`17` for this one). Probably the "Configure Radio" setting: the receiver reports the same byte back (byte 4 of its record, below), where the low six bits are the network number and the top two the band | located; the bits inferred |
 | 0x0F0 | 1 × 64 | Zone wiring: bit 7 = Ricochet, low five bits = device mode (Exp O/P 8 is 17, `91` on zone 12). The firmware's mode names, in order: Always Awake, Hybrid, Auto, then output options for Ricochet output modules (Exp O/P 1-2, 3-4, 5-6, 7-8, 1-3, 4-6, Device Specific, Exp O/P 1…8) | verified 2026-12-14 (0, 1, 2 and 17 saved at the keypad; the rest by the firmware's order) |
 
 ### Live memory (RAM)
@@ -186,6 +186,8 @@ address. Checked 2026-12-09 by matching both tables' contents to the four device
 | --- | --- | --- | --- |
 | 0x2222 (0x2224) | 7 × 64 | A live record per device, by zone − 9; byte 0 `FF` = no device | decoded (firmware, checked) |
 | 0x261A (0x261C) | 11 × 128 | A pool of last-message records; a device's record says which slot is its own | decoded (firmware, checked) |
+| 0x2C6E (0x2C70) | 1 × 8 | Which receiver has each block of eight wireless zones (from zone 9), as an index into the panel's expander records; `FF` none. `00 00 00 00 FF…` here: one receiver with 32 zones | decoded (firmware 0x0DC5D2, checked) |
+| 0x23EA (0x23EC) | 0x23 × 16 | A record per receiver, by the index in the table above; layout below | decoded (firmware; read once here, 2026-12-21) |
 | 0x04CC, 0x04D0, 0x04D4 | 4 each | Far pointers to the diagnostics screen's default texts in flash: `->???->???->XP`, ` ??>> ??>> ??@XP` and the status letters `     AAAS  PD TT` | checked |
 
 Live record (0x2222 + 7 × (zone − 9)), as the keypad's Ricochet diagnostics (0x0E1C18) show it:
@@ -194,7 +196,7 @@ Live record (0x2222 + 7 × (zone − 9)), as the keypad's Ricochet diagnostics (
 | --- | --- |
 | 0 | Device type (as 0x06E8). `FF` = no device |
 | 1–2 | Little-endian word. Low nibble: the mode the device last reported; next nibble: the mode the panel expects (the panel resends the device's settings when they differ); the higher bits are the panel's bookkeeping for that. `22 02` contact, `33 03` PIRs |
-| 3–4 | Status flags, shown as `Status: ` and 16 letters, bit 15 first: uppercase when set. Byte 3 bits 0–2 = `AAA` (alarm inputs); byte 4 bit 7 = `S`, bit 4 = `P` (probably low battery: the keyfob screen shows the same bit as "Low Bat"), bit 3 = `D`, bits 0–1 = `TT` (tampers, probably). `S` and `D` aren't known. All clear here |
+| 3–4 | Status flags, shown as `Status: ` and 16 letters, bit 15 first: uppercase when set. Byte 3 bits 0–2 = `AAA` (alarm inputs); byte 4 bit 7 = `S`, bit 4 = `P` power fault (low battery: the keyfob screen shows the same bit as "Low Bat"), bit 3 = `D` device fault, bits 0–1 = `TT` front and rear tamper. Ricochet Monitor gives bits 0, 1, 3 and 4 those names for any device that doesn't list its own; on Optex beams (types `A0`–`A4`) bit 3 is the detector's battery and bit 4 the radio module's, and bit 2 is a dirty smoke head (`40`), a masked detector (`93`) or a beam weakened by the weather (DQ: `A0`, `A2`). It also names each bit of byte 3 by model: `30` is contact and shock, `20` contact and two inputs, `40` smoke, heat, freeze and test, and some shock models (`2F`, `3E`, `3F`) use bits above the keypad's three. These are the same two bytes: the panel's reply to Ricochet Monitor (0x0E2496) copies byte 4 as the status and byte 3 as the data, unchanged. All the models are in `ricochetModels`; only `21` and `12` could be checked here. `S` isn't known. All clear here |
 | 5 | Time since the device's last message, in 15-second steps: shown as "Msg ### mins ago" ((value + 3) / 4 minutes); 0xF0–0xFE ">1hr since msg"; `FF` "No msg recvd yet". It counted up 2 between reads 30 s apart |
 | 6 | Its slot in the message pool, `FF` none |
 
@@ -203,9 +205,29 @@ Message record (0x261A + 11 × slot):
 | Byte | What |
 | --- | --- |
 | 0–1 | Little-endian word: bits 0–8 = device (zone − 9); bit 9 = route and signal below are valid; bit 10 = bytes 7–10 are valid |
-| 2–3 | The repeaters the message came through (Ricochet devices relay for each other): each nonzero byte is a device on the same expander, shown as its zone. `00 00` = straight to the receiver |
+| 2–3 | The repeaters the message came through (Ricochet devices relay for each other): each nonzero byte is a device on the same expander, shown as its zone: number + 8 × the receiver's first block + 8 (0x0E15E6; the blocks are at 0x2C6E below). `00 00` = straight to the receiver, as all four here |
 | 4–6 | Signal of each hop (byte 6 = the last hop, into the receiver), signed. The keypad shows each as a percentage: (value + 62) × 100 / 90, kept within 0–100 (the constants are at 0x0A0754). This panel: contact 14 (84%), PIRs −7 (61%), 68 and 74 (100%) |
-| 7–10 | A 32-bit value from another report (0x0E, 0x0D, 0x0B, 0x07 here); the diagnostics screen doesn't show it | 
+| 7–10 | The other devices in range, little-endian: bit n − 1 = device n on the same receiver. They could relay for this one if its own path fails. `0E`, `0D`, `0B`, `07` here (devices 1–4), on 2026-12-09 and again on 2026-12-21: each has the other three. Ricochet Monitor gets the same list for each device from the receiver (its `security` record) and calls it signal security; its help says the receiver takes about 20 minutes to gather it. The diagnostics screen doesn't show it |
+
+Receiver record (0x23EA + 0x23 × index). The names come from what the panel tells Ricochet Monitor
+(0x0E2B7E) and what it logs from the receiver's status (0x0DD9A8). Not compared with the keypad or
+the receiver's label yet.
+
+| Byte | What |
+| --- | --- |
+| 0 | Which expander it is, from 0. It also sets its zones: the first is 8 × this + 9. `00` here |
+| 1–2 | How many zones it has, then how many the panel gives it. `20 20` (32) here |
+| 3 | The receiver's number among the receivers, from 0 |
+| 4 | Radio: bits 0–5 = network number, bits 6–7 = band (0 = 868, 1 = 433, 2 = 866 MHz, the order of Ricochet Monitor's own table). `17` here: network 23, 868 MHz |
+| 5 | Bit 7 = tamper (logged as Expander Tamper), bit 1 = radio jamming (logged as Radio Jamming). `00` here |
+| 6 | Bit 0 = another receiver on the panel has the same byte 4, so they'd clash |
+| 0x1D | The panel's bookkeeping while it sets the receiver up |
+| 0x1E–0x20 | Firmware version. `03 01 0F` (3.1.15) here |
+
+**Ricochet Monitor through the panel:** UDL command `r` (0x72, handled at 0x0EC1D6) carries
+Monitor's own messages to the panel, which answers them from the tables above (0x0E2B7E). That is
+how Wintex connects it, over the normal UDL link. The service doesn't send `r`: what it would give
+us is already read from RAM, and which of its messages change something hasn't been worked out.
 
 The keypad screen (engineer menu, Ricochet Diag) steps through zones 9–72 and shows, per device:
 its type, then pages for the route (`->zone->zone->XP`), the signal of each hop, the status

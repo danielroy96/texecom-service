@@ -297,8 +297,8 @@ func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 		conditions, _ = c["faults"].([]string)
 	}
 	out := map[string]any{"devices": []map[string]any{}, "zones": []map[string]any{}, "signal_mapped": m0 != nil && m0.Ricochet.Devices.Stride > 0,
-		"live_error": nil,
-		"archive":    s.History != nil, "config_error": nil, "jamming": nil,
+		"live_error": nil, "receivers": []map[string]any{}, "since": nil, // when each zone's activations were first counted
+		"archive": s.History != nil, "config_error": nil, "jamming": nil,
 		"jamming_events": s.recentLog([]int{codeJamming}, 5)}
 	if j := s.recentLog([]int{codeJamming}, 1); len(j) > 0 {
 		out["jamming"] = connect.GroupsStarting[j[0].Group]
@@ -311,6 +311,7 @@ func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	devices, err := s.shownItems(ctx, "wireless")
+	temperature := map[int]*int{} // by zone
 	if err == nil {
 		var raw []byte
 		tbl := m.WirelessDiagnostics
@@ -318,14 +319,15 @@ func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 			raw, err = s.mem.Read(ctx, link.Normal, tbl.Base, tbl.Stride*len(devices), 30*time.Second)
 		}
 		for n := 1; n <= len(devices); n++ {
-			id, _ := devices[n]["device_id"].(string)
-			if id == "" {
+			if !memmap.WirelessLearned(devices[n]) {
 				continue
 			}
-			d := map[string]any{"number": n, "device_id": id, "raw": nil, "signal": nil, "battery": nil}
-			if len(raw) >= tbl.Stride*n {
-				d["raw"] = hex.EncodeToString(raw[tbl.Stride*(n-1) : tbl.Stride*n])
+			d := map[string]any{"number": n, "zone": n + 8, "device_id": devices[n]["device_id"], "raw": nil, "signal": nil, "battery": nil}
+			if tbl.Stride > 0 && len(raw) >= tbl.Stride*n {
+				report := raw[tbl.Stride*(n-1) : tbl.Stride*n]
+				d["raw"] = hex.EncodeToString(report)
 				d["raw_address"] = tbl.Base + tbl.Stride*(n-1)
+				temperature[n+8] = memmap.ReportTemperature(report)
 			}
 			out["devices"] = append(out["devices"].([]map[string]any), d)
 		}
@@ -339,17 +341,32 @@ func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 	details, states := s.panel.Zones()
 	var counts map[int]history.ZoneActivity
 	if a := s.activity(); a != nil {
-		_, counts = a.Get()
+		out["since"], counts = a.Get()
 	}
 	supervision, battery := s.lastByZone([]int{codeSupervision}), s.lastByZone([]int{codeLowBattery})
 	var wirelessZones []int
 	for z := 1; z <= len(zones); z++ {
-		if wl, _ := zones[z]["wireless"].(bool); wl {
+		if wl, _ := zones[z]["wireless"].(bool); wl && z > 8 { // the first eight are always wired
 			wirelessZones = append(wirelessZones, z)
 		}
 	}
-	radio, lerr := s.ricochet(ctx, m, wirelessZones)
+	blocks, receivers, lerr := s.receivers(ctx, m)
+	var radio map[int]memmap.RicochetStatus
+	if lerr == nil {
+		radio, lerr = s.ricochet(ctx, m, wirelessZones, blocks)
+	}
 	out["live_error"] = errText(lerr)
+	if len(receivers) > 0 {
+		expanders, _ := s.shownItems(ctx, "expanders") // only for their names
+		list := []map[string]any{}
+		for _, rc := range receivers {
+			name, _ := expanders[rc.Expander]["name"].(string)
+			list = append(list, map[string]any{"name": name, "expander": rc.Expander, "first_zone": rc.FirstZone, "last_zone": rc.LastZone,
+				"version": rc.Version, "network": rc.Network, "frequency_mhz": rc.FrequencyMHz,
+				"tamper": rc.Tamper, "jamming": rc.Jamming, "network_clash": rc.NetworkClash})
+		}
+		out["receivers"] = list
+	}
 	for z := 1; z <= len(zones); z++ {
 		v := zones[z]
 		if wl, _ := v["wireless"].(bool); !wl {
@@ -362,7 +379,7 @@ func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 			"condition": nil, "last_active": nil, "activations": nil, "signal": nil,
 			"supervision_fault": s.faultActive(supervision, z, "Supervision Fault", names, conditions),
 			"low_battery":       s.faultActive(battery, z, "RF Device Low Battery", names, conditions),
-			"last_supervision":  nil, "last_low_battery": nil}
+			"last_supervision":  nil, "last_low_battery": nil, "temperature_c": temperature[z]}
 		if st, ok := states[z]; ok {
 			zone["condition"] = st.Condition()
 		}
@@ -397,9 +414,40 @@ func (s *Server) zoneLabel(z int) string {
 	return ""
 }
 
+// receivers reads which receiver has each eight wireless zones, and those receivers' records.
+func (s *Server) receivers(ctx context.Context, m *memmap.Map) (blocks []byte, out []memmap.RicochetReceiver, err error) {
+	rl := m.Ricochet
+	if rl.Receivers == 0 {
+		return nil, nil, nil
+	}
+	if blocks, err = s.mem.ReadRaw(ctx, link.Normal, udl.Live, rl.Receivers, memmap.ReceiverBlocks); err != nil {
+		return nil, nil, err
+	}
+	var used []int
+	for _, b := range blocks {
+		if b < 16 && !slices.Contains(used, int(b)) { // the panel has room for 16
+			used = append(used, int(b))
+		}
+	}
+	t := rl.ReceiverRecords
+	if t.Stride == 0 || len(used) == 0 {
+		return blocks, nil, nil
+	}
+	recs, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, t.Base, t.Stride*(slices.Max(used)+1))
+	if err != nil {
+		return blocks, nil, err
+	}
+	for _, i := range used {
+		if r, ok := memmap.DecodeReceiver(recs[t.Stride*i : t.Stride*(i+1)]); ok {
+			out = append(out, r)
+		}
+	}
+	return blocks, out, nil
+}
+
 // ricochet reads the live state of the wireless devices on zones (memmap.RicochetLive): their
 // records, then the span of message slots they name.
-func (s *Server) ricochet(ctx context.Context, m *memmap.Map, zones []int) (map[int]memmap.RicochetStatus, error) {
+func (s *Server) ricochet(ctx context.Context, m *memmap.Map, zones []int, receivers []byte) (map[int]memmap.RicochetStatus, error) {
 	rl := m.Ricochet
 	if rl.Devices.Stride == 0 || len(zones) == 0 {
 		return nil, nil
@@ -434,7 +482,7 @@ func (s *Server) ricochet(ctx context.Context, m *memmap.Map, zones []int) (map[
 		if k := memmap.RicochetSlot(rec(z)); k >= lo && k <= hi {
 			msg = msgs[rl.Messages.Stride*(k-lo) : rl.Messages.Stride*(k-lo+1)]
 		}
-		if st, ok := memmap.DecodeRicochet(z-9, rec(z), msg); ok {
+		if st, ok := memmap.DecodeRicochet(z-9, memmap.ReceiverFirstZone(receivers, z-9), rec(z), msg); ok {
 			out[z] = st
 		}
 	}
