@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
+	"github.com/danielroy96/texecom-service/internal/panel"
 	"github.com/danielroy96/texecom-service/internal/testutil"
 )
 
@@ -23,15 +24,19 @@ func TestOutputs(t *testing.T) {
 		t.Fatalf("no %s in %v", name, out["outputs"])
 		return nil
 	}
-	_, out := r.get(t, "/v1/outputs")
+	// Read with Get Outputs just after the session comes up, before any message.
+	var out map[string]any
+	testutil.Eventually(t, 5*time.Second, "every output location read", func() bool {
+		_, out = r.get(t, "/v1/outputs")
+		return len(out["locations"].([]any)) == panel.OutputLocations
+	})
 	if out["config_error"] != nil {
 		t.Errorf("config: %v", out["config_error"])
 	}
-	// Read with Get Outputs at the start of the session, before any message.
 	if o := output(out, "Digi output 1"); o["on"] != false || o["location"] != 1.0 || o["bit"] != 0.0 {
 		t.Errorf("digi output 1 before any message: %v", o)
 	}
-	if locs := out["locations"].([]any); len(locs) != 10 || locs[0].(map[string]any)["source"] != "read" {
+	if locs := out["locations"].([]any); locs[0].(map[string]any)["source"] != "read" {
 		t.Errorf("locations read at the start: %v", locs)
 	}
 	if n := sent(r, connect.CmdGetOutputs); n != 10 {
