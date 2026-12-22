@@ -2,6 +2,7 @@ package fakepanel_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"testing"
@@ -79,6 +80,44 @@ func TestLoseReplies(t *testing.T) {
 	p.Lock(func(p *fakepanel.Panel) { keys = len(p.ConnectKeys) })
 	if keys != 2 {
 		t.Errorf("%d keys pressed, want 2 (one per request)", keys)
+	}
+}
+
+// A disarm must close an armed interval in the archive. A cancelled exit
+// delay or an already disarmed area must not create a phantom interval.
+func TestDisarmLog(t *testing.T) {
+	p := fakepanel.New("devpw")
+	l := dial(t, p)
+	ctx := context.Background()
+	ack := func(command byte, body []byte) {
+		t.Helper()
+		if ok, err := l.Acked(ctx, link.Normal, command, body); err != nil || !ok {
+			t.Fatalf("command %d: %v %v", command, ok, err)
+		}
+	}
+	pointer := func() uint16 {
+		t.Helper()
+		data, err := l.Request(ctx, link.Normal, connect.CmdGetLogPointer, nil)
+		if err != nil || len(data) != 2 {
+			t.Fatalf("log pointer: %v %v", data, err)
+		}
+		return binary.LittleEndian.Uint16(data)
+	}
+	ack(connect.CmdLogin, []byte("devpw"))
+	for _, arm := range []byte{connect.ArmFull, connect.ArmPart1} {
+		ack(connect.CmdArmAreas, []byte{arm, 1})
+		before := pointer()
+		ack(connect.CmdDisarmAreas, []byte{1})
+		ack(connect.CmdDisarmAreas, []byte{1})
+		if got := pointer(); got != before+1 {
+			t.Fatalf("disarming twice moved the pointer from %d to %d, want one entry", before, got)
+		}
+	}
+	p.Lock(func(p *fakepanel.Panel) { p.Exiting = true })
+	before := pointer()
+	ack(connect.CmdDisarmAreas, []byte{1})
+	if got := pointer(); got != before {
+		t.Fatalf("cancelled exit added a disarm entry, pointer moved from %d to %d", before, got)
 	}
 }
 

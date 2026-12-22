@@ -488,8 +488,12 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		p.arm(body[0])
 	case connect.CmdDisarmAreas:
 		reply(connect.ACK)
+		wasArmed := p.Armed
 		p.Armed, p.Alarm, p.Exiting, p.Part, p.Entry = false, false, false, false, 0
 		p.push([]byte{connect.MsgArea, 1, 0})
+		if wasArmed {
+			p.addLog(42, 5, 0, 1) // Remote Open/Close, Disarmed
+		}
 		p.reinstate()
 	default:
 		ack(false)

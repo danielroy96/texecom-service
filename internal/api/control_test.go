@@ -211,7 +211,7 @@ func TestLogMarksTheAppsCommands(t *testing.T) {
 		if code, out := r.call(t, "POST", "/v1/areas/1/disarm", map[string]any{"code": "2468", "by": "Sam"}, token); code != 200 {
 			t.Fatalf("disarm: %d %v", code, out)
 		}
-		r.panel.Log(42, 5, 0, 1) // REMOTE Disarmed (the fake panel doesn't log one itself)
+		testutil.Eventually(t, 5*time.Second, "disarmed", func() bool { return areaState(t, r) == "disarmed" })
 		r.panel.Log(37, 6, 3, 1) // user 3 sets the area at a keypad straight after: not the app's
 		want := []struct {
 			code, group, parameter int
