@@ -333,6 +333,13 @@ modem level were skipped. Speaker Tones (item 8): a flag screen whose change lan
 (`ff` → `bf` with tone 7 off), not 0x1A71. Snapshot diffs showed nothing else; everything was set
 back and the snapshot after logging off matched the one before.
 
+The configuration descriptions follow INS176-15 §5.3. Options 40 and 49 depend on keyfob PA
+(38) and two-step keyfob arming (48) respectively. The clock adjustment is a signed correction
+in seconds at midnight. Clock synchronisation by another system is installation-specific.
+The Global Options text menus are on pp. 76–77. Location text is edited under System Text
+and displayed in Engineer Utilities. Custom output messages 1 and 2 are silent, while 3 and
+4 include an audible warning.
+
 **Digi channels, checked at the keypad, 2026-12-05**. System Outputs →
 Digi Channels (item 2) lists 16 channels, Down stepping through them; 1–8 matched the records at
 0x1430, but 9 showed Tamper Alarm and 10 Mains Power Off, which the records at 0x1450 don't hold.

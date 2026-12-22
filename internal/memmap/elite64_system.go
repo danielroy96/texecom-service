@@ -168,9 +168,9 @@ func systemConfig() Resource {
 		{26, "bell_trigger", "Bell starts on", "Bells and sounders", "First alarm", "Confirmed (second) alarm", "The external sounder can wait for a second alarm before sounding."},
 		{27, "sounder_trigger", "Internal sounders start on", "Bells and sounders", "First alarm", "Confirmed (second) alarm", "Controls whether internal sounders wait for confirmation."},
 		{55, "part_arm_squawk", "Bell squawk on part arm", "Bells and sounders", "Yes", "No", ""},
-		{2, "clock", "Clock", "Clock", "12-hour", "24-hour", ""},
-		{3, "summer_time", "Summer time", "Clock", "Automatic BST/GMT", "Manual", "Automatic: an hour forward on the last Sunday in March and back on the last Sunday in October."},
-		{31, "clock_source", "Clock source", "Clock", "Mains (50 Hz)", "Crystal", ""},
+		{2, "clock", "Clock format", "Clock", "12-hour", "24-hour", "How the time is displayed on keypads."},
+		{3, "summer_time", "Summer time", "Clock", "Automatic BST/GMT", "Manual", "Automatic BST/GMT moves the clock forward an hour on the last Sunday in March and back an hour on the last Sunday in October."},
+		{31, "clock_source", "Clock source", "Clock", "Mains (50 Hz)", "Crystal", "The panel keeps time using the mains frequency or its internal crystal."},
 		{4, "armed_areas", "When part armed", "Keypads", "Hide armed areas", "Show armed areas", "Whether armed areas and alarm information show before a code is entered."},
 		{11, "chime_display", "Chime 2 and 3", "Keypads", "Tone only", "Tone and zone number", ""},
 		{18, "area_names", "Area names", "Keypads", "A to H and I to P", "1 to 8 and I to P", ""},
@@ -211,15 +211,15 @@ func systemConfig() Resource {
 		{38, "fob_pa", "Keyfob panic (buttons 1 and 2)", "Wireless", "Disabled", "Enabled", "Controls whether the two keyfob buttons can trigger a personal attack (PA) alarm."},
 		{40, "fob_pa_sound", "Keyfob panic alarm", "Wireless", "Audible", "Silent", "Determines whether a keyfob PA activates the sounders."},
 		{48, "fob_arming", "Keyfob arming", "Wireless", "One step", "Two steps", "Two-step arming requires confirmation. Choose the confirmation method in System config 49."},
-		{49, "fob_second_step", "Keyfob arming's second step", "Wireless", "Confirm on a keypad", "A guard access zone", "Only with two-step keyfob arming."},
-		{25, "battery_test", "Battery test", "Power", "Timed", "On disarm, or when timed", ""},
+		{49, "fob_second_step", "Second step for keyfob arming", "Wireless", "Confirm on a keypad", "A guard access zone", "The second step is confirmation at a keypad or activation of a Guard access zone."},
+		{25, "battery_test", "Battery test", "Power", "Timed", "On disarm, or when timed", "Timed uses the battery test period. With On disarm, the panel tests at disarming or when the period expires, whichever comes first."},
 		{41, "psu_battery", "PSU200XP battery faults", "Power", "Monitored", "Not monitored", ""},
-		{54, "aux_input", "Panel aux input", "Power", "Tamper", "Fault", ""},
-		{57, "battery_replacement", "Battery replacement mode", "Power", "Off", "In the master user's menu", ""},
+		{54, "aux_input", "Panel aux input", "Power", "Tamper", "Fault", "How the panel logs and reports an activation of its auxiliary input."},
+		{57, "battery_replacement", "Battery replacement mode", "Power", "Off", "In the master user's menu", "Makes Start Battery Replacement available to user 01 with the Master user type."},
 		{13, "printing", "Printing", "Other", "Only when asked", "As events happen", ""},
 		{32, "print_width", "Printer", "Other", "80 columns", "40 columns", ""},
-		{22, "rr_input", "R/R input", "Other", "Reset only", "Silence, then reset", ""},
-		{23, "user_code_output", "User code outputs", "Other", "Pulse for the door strike time", "Toggle on and off", ""},
+		{22, "rr_input", "R/R input", "Other", "Reset only", "Silence, then reset", "For areas with Anti-code reset, applying 0 V to the remote reset input either resets the alarm or silences it until 0 V is applied a second time."},
+		{23, "user_code_output", "User code outputs", "Other", "Pulse for the door strike time", "Toggle on and off", "How an assigned user output responds when the user enters their code."},
 		{30, "av_output", "AV module outputs", "Other", "On automatically", "On manually", "Whether choosing a microphone remotely turns its output on."},
 	}
 	// Checked at the keypad on 2026-12-05 (docs/memory-map.md): 29 flipped there, with the keypad's
@@ -230,7 +230,7 @@ func systemConfig() Resource {
 	// risk below.
 	risk := map[int]string{
 		1:  "The wrong bell type can sound the external bell, or stop it sounding in an alarm.",
-		3:  "The clock moves an hour at the next change of BST.",
+		3:  "Manual mode requires a clock adjustment at each change between BST and GMT. Check any scheduled arming and disarming.",
 		8:  "Changes when alarms are reported to the alarm receiving centre.",
 		9:  "Locked: a lost engineer code can't be got round with the factory restart. Unlocking it again needs the engineer menu.",
 		10: "Needs a user: the engineer can only get into programming once a user has entered their code.",
@@ -262,9 +262,18 @@ func systemConfig() Resource {
 	}
 	fields := make([]Field, 0, len(opts))
 	for _, o := range opts {
+		// INS176 §5.3: options 40 and 49 only affect a keyfob when
+		// its PA function or two-step arming is enabled, respectively.
+		var used *OneOf
+		switch o.n {
+		case 40:
+			used = &OneOf{Field: "fob_pa", In: []any{1}}
+		case 49:
+			used = &OneOf{Field: "fob_arming", In: []any{1}}
+		}
 		fields = append(fields, Field{Key: o.key, Label: o.label, Kind: Enum, Base: 0x1070 + o.n/8, Size: 1,
 			Mask: 1 << (o.n % 8), Options: []Option{{0, o.first}, {1, o.second}}, Status: Verified, Risk: risk[o.n],
-			Section: o.sec, Help: o.hlp, Ref: fmt.Sprintf("System config %02d", o.n)})
+			Section: o.sec, Help: o.hlp, UsedWhen: used, Ref: fmt.Sprintf("System config %02d", o.n)})
 	}
 	return Resource{Key: "system_config", Label: "System config", Count: 1, First: 1, Fields: fields}
 }
@@ -278,10 +287,10 @@ func systemOptions() Resource {
 	advisory.Offset, advisory.Min, advisory.Max, advisory.Status = 1, 1, 8, Verified
 	chime := opt(1, "chime_volume", "Chime volume", "Panel speaker", "Chime tones from every loudspeaker: 1 quietest, 8 loudest.")
 	chime.Offset, chime.Min, chime.Max, chime.Status = 1, 1, 8, Verified
-	clock := opt(5, "clock_adjust", "Clock adjustment", "Clock", "Corrects the clock by this many seconds every midnight.")
+	clock := opt(5, "clock_adjust", "Clock adjustment", "Clock", "At midnight the panel adds or subtracts this many seconds. Set 0 for no correction.")
 	clock.Offset, clock.Min, clock.Max, clock.Unit = -50, -50, 50, "s a day"
 	// Read at the keypad ("Adjust Clock By 50"), not changed.
-	clock.Status, clock.Risk = Verified, "The panel's clock is corrected by this much every midnight, and Home Assistant also sets it nightly."
+	clock.Status, clock.Risk = Verified, "A daily correction affects scheduled events. Check whether another system already synchronises the panel clock."
 	// Checked at the keypad on 2026-12-05 (docs/memory-map.md): all but the clock adjustment and the
 	// modem level, left alone. Speaker tones live at 0x0C47 (Global Options 8), not 0x1A71.
 	verified := func(f Field) Field { f.Status = Verified; return f }
@@ -307,7 +316,16 @@ func systemOptions() Resource {
 			Section: "Monitor hardware", Ref: "Monitor hardware",
 			Options: []Option{{1, "ATS path faults"}, {2, "Power failure"}, {3, "Power outputs and charger"}, {4, "Bell tamper"},
 				{5, "Aux tamper and fault"}, {6, "Panel lid tamper"}, {7, "Battery faults"}},
-			Help: "The hardware faults the panel watches for. One that's off is never reported, so leave them all on unless the hardware isn't fitted."},
+			Help: "Select the faults the panel monitors. Clearing an option stops the panel reporting that fault.",
+			OptionHelp: map[int]string{
+				1: "Faults on alarm transmission system (ATS) paths.",
+				2: "Loss of the AC mains supply.",
+				3: "Faults on the power outputs or battery charger.",
+				4: "The external sounder’s tamper loop.",
+				5: "The auxiliary input, configured in System config 54.",
+				6: "The control panel cover tamper.",
+				7: "Faults on the panel’s standby battery.",
+			}},
 	}}
 }
 

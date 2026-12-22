@@ -90,3 +90,30 @@ func TestKeypadMappingsFollowModel(t *testing.T) {
 		}
 	}
 }
+
+func TestPanelSettingsGuidance(t *testing.T) {
+	for _, m := range Registered() {
+		config, _ := m.Resource("system_config")
+		for k, other := range map[string]string{"fob_pa_sound": "fob_pa", "fob_second_step": "fob_arming"} {
+			f, ok := config.Field(k)
+			if !ok {
+				continue
+			}
+			if _, ok := config.Field(other); !ok || f.UsedWhen == nil || f.UsedWhen.Field != other || len(f.UsedWhen.In) != 1 || f.UsedWhen.In[0] != 1 {
+				t.Errorf("%s: %s should depend on %s being enabled", m.Panel, k, other)
+			}
+		}
+		options, _ := m.Resource("system_options")
+		monitor, _ := options.Field("monitor_hardware")
+		for _, o := range monitor.Options {
+			if monitor.OptionHelp[o.Value] == "" {
+				t.Errorf("%s: %s lacks a monitoring description", m.Panel, o.Label)
+			}
+		}
+	}
+	for k, want := range map[string]string{"part_arm_banner": "System text (5.3)", "location": "System text (5.3)", "part_arm_1": "Part arm text (5.3)", "custom_output_3": "Custom O/P text (5.3)", "pc_output_1": "PC output text (5.3)"} {
+		if got := sectionRef("messages", k); got != want {
+			t.Errorf("%s text menu: %q, want %q", k, got, want)
+		}
+	}
+}

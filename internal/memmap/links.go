@@ -1,6 +1,9 @@
 package memmap
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // finish fills in what every map shares once its resources are built: the manual's section for
 // fields with no reference of their own, the names options stand for (areas, part arms), and the
@@ -89,13 +92,19 @@ func sectionRef(resource, field string) string {
 	if n, ok := areaTimers[field]; ok && resource == "areas" {
 		return fmt.Sprintf("Area timers %d", n)
 	}
-	switch {
-	case resource == "messages" && len(field) > 9 && field[:9] == "part_arm_" && field != "part_arm_banner":
-		return "Programming part arms (5.10)"
-	case resource == "messages" && field == "location":
-		return "Engineer utilities (5.9)"
-	case resource == "messages" && (len(field) > 7 && (field[:7] == "custom_" || field[:3] == "pc_")):
-		return "System outputs (5.6)"
+	if resource == "messages" {
+		// INS176 §5.3. The text editors are under Global Options, even
+		// where the resulting label is used in a different menu.
+		switch field {
+		case "part_arm_1", "part_arm_2", "part_arm_3":
+			return "Part arm text (5.3)"
+		}
+		if strings.HasPrefix(field, "custom_") {
+			return "Custom O/P text (5.3)"
+		}
+		if strings.HasPrefix(field, "pc_") {
+			return "PC output text (5.3)"
+		}
 	}
 	return manualSections[resource]
 }

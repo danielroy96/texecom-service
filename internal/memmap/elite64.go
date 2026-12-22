@@ -518,18 +518,23 @@ func messages() Resource {
 	for i := range 3 {
 		n := strconv.Itoa(i + 1)
 		fields = append(fields, text("part_arm_"+n, "Part arm "+n+" text", 0x1800+16*i, 16, Verified, "Part arm text",
-			"The name people pick part arm "+n+" by. The same for every area."))
+			"Name shown for part arm "+n+" in every area."))
 	}
 	for i := range 4 {
 		n := strconv.Itoa(i + 1)
-		fields = append(fields, text("custom_output_"+n, "Custom output "+n+" text", 0x1F80+16*i, 16, Verified, "Custom output text",
-			"Shown on the keypads while custom output "+n+" is on. Outputs 3 and 4 also beep every 30 seconds for 3 minutes."))
+		help := "Shown on keypads while custom output " + n + " is on."
+		if i < 2 {
+			help += " The message is silent."
+		} else {
+			help += " The keypad sounds every 30 seconds for 3 minutes or until a code is entered or Reset is pressed."
+		}
+		fields = append(fields, text("custom_output_"+n, "Custom output "+n+" text", 0x1F80+16*i, 16, Verified, "Custom output text", help))
 	}
 	// PC output 4's text ("a") wrote 0x260 (2026-12-06): 16 each from 0x230, room for 8; the 64 has 4.
 	for i := range 4 {
 		n := strconv.Itoa(i + 1)
 		fields = append(fields, text("pc_output_"+n, "PC output "+n+" text", 0x230+16*i, 16, Verified, "PC output text",
-			"The name of PC control output "+n+", for picking it at a keypad or in Wintex."))
+			"Name shown for PC control output "+n+" at the keypad and in Wintex."))
 	}
 	return Resource{Key: "messages", Label: "Text", Count: 1, First: 1, Fields: fields}
 }
