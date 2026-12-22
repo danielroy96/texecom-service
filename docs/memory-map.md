@@ -142,17 +142,26 @@ the flags (line 1 names the one under the cursor), keys 4 and 7 turned Service a
 Yes wrote 0x1010 `ff` → `b7`. A snapshot diff showed only those three fields; both were set back,
 and the snapshot after logging off matched the one before.
 
+INS176-15 §5.4 describes the keypad alarm keys and the effect of each option. A mapped
+input uses a system zone number. The same number cannot also be used for a physical
+input elsewhere. Remapping does not move the previous zone programming. The schema
+links each choice to its zone text and uses the model's zone count where the mapping
+field is available. The Elite 640 still omits these fields.
+
 ## Expanders (3)
 
 | Address | Size | What | Status |
 | --- | --- | --- | --- |
 | 0x0E50 | 16 × 16 | Location text | verified (2026-12-06) |
 | 0x0F50 | 2 × 16 | Areas | verified (2026-12-06) |
-| 0x0F70 | 1 × 16 | Auxiliary input (0 = Not used, the manual's default) | verified, read-only (2026-12-06) |
+| 0x0F70 | 1 × 16 | Auxiliary input (0 = Not used, the manual's default) | verified, read at the keypad (2026-12-06), risk confirmation required for changes |
 | 0x0F80 | 1 × 16 | Sounder options: 7 tones, all on | verified (2026-12-06) |
 | 0x0F90 | 1 × 16 | Speaker volume (stored − 1: 3 reads as 4, the manual's default) | verified (2026-12-06) |
 | 0x0990 | 22 | Device types and versions on the network (`C2 S3 Y2…`) | unknown |
 | 0x1A80 | 240 | More expander settings | located |
+
+The selected auxiliary input guidance follows INS176-15 §5.5, including the two line
+fault polarities and the different scopes of Global omit key and Local omit key.
 
 ## Wireless (Ricochet)
 

@@ -6,6 +6,7 @@ import "fmt"
 // fields with no reference of their own, the names options stand for (areas, part arms), and the
 // settings that decide whether others are used. register calls it.
 func finish(m *Map) {
+	zones, hasZones := m.Resource("zones")
 	areaCount := 0
 	if res, ok := m.Resource("areas"); ok {
 		areaCount = res.Count
@@ -19,6 +20,17 @@ func finish(m *Map) {
 			f := &res.Fields[fi]
 			if f.Ref == "" {
 				f.Ref = sectionRef(res.Key, f.Key)
+			}
+			// INS176 5.4: each keypad input maps to a system zone or
+			// to zero. Build these lists after deriving the panel's capacity.
+			if res.Key == "keypads" && (f.Key == "zone_1" || f.Key == "zone_2") && hasZones {
+				f.Options = []Option{{0, "Not mapped"}}
+				f.OptionNames = make(map[int]Link, zones.Count)
+				for i := range zones.Count {
+					n := zones.First + i
+					f.Options = append(f.Options, Option{n, fmt.Sprintf("Zone %d", n)})
+					f.OptionNames[n] = Link{"zones", n, "name"}
+				}
 			}
 			if f.OptionNames == nil && areaCount > 0 && areaLetters(f.Options, areaCount) {
 				f.OptionNames = map[int]Link{}
