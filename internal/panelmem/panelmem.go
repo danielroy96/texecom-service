@@ -61,7 +61,11 @@ type Memory struct {
 	timing   Timing
 	log      *slog.Logger
 
-	mu          sync.Mutex // the login; held while logging in
+	// loginMu is held while logging in, so only one login is under way; mu guards the fields below
+	// and is never held while waiting on the panel: a login the panel ignores takes seconds, and
+	// Status and BusyUntil answer meanwhile. loginMu is taken first.
+	loginMu     sync.Mutex
+	mu          sync.Mutex
 	session     *link.Link
 	banner      string
 	lastUsed    time.Time
@@ -114,25 +118,46 @@ func (m *Memory) acquire(ctx context.Context) (*link.Link, error) {
 	if l == nil {
 		return nil, ErrNoSession
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.session != l {
-		if err := m.login(ctx, l); err != nil {
-			return nil, err
-		}
+	if m.use(l) {
+		return l, nil
 	}
-	m.lastUsed = time.Now()
+	m.loginMu.Lock()
+	defer m.loginMu.Unlock()
+	if m.use(l) { // another request logged in meanwhile
+		return l, nil
+	}
+	if err := m.login(ctx, l); err != nil {
+		return nil, err
+	}
+	m.use(l)
 	return l, nil
 }
 
+// use reports whether l has a UDL login up, and if so counts as a use of it (Timing.Hold).
+func (m *Memory) use(l *link.Link) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.session != l {
+		return false
+	}
+	m.lastUsed = time.Now()
+	return true
+}
+
+// login logs in on l. The caller holds loginMu.
 func (m *Memory) login(ctx context.Context, l *link.Link) error {
-	if time.Now().Before(m.pausedUntil) {
+	m.mu.Lock()
+	paused, busy := time.Now().Before(m.pausedUntil), time.Now().Before(m.busyUntil)
+	if !paused && !busy {
+		m.session = nil
+	}
+	m.mu.Unlock()
+	if paused {
 		return ErrLoginPaused
 	}
-	if time.Now().Before(m.busyUntil) {
+	if busy {
 		return ErrBusy
 	}
-	m.session = nil
 	challenge, err := l.UDL(ctx, link.Normal, []byte{udl.Login}, 0)
 	if errors.Is(err, link.ErrTimeout) {
 		// Seen twice (2026-12-03 and -04): the first login after the service (re)connects gets no
@@ -150,7 +175,9 @@ func (m *Memory) login(ctx context.Context, l *link.Link) error {
 		// just after the service reconnects. Being set doesn't stop it (checked 2026-12-04).
 		// Requests meanwhile get ErrBusy at once rather than queueing behind more logins.
 		if m.timing.BusyWait > 0 {
+			m.mu.Lock()
 			m.busyUntil = time.Now().Add(m.timing.BusyWait)
+			m.mu.Unlock()
 		}
 		return ErrBusy
 	}
@@ -164,8 +191,10 @@ func (m *Memory) login(ctx context.Context, l *link.Link) error {
 	if err != nil {
 		return err
 	}
-	m.logins++
 	banner := udl.LoginBanner(reply)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logins++
 	if banner == "" {
 		m.refusals++
 		wait := m.timing.LoginBackoff

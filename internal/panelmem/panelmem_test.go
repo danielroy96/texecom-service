@@ -253,3 +253,39 @@ func TestReadRawTakesFullFrames(t *testing.T) {
 		t.Errorf("%d requests, want 2", n)
 	}
 }
+
+// The panel can leave a login unanswered for several seconds. Asking whether one is up (GET
+// /v1/panel does, for the dashboard's banner) doesn't wait for it, and only one login is sent
+// however many reads want one.
+func TestStatusDoesNotWaitForALogin(t *testing.T) {
+	slow := fast
+	slow.LoginRetry = 700 * time.Millisecond
+	p, m := rig(t, slow, "udl123")
+	p.Lock(func(p *fakepanel.Panel) { p.IgnoreLogins = 100 })
+	ctx := context.Background()
+	done := make(chan error, 3)
+	for range 3 {
+		go func() { _, err := m.Read(ctx, link.Normal, zoneName, 10, 0); done <- err }()
+	}
+	time.Sleep(100 * time.Millisecond) // the login is under way
+	start := time.Now()
+	up, _ := m.Status()
+	m.BusyUntil()
+	m.PausedUntil()
+	if took := time.Since(start); took > 50*time.Millisecond {
+		t.Errorf("the status waited %v for the login", took.Round(time.Millisecond))
+	}
+	if up {
+		t.Error("logged in, with the login unanswered")
+	}
+	for range 3 {
+		if err := <-done; !errors.Is(err, panelmem.ErrBusy) {
+			t.Errorf("a read while the panel ignores logins: %v, want ErrBusy", err)
+		}
+	}
+	left := 0
+	p.Lock(func(p *fakepanel.Panel) { left = p.IgnoreLogins; p.IgnoreLogins = 0 })
+	if asked := 100 - left; asked > 4 { // a login, its second try, and the link resending each once
+		t.Errorf("%d login requests for three reads at once, want one read's 4", asked)
+	}
+}
