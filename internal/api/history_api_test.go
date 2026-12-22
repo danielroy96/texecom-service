@@ -2,12 +2,14 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
+	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/testutil"
 )
 
@@ -216,4 +218,28 @@ func TestUndoAWrite(t *testing.T) {
 	if code, _ := r.call(t, "POST", "/v1/writes/99/undo", map[string]any{}, token); code != 404 {
 		t.Errorf("no such write: %d", code)
 	}
+}
+
+// A snapshot reads all of config memory, about a minute on the real panel. Reading a log meanwhile
+// goes in between the snapshot's reads instead of waiting for the end of it.
+func TestLogReadDuringASnapshot(t *testing.T) {
+	r := startWith(t, &history.Timing{Every: time.Hour, Retry: time.Second, AfterChange: time.Hour}, false)
+	testutil.Eventually(t, 10*time.Second, "the first snapshot", func() bool { return len(r.keeper.Snapshots.List()) > 0 })
+	r.panel.Lock(func(p *fakepanel.Panel) { p.SlowUDL = true })
+	before := configReads(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, _, err := r.keeper.Snapshot(ctx, "test"); done <- err }()
+	testutil.Eventually(t, 5*time.Second, "the snapshot under way", func() bool { return configReads(r) > before })
+	asked := time.Now()
+	code, body := r.get(t, "/v1/log?log=system&fresh=1")
+	took := time.Since(asked)
+	if len(done) > 0 {
+		t.Errorf("the log waited %v, until the snapshot was over", took.Round(time.Millisecond))
+	}
+	if code != 200 || body["error"] != nil {
+		t.Errorf("log: %d %v", code, body["error"])
+	}
+	cancel()
+	<-done
 }

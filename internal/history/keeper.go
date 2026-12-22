@@ -47,14 +47,17 @@ type Keeper struct {
 	timing    Timing
 	log       *slog.Logger
 
-	work    sync.Mutex           // one UDL job at a time
-	images  map[string]*logImage // each log as last read (under work)
-	mu      sync.Mutex
-	logsAt  time.Time // next log read due
-	snapAt  time.Time // next snapshot due
-	reason  string    // why the next snapshot is being taken
-	askedAt time.Time // when settings first changed outside the app since a snapshot; zero once one's taken
-	wake    chan struct{}
+	// Log reads and snapshots each go one at a time, but don't wait for each other: a snapshot
+	// takes about a minute, and the link puts a log someone asked for between its reads.
+	work     sync.Mutex           // one log read at a time
+	images   map[string]*logImage // each log as last read (under work)
+	snapping sync.Mutex           // one snapshot at a time
+	mu       sync.Mutex
+	logsAt   time.Time // next log read due
+	snapAt   time.Time // next snapshot due
+	reason   string    // why the next snapshot is being taken
+	askedAt  time.Time // when settings first changed outside the app since a snapshot; zero once one's taken
+	wake     chan struct{}
 }
 
 // Open opens the archive and the snapshots in dir.
@@ -307,8 +310,8 @@ func (k *Keeper) Snapshot(ctx context.Context, reason string) (Snapshot, bool, e
 	if err != nil {
 		return Snapshot{}, false, err
 	}
-	k.work.Lock()
-	defer k.work.Unlock()
+	k.snapping.Lock()
+	defer k.snapping.Unlock()
 	began := time.Now()
 	data, err := k.mem.Read(ctx, link.Low, 0, m.ConfigBytes(), 0)
 	if err != nil {
