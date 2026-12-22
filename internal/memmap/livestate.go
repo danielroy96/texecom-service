@@ -68,8 +68,9 @@ type modelVersion struct {
 // engine 0xF07CC, UDL's live write 0xEBB28 and T command 0xEBE28, and the output refresh 0xBD93D;
 // the others' by matching the code around each of those at five or more places.
 var liveControls = map[modelVersion]LiveControl{
-	// Read on the test panel, 2026-12-22: it says itself where the timers are (config 0x1FE6), and
-	// the bytes around the other two are the firmware's, 2 higher.
+	// Checked on the test panel, 2026-12-22: it says itself where the timers are (config 0x1FE6), and
+	// each byte changed when a schedule switched a timer, an output test ran and the advisory volume
+	// was set at the keypad.
 	{"Elite 64", 6, 6, 2}: {Timers: 0x394F, TestsRunning: 0x38F9, Volume: 0x3909, Confirmed: true},
 
 	{"Elite 64", 6, 6, 3}:  {Timers: 0x394D, TestsRunning: 0x38F7, Volume: 0x3907},
