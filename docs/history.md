@@ -15,4 +15,6 @@ With `data_dir` set (`/data` in the image: mount a volume there), the service ke
 
 - **`zone-activity.json`, zone activations.** Counted from Connect's live zone events: how many times each zone has gone active, and when it was last active or in tamper, since `since`. Written every 30 s when it's changed. Without `data_dir` the counts start again with the service.
 
+- **`wireless.jsonl`, the wireless devices' signal and temperature.** The panel only holds the latest, so the service reads them (a few hundred bytes, at low priority) about once an hour while UDL is logged in anyway, and every 6 hours at the most otherwise: that read logs in for itself, which can add a "Download Start" to the panel's log. The settings behind it come from the cache. Kept for 400 days, to compare one winter with the last.
+
 Neither holds a secret, but the snapshots are the panel's whole configuration: keep them on the VM, never in Git. A clock set before a power cut back to 2000-01-01 could, in theory, make two different events look the same; the archive would then keep only one of them.

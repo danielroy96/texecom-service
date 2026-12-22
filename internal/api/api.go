@@ -49,6 +49,7 @@
 //	GET   /v1/diagnostics/devices   power, keypads and expanders
 //	GET   /v1/diagnostics/zones     each zone's state, activations and last activity
 //	GET   /v1/diagnostics/wireless  wireless devices and zones: last heard, supervision, battery
+//	GET   /v1/diagnostics/wireless/history  each device's signal and temperature over time (?days=)
 //	GET   /v1/clock                 the panel's clock and its drift from the server's
 //	POST  /v1/clock                 set the panel's clock to the server's time (gateway.clock)
 //	POST  /v1/raw/read              {"region", "address", "length"}: bytes, secrets zeroed
@@ -152,6 +153,8 @@ type Server struct {
 	Location *time.Location
 	// Activity counts zone activations from live events, for diagnostics; nil turns that off.
 	Activity *history.Activity
+	// Wireless keeps the wireless devices' signal and temperature over time; nil without data_dir.
+	Wireless *history.Wireless
 	// ZoneNames are config.yml's zone names, which the service's fault names use.
 	ZoneNames map[int]string
 	// Users checks the Home Assistant sign-in that every change needs (gateway.home_assistant);
@@ -289,6 +292,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/diagnostics/devices", auth(s.diagDevices))
 	mux.HandleFunc("GET /v1/diagnostics/zones", auth(s.diagZones))
 	mux.HandleFunc("GET /v1/diagnostics/wireless", auth(s.diagWireless))
+	mux.HandleFunc("GET /v1/diagnostics/wireless/history", auth(s.wirelessHistory))
 	mux.HandleFunc("GET /v1/clock", auth(s.getClock))
 	mux.HandleFunc("POST /v1/clock", auth(s.setClock))
 	mux.HandleFunc("GET /v1/tests", auth(s.getTests))

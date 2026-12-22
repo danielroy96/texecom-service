@@ -63,6 +63,7 @@ type Panel struct {
 	Armed      bool
 	Part       bool // armed with a part arm (with Armed)
 	Exiting    bool // in the exit delay
+	Entry      int  // 1 in the entry delay, 2 in the second entry delay, 0 in neither
 	Alarm      bool
 	Open       map[int]bool // zones reported active by GET_ZONE_STATE; also "not ready"
 	Power      []byte
@@ -487,7 +488,7 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		p.arm(body[0])
 	case connect.CmdDisarmAreas:
 		reply(connect.ACK)
-		p.Armed, p.Alarm, p.Exiting, p.Part = false, false, false, false
+		p.Armed, p.Alarm, p.Exiting, p.Part, p.Entry = false, false, false, false, 0
 		p.push([]byte{connect.MsgArea, 1, 0})
 		p.reinstate()
 	default:
@@ -708,6 +709,43 @@ func (p *Panel) armed() {
 	}
 }
 
+// Enter opens an entry/exit zone, as someone coming in would. If area 1 is armed, its entry delay
+// starts, then the second entry delay, then the alarm (memory's Entry 1 and Second entry delays),
+// unless it's disarmed first.
+func (p *Panel) Enter(zone int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.Open[zone] = true
+	p.push([]byte{connect.MsgZone, byte(zone), p.zoneByte(zone)})
+	if !p.Armed || p.Alarm || p.Entry != 0 {
+		return
+	}
+	delay := func(addr int) time.Duration {
+		return time.Duration(int(p.Mem[addr])|int(p.Mem[addr+1])<<8) * time.Second
+	}
+	p.Entry = 1
+	p.push([]byte{connect.MsgArea, 1, 2})
+	p.addLog(34, 16, byte(zone), 1) // Entry Started
+	time.AfterFunc(delay(0x0C68), func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.Entry != 1 {
+			return
+		}
+		p.Entry = 2
+		time.AfterFunc(delay(0x0CA8), func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.Entry != 2 {
+				return
+			}
+			p.Entry, p.Alarm = 0, true
+			p.push([]byte{connect.MsgArea, 1, 5})
+			p.addLog(1, 3, byte(zone), 1) // Entry/Exit 1, Alarm
+		})
+	})
+}
+
 // Clock is the panel's own time.
 func (p *Panel) Clock() time.Time { return p.Now().Add(p.ClockOffset).In(p.Zone) }
 
@@ -769,6 +807,12 @@ func (p *Panel) areaFlags() []byte {
 	}
 	if !p.Armed && !p.Exiting && len(p.Open) == 0 {
 		flags[connect.FlagReady] = 1
+	}
+	switch p.Entry {
+	case 1:
+		flags[connect.FlagEntry] = 1
+	case 2:
+		flags[connect.FlagSecondEntry] = 1
 	}
 	if p.Alarm {
 		flags[connect.FlagAlarm] = 1

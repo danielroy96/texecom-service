@@ -81,3 +81,39 @@ func TestLoseReplies(t *testing.T) {
 		t.Errorf("%d keys pressed, want 2 (one per request)", keys)
 	}
 }
+
+// Opening the front door while armed runs both entry delays, then alarms; disarming stops it.
+func TestEnter(t *testing.T) {
+	p := fakepanel.New("devpw")
+	l := dial(t, p)
+	ctx := context.Background()
+	if ok, err := l.Acked(ctx, link.Normal, connect.CmdLogin, []byte("devpw")); err != nil || !ok {
+		t.Fatalf("login: %v %v", ok, err)
+	}
+	p.Lock(func(p *fakepanel.Panel) {
+		p.Mem[0x0C68], p.Mem[0x0C69] = 1, 0 // Entry 1 delay
+		p.Mem[0x0CA8], p.Mem[0x0CA9] = 1, 0 // second entry delay
+	})
+	state := func() string {
+		data, err := l.Request(ctx, link.Normal, connect.CmdGetAreaFlags, []byte{0, connect.AreaFlagCount})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return connect.AreaFlags{Size: 1, Data: data}.State(1)
+	}
+	p.Enter(9)
+	if s := state(); s != "disarmed" {
+		t.Fatalf("a door opened while disarmed: %s", s)
+	}
+	p.Lock(func(p *fakepanel.Panel) { p.Armed = true })
+	p.Enter(9)
+	if s := state(); s != "pending" {
+		t.Fatalf("after the door opened: %s", s)
+	}
+	for _, want := range []string{"pending", "triggered"} {
+		time.Sleep(1100 * time.Millisecond)
+		if s := state(); s != want {
+			t.Fatalf("got %s, want %s", s, want)
+		}
+	}
+}

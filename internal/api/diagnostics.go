@@ -344,16 +344,11 @@ func (s *Server) diagWireless(w http.ResponseWriter, r *http.Request) error {
 		out["since"], counts = a.Get()
 	}
 	supervision, battery := s.lastByZone([]int{codeSupervision}), s.lastByZone([]int{codeLowBattery})
-	var wirelessZones []int
-	for z := 1; z <= len(zones); z++ {
-		if wl, _ := zones[z]["wireless"].(bool); wl && z > 8 { // the first eight are always wired
-			wirelessZones = append(wirelessZones, z)
-		}
-	}
-	blocks, receivers, lerr := s.receivers(ctx, m)
+	wirelessZones := wirelessZones(zones)
+	blocks, receivers, lerr := s.receivers(ctx, m, link.Normal)
 	var radio map[int]memmap.RicochetStatus
 	if lerr == nil {
-		radio, lerr = s.ricochet(ctx, m, wirelessZones, blocks)
+		radio, lerr = s.ricochet(ctx, m, wirelessZones, blocks, link.Normal)
 	}
 	out["live_error"] = errText(lerr)
 	if len(receivers) > 0 {
@@ -415,12 +410,12 @@ func (s *Server) zoneLabel(z int) string {
 }
 
 // receivers reads which receiver has each eight wireless zones, and those receivers' records.
-func (s *Server) receivers(ctx context.Context, m *memmap.Map) (blocks []byte, out []memmap.RicochetReceiver, err error) {
+func (s *Server) receivers(ctx context.Context, m *memmap.Map, p link.Priority) (blocks []byte, out []memmap.RicochetReceiver, err error) {
 	rl := m.Ricochet
 	if rl.Receivers == 0 {
 		return nil, nil, nil
 	}
-	if blocks, err = s.mem.ReadRaw(ctx, link.Normal, udl.Live, rl.Receivers, memmap.ReceiverBlocks); err != nil {
+	if blocks, err = s.mem.ReadRaw(ctx, p, udl.Live, rl.Receivers, memmap.ReceiverBlocks); err != nil {
 		return nil, nil, err
 	}
 	var used []int
@@ -433,7 +428,7 @@ func (s *Server) receivers(ctx context.Context, m *memmap.Map) (blocks []byte, o
 	if t.Stride == 0 || len(used) == 0 {
 		return blocks, nil, nil
 	}
-	recs, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, t.Base, t.Stride*(slices.Max(used)+1))
+	recs, err := s.mem.ReadRaw(ctx, p, udl.Live, t.Base, t.Stride*(slices.Max(used)+1))
 	if err != nil {
 		return blocks, nil, err
 	}
@@ -447,13 +442,13 @@ func (s *Server) receivers(ctx context.Context, m *memmap.Map) (blocks []byte, o
 
 // ricochet reads the live state of the wireless devices on zones (memmap.RicochetLive): their
 // records, then the span of message slots they name.
-func (s *Server) ricochet(ctx context.Context, m *memmap.Map, zones []int, receivers []byte) (map[int]memmap.RicochetStatus, error) {
+func (s *Server) ricochet(ctx context.Context, m *memmap.Map, zones []int, receivers []byte, p link.Priority) (map[int]memmap.RicochetStatus, error) {
 	rl := m.Ricochet
 	if rl.Devices.Stride == 0 || len(zones) == 0 {
 		return nil, nil
 	}
 	last := slices.Max(zones) - 9
-	recs, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, rl.Devices.Base, rl.Devices.Stride*(last+1))
+	recs, err := s.mem.ReadRaw(ctx, p, udl.Live, rl.Devices.Base, rl.Devices.Stride*(last+1))
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +464,7 @@ func (s *Server) ricochet(ctx context.Context, m *memmap.Map, zones []int, recei
 	}
 	var msgs []byte
 	if hi >= 0 {
-		if msgs, err = s.mem.ReadRaw(ctx, link.Normal, udl.Live, rl.Messages.Base+rl.Messages.Stride*lo, rl.Messages.Stride*(hi-lo+1)); err != nil {
+		if msgs, err = s.mem.ReadRaw(ctx, p, udl.Live, rl.Messages.Base+rl.Messages.Stride*lo, rl.Messages.Stride*(hi-lo+1)); err != nil {
 			return nil, err
 		}
 	}

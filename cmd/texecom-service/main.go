@@ -136,6 +136,14 @@ func main() {
 			// Home Assistant's battery and supervision entities, for the zones with a wireless device.
 			keeper.OnConfig = func(m *memmap.Map, config []byte) { svc.SetWirelessZones(m.WirelessZones(config)) }
 			go keeper.Run(ctx)
+			wireless, err := history.OpenWireless(cfg.DataDir)
+			if err != nil {
+				slog.Error("data_dir", "err", err)
+				os.Exit(1)
+			}
+			defer wireless.Close()
+			srv.Wireless = wireless
+			go srv.RecordWireless(ctx, api.DefaultWirelessTiming())
 			if cfg.Gateway.Tests {
 				srv.StopLeftoverTests(ctx) // the panel's own tests never stop by themselves
 			}

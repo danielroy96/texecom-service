@@ -36,6 +36,7 @@ func main() {
 	slowConnect := flag.Bool("slow-connect", false, "answer Connect commands as slowly as the live panel (about 300 ms each)")
 	exitDelay := flag.Duration("exit-delay", 30*time.Second, "how long arming takes (0: at once)")
 	systemFlags := flag.String("system-flags", "", "system flags to start with set, by number, comma-separated (1 mains off, 8 service due: connect.SystemFlags)")
+	enter := flag.Duration("enter", 0, "if set, open the front door (zone 9) this long after the area arms: its entry delay runs, then it alarms")
 	flag.Parse()
 
 	p := fakepanel.New(*password)
@@ -96,6 +97,23 @@ func main() {
 				})
 				p.Push([]byte{connect.MsgZone, 10, p.ZoneByte(10)})
 				p.SetOutput(1, out)
+			}
+		}()
+	}
+	if *enter > 0 {
+		go func() {
+			armed := false
+			for range time.Tick(time.Second) {
+				was := armed
+				p.Lock(func(p *fakepanel.Panel) {
+					armed = p.Armed
+					if !armed && was {
+						delete(p.Open, 9)
+					}
+				})
+				if armed && !was {
+					time.AfterFunc(*enter, func() { p.Enter(9) })
+				}
 			}
 		}()
 	}
