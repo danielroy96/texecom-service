@@ -117,9 +117,9 @@ func systemTimers() Resource {
 		{16, "battery_test_period", "Battery test period", "h", "Power and service", "How often the panel tests the standby battery."},
 		{17, "battery_test_time", "Battery test time", "s", "Power and service", "How long each battery test lasts."},
 		{19, "service_interval", "Service interval", "weeks", "Power and service", "How often the panel asks for a service. 0 turns it off."},
-		{14, "ats_fault", "ATS fault delay", "min", "Communications", "The wait between a line or transmission fault and the keypads warning about it."},
-		{20, "test_call", "Test call every", "h", "Communications", "How often to send a test call to the alarm receiving centre: 24 is daily. 0 turns it off."},
-		{33, "poll_ip", "Poll IP every", "min", "Communications", "How often a ComIP polls the alarm receiving centre."},
+		{14, "ats_fault", "ATS fault delay", "min", "Communications", "Delay before the keypad sounds a warning for a line or alarm transmission system (ATS) fault."},
+		{20, "test_call", "Test call every", "h", "Communications", "Hours between test calls to the alarm receiving centre (ARC). Set 24 for daily calls or 0 to disable the interval. System config 24 selects the schedule."},
+		{33, "poll_ip", "Poll IP every", "min", "Communications", "Interval in minutes between ComIP polls of the alarm receiving centre (ARC)."},
 		{10, "menu_timeout", "Menu time out", "s", "Keypads", "How long a keypad stays in a menu with nothing pressed."},
 		{25, "keypad_pa_delay", "Keypad PA delay", "s", "Keypads", "For keypads with PA is delayed: a code within this time cancels a 1 and 3 panic alarm."},
 		{28, "keypad_lockout", "Keypad lock time", "s", "Keypads", "How long a keypad locks after too many wrong codes, when code tampers lock the keypad."},
@@ -132,7 +132,7 @@ func systemTimers() Resource {
 	// The four left alone were read at the keypad (their values matched): verified, and changeable
 	// since 2026-12-13 once the change confirms its risk.
 	risk := map[string]string{
-		"ats_fault":        "Changes how soon a communications fault shows: 0 hides them.",
+		"ats_fault":        "A delay of 0 suppresses the communications fault warning.",
 		"service_interval": "Sets when the panel next asks for a service; a service due fault can stop arming.",
 		"test_call":        "Changes how often the panel dials the alarm receiving centre.",
 		"poll_ip":          "Changes how often a ComIP polls the alarm receiving centre.",
@@ -204,10 +204,10 @@ func systemConfig() Resource {
 		{47, "tamper_confirm", "Tamper after an alarm from the same device", "Zones", "Confirms", "Doesn't confirm", ""},
 		{50, "confirmed_holdup", "Confirmed hold-up (PA)", "Zones", "Disabled", "Enabled", "A second PA, a tamper or a multi-action PA within the confirmed PA timer gives a confirmed PA."},
 		{8, "comms_delay", "Comms delay when fully armed", "Reporting", "Report at once", "Wait for the comms delay", "Sets whether the area communications delay applies to an intruder alarm when fully armed."},
-		{24, "test_call", "Test calls", "Reporting", "Every Test call period", "When control timer 4 starts", "Schedules test transmissions by interval or the start of control timer 4."},
+		{24, "test_call", "Test calls", "Reporting", "At the test call interval", "When control timer 4 starts", "Use the interval in System timers 20 or send a test call each time control timer 4 starts."},
 		{28, "confirmed_report", "Confirmed alarms are reported", "Reporting", "At once", "After the abort delay", "Controls when the panel sends a confirmed alarm to the alarm receiving centre (ARC)."},
-		{29, "abort_reset", "An aborted alarm can be reset by", "Reporting", "Engineer or anti-code", "Any user", ""},
-		{51, "log_limit", "Log events from one source", "Reporting", "No limit", "At most 3", ""},
+		{29, "abort_reset", "An aborted alarm can be reset by", "Reporting", "Engineer or anti-code", "Any user", "Who can reset an intruder alarm after an abort."},
+		{51, "log_limit", "Log events from one source", "Reporting", "No limit", "At most 3", "Limit repeated entries from an individual source in the panel event log."},
 		{38, "fob_pa", "Keyfob panic (buttons 1 and 2)", "Wireless", "Disabled", "Enabled", "Controls whether the two keyfob buttons can trigger a personal attack (PA) alarm."},
 		{40, "fob_pa_sound", "Keyfob panic alarm", "Wireless", "Audible", "Silent", "Determines whether a keyfob PA activates the sounders."},
 		{48, "fob_arming", "Keyfob arming", "Wireless", "One step", "Two steps", "Two-step arming requires confirmation. Choose the confirmation method in System config 49."},
@@ -298,7 +298,7 @@ func systemOptions() Resource {
 		{Key: "modem_level", Label: "Modem level", Kind: Enum, Base: 0x107F, Size: 1, Status: Verified, // read at the keypad (00), not changed
 			Risk:    "A wrong modem level can stop a Com2400 reaching the alarm receiving centre.",
 			Options: []Option{{2, "+4 dB"}, {1, "+2 dB"}, {0, "0 dB"}, {7, "-2 dB"}, {6, "-4 dB"}, {5, "-6 dB"}, {4, "-8 dB"}, {3, "-10 dB"}},
-			Section: "Communications", Ref: "System options 07", Help: "The Com2400 modem's level."},
+			Section: "Communications", Ref: "System options 07", Help: "Adjusts the Com2400 modem signal level in decibels (dB)."},
 		// Global Options 4, Monitor Hardware (firmware 0xC49DC, read in Ghidra 2026-12-11): one byte,
 		// 0x1A71, with the screen's seven flags " P A O B A L B" as bits 0-6 (0 toggles them all).
 		// 7F here: everything monitored, the factory default. Checked at the keypad 2026-12-14: No names
@@ -329,9 +329,17 @@ func comms() Resource {
 			Options: []Option{{1, "Digi enabled"}, {2, "Pulse dialling"}, {3, "Pulse after 3 attempts"}, {4, "Blind dialling"},
 				{5, "Use MSN/pre-dial number"}, {6, "Dial all numbers"}},
 			// The keypad shows the flags as " E P 3 B U A".
-			Help: "How the panel's own communicator dials. The keypad shows one letter for each option, in the order listed here (3 stands for Pulse after 3 attempts)."},
+			Help: "How the communicator dials. Each option shows its keypad character.",
+			OptionHelp: map[int]string{
+				1: "E · Allow the communicator to report events to the programmed ARCs.",
+				2: "P · Use pulse dialling from the first attempt.",
+				3: "3 · Start with tone dialling. Switch to pulse after three failed attempts.",
+				4: "B · Dial without waiting for a dial tone.",
+				5: "U · Use the MSN/pre-dial number below. ComISDN answers only the programmed MSN.",
+				6: "A · Continue to the other programmed ARCs even after one acknowledges the report.",
+			}},
 		text("msn_number", "MSN/pre-dial number", 0x1680, 24, "Digi",
-			"Dialled before each number when Use MSN/pre-dial number is on (an ISDN MSN, or a prefix such as 9 for an outside line)."),
+			"The ISDN multiple subscriber number (MSN) or a dialling prefix such as 9 for an outside line. Enable Use MSN/pre-dial number in Digi options."),
 		// UDL Options (firmware 0xC78A4): call-back numbers, then the password (0x1668, secret),
 		// then these. UDL options weren't changed (the app's own UDL login depends on them); the
 		// keypad's " * M D * * *" matched 06 (2026-12-14). The keypad shows the flags as " A M D L A K".
@@ -340,12 +348,20 @@ func comms() Resource {
 			Risk: "Can stop the panel answering UDL, which this app and Wintex use to reach it.",
 			Options: []Option{{1, "DL attended"}, {2, "Manual call-back"}, {3, "Call defeat on"}, {4, "Armed DL limited"},
 				{5, "Any area armed"}, {6, "Online RKP = off"}},
-			Help: "When and how the panel lets Wintex or an app connect over UDL. The keypad shows one letter for each option, in the order listed here."},
+			Help: "How Wintex connects for upload and download (UDL). The keypad uses A for two different options.",
+			OptionHelp: map[int]string{
+				1: "A · Require user authorisation before allowing remote download access.",
+				2: "M · A user must start the call-back at the panel.",
+				3: "D · If the caller hangs up and rings again within 30 seconds, answer straight away.",
+				4: "L · Block download access while the system is armed.",
+				5: "A · Block download access if any area is armed.",
+				6: "K · Disable the online remote keypad (RKP) in Wintex.",
+			}},
 		// Rings 5 -> 56 -> 5, dial attempts 3 -> 4 -> 3, read back each time.
 		{Key: "udl_rings", Label: "Rings before answering", Kind: Int, Base: 0x1679, Size: 1, Min: 0, Max: 255, Status: Verified,
 			Section: "UDL", Ref: "UDL options", Help: "How many rings before the panel answers a UDL call."},
 		{Key: "udl_dial_attempts", Label: "UDL dial attempts", Kind: Int, Base: 0x167A, Size: 1, Min: 0, Max: 255, Status: Verified,
-			Section: "UDL", Ref: "UDL options", Help: "How many times the panel tries a call-back number."},
+			Section: "UDL", Ref: "UDL options", Help: "How many times the modem tries a UDL call-back. Zero prevents call-backs. This is separate from ARC dialling attempts."},
 	}
 	for i := range 3 {
 		n := strconv.Itoa(i + 1)
@@ -417,12 +433,12 @@ func comms() Resource {
 			Section: "Com ports", Ref: "Setup modules 5",
 			Risk:    "Encrypting a port whose module (or bridge) doesn't expect it cuts that link: com port 1 is how this app reaches the panel.",
 			Options: []Option{{1, "Com port 1"}, {2, "Com port 2"}, {3, "Com port 3"}},
-			Help:    "The com ports whose module talks to the panel encrypted. The key itself is kept secret."})
+			Help:    "Select the COM ports that use encrypted communication with their modules. The encryption key stays on the panel."})
 	return Resource{Key: "comms", Label: "Communications", Count: 1, First: 1, Fields: fields}
 }
 
 // moduleRisk goes with every module choice but com port 1's (which has its own).
-const moduleRisk = "A module that isn't fitted raises a com fault (on the onboard digicom, a line fault too) that stays until it's set back, and sometimes after."
+const moduleRisk = "Selecting a module that is not fitted can raise a persistent communications fault. On the onboard digicom it can also raise a line fault."
 
 // comModules are what Com Port Setup offers for com ports 1-3 (firmware text from 0x5398). The lab
 // panel's keypad lists the first 16 and wraps: the firmware adds Texecom SPT only when RAM 0x3830
@@ -466,16 +482,27 @@ func arcs() Resource {
 		}
 		return out
 	}
-	protocol := field("protocol", "Protocol", Enum, at(0x1582, 0x5CA5, 1), 1, "How the panel reports to this ARC. Disabled: it doesn't.")
+	protocol := field("protocol", "Protocol", Enum, at(0x1582, 0x5CA5, 1), 1, "The reporting format or destination for this ARC.")
 	protocol.Options = []Option{{0, "Disabled"}, {1, "Fast Format"}, {2, "Contact ID"}, {3, "SIA Level II"}, {4, "EasyCom pager"},
 		{5, "SMS messaging"}, {6, "Speech module"}, {7, "Texecom Connect"}, {8, "SIA DC-09"}}
-	protocol.Risk = "With a communicator fitted, the panel starts (or stops) reporting alarms to this ARC."
+	protocol.Risk = "Changing the protocol can start or stop alarm reporting to this ARC."
+	protocol.OptionHelp = map[int]string{
+		0: "Disabled. The panel keeps the stored settings without sending reports to this ARC.",
+		1: "Select the channels for reporting, restoring and open/close signals.",
+		2: "Contact ID uses a three-digit event code. A qualifier distinguishes the event from its restore.",
+		3: "SIA Level II uses separate codes for events and restores.",
+		4: "Send reports to an EasyCom pager.",
+		5: "Send SMS messages to the programmed mobile numbers. Set the SMS centre separately in Communications.",
+		6: "A speech module plays recorded messages to the programmed numbers.",
+		7: "Set up SmartCom IP before enabling Texecom Connect. Follow the keypad setup procedure for the Connect service.",
+		8: "Use SIA DC-09 for IP reporting. Check the client ID and reporting details with the ARC.",
+	}
 	number := func(key, label string, addrs []int, help string) Field {
 		f := field(key, label, Text, addrs, 24, help)
-		f.Risk = "A wrong number sends this ARC's alarms nowhere."
+		f.Risk = "An incorrect destination can prevent reports reaching this ARC."
 		return f
 	}
-	attempts := field("dial_attempts", "Dialling attempts", Int, at(0x1585, 0x5CA7, 1), 1, "How many times the panel tries this ARC's numbers.")
+	attempts := field("dial_attempts", "Dialling attempts", Int, at(0x1585, 0x5CA7, 1), 1, "How many times the panel tries this ARC's numbers. Zero prevents dialling.")
 	attempts.Max = 255
 	bits := func(key, label string, addrs []int, size int, section string, opts []Option, help string) Field {
 		f := field(key, label, Bitmask, addrs, size, help)
@@ -483,32 +510,57 @@ func arcs() Resource {
 		return f
 	}
 	reports := bits("reports", "Reports", at(0x159B, 0x5CB5, 1), 1, "ARC", []Option{{1, "Priority alarms"}, {2, "Normal alarms"},
-		{3, "Open and close"}, {4, "(Un)omits"}, {5, "Maintenance"}, {6, "Tamper alarms"}, {7, "Test calls"}, {8, "Restores"}},
+		{3, "Open and close"}, {4, "Omit and reinstate"}, {5, "Maintenance"}, {6, "Tamper alarms"}, {7, "Test calls"}, {8, "Restores"}},
 		// The keypad shows the flags as " P A O B M T C R".
-		"The kinds of event sent to this ARC. The keypad shows one letter for each, in the order listed here.")
-	return Resource{Key: "arcs", Label: "Alarm receiving centres", Count: 5, First: 1, Fields: []Field{
+		"Event groups sent to this ARC. The keypad letters are P, A, O, B, M, T, C and R in this order.")
+	fields := []Field{
 		protocol,
 		number("primary_number", "Primary number", at(0x1520, 0x5C65, 24), "The number (or address) the panel reports to."),
 		number("secondary_number", "Secondary number", at(0x17A0, 0x5CB7, 24), "Tried when the primary number fails."),
 		field("account", "Account number", Text, at(0x1568, 0x5C95, 8), 6, "The panel's account at this ARC. Areas can have their own (Use area accounts)."),
-		field("client_id", "Client ID", Text, at(0x0D58, 0x0D6A, 6), 6, "The panel's ID for IP reporting."),
+		field("client_id", "Client ID", Text, at(0x0D58, 0x0D6A, 6), 6, "Identifies the client to the ARC for SIA DC-09 reporting."),
 		attempts,
 		reports,
 		bits("config_1", "Config 1", at(0x1598, 0x5CB3, 1), 1, "ARC", []Option{{1, "Use area accounts"}, {2, "Use SIA I / UCP"},
 			{3, "Enable Radio-Pad"}, {4, "Enable GSM"}, {5, "Activate AV"}, {6, "Use GSM first"}, {7, "Connect via IP"}, {8, "Send SIA text"}},
 			// The keypad shows the flags as " A S R G V F I T".
-			"How the panel reports to this ARC: which accounts and format it uses, and which communicators. The keypad shows one letter for each option, in the order listed here."),
+			"Account, format and communicator options. Keypad order is A, S, R, G, V, F, I, T."),
 		bits("config_2", "Config 2", at(0x5AE1, 0x5CE7, 1), 1, "ARC", []Option{{1, "Use com port 1"}, {2, "Use com port 2"},
 			{3, "Use com port 3"}, {4, "Add push message"}, {5, "Log acknowledgements"}}, // the keypad's " 1 2 3 P A"
-			"Which com ports reach this ARC, and two extras. The keypad shows one number or letter for each option, in the order listed here."),
+			"COM ports, push messages and acknowledgement logging. Keypad order is 1, 2, 3, P, A."),
 		bits("report_areas", "Report areas", at(0x1592, 0x5CAF, 2), 2, "ARC", areas(4), "The areas whose events go to this ARC."),
 		bits("reporting_1_8", "Reporting channels 1-8", at(0x1588, 0x5CA9, 1), 1, "Channels", channels(1),
 			"For Fast Format: the channels this ARC is sent."),
 		bits("restoring_1_8", "Restoring channels 1-8", at(0x158B, 0x5CAB, 1), 1, "Channels", channels(1),
 			"The channels whose restores are sent."),
 		bits("open_close", "Open/close on", at(0x158E, 0x5CAD, 1), 1, "Channels", channels(1),
-			"The channel that carries open and close."),
+			"Fast Format channels that carry open and close signals."),
 		bits("reporting_9_16", "Reporting channels 9-16", at(0x5A28, 0x5CE9, 1), 1, "Channels", channels(9), "Fast Format channels sent to this alarm receiving centre (ARC)."),
 		bits("restoring_9_16", "Restoring channels 9-16", at(0x5A2B, 0x5CEB, 1), 1, "Channels", channels(9), "Fast Format channels that report a restore when the condition clears."),
-	}}
+	}
+	// INS176-15 pp. 94–95 and Program Digi on the Elite 64 (see
+	// docs/memory-map.md). These are display hints. Stored values remain
+	// readable and editable when the current protocol doesn't use them.
+	for i := range fields {
+		f := &fields[i]
+		var active []any
+		switch f.Key {
+		case "protocol":
+			continue
+		case "client_id":
+			active = []any{8}
+		case "reporting_1_8", "reporting_9_16", "restoring_1_8", "restoring_9_16", "open_close":
+			active = []any{1}
+		case "reports", "report_areas":
+			active = []any{2, 3, 4, 5, 6, 7, 8}
+		case "config_1", "config_2":
+			active = []any{1, 2, 3, 5, 6, 7, 8}
+		case "account":
+			active = []any{1, 2, 3, 4, 5, 6, 8}
+		default:
+			active = []any{1, 2, 3, 4, 5, 6, 7, 8}
+		}
+		f.UsedWhen = &OneOf{Field: "protocol", In: active}
+	}
+	return Resource{Key: "arcs", Label: "Alarm receiving centres", Count: 5, First: 1, Fields: fields}
 }

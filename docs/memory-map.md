@@ -524,6 +524,13 @@ numbers, account, dialling attempts, report areas, reports, Config 1 and Config 
 Client ID); Fast Format swaps report areas and reports for Reporting 1..8, Restoring 1..8,
 Open/Close on, Reporting 9..16 and Restoring 9..16. While Disabled only the protocol shows.
 
+The schema uses `used_when` to describe those protocol choices and Fast Format channels.
+Disabled slots keep their stored values. INS176-15 pp. 94–95 covers Program Digi, including
+the EasyCom protocol options and the Texecom Connect account exception. The keypad characters
+for Digi and UDL above follow the V6 menu order, with their meanings from pp. 95 and 98.
+System config 24 selects the test call interval (System timers 20) or control timer 4.
+These hints leave the stored values and write checks unchanged.
+
 On ARC 1 and ARC 4 the protocol was set to Fast Format (`01`), Contact ID (`02`) and SIA DC-09
 (`08`), and back to Disabled (`00`). With it set: "1" typed into each number, the account and the
 client ID and blanked again; attempts 3 → 4 → 3; channel 8 off and on in each reporting and

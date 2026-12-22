@@ -1118,3 +1118,52 @@ func TestWirelessZones(t *testing.T) {
 		t.Errorf("no memory: %v", got)
 	}
 }
+
+func TestCommunicationsGuidance(t *testing.T) {
+	for key, letters := range map[string]string{"digi_options": "EP3BUA", "udl_options": "AMDLAK"} {
+		_, flags := field(t, "comms", key)
+		for i, letter := range letters {
+			if !strings.HasPrefix(flags.OptionHelp[i+1], string(letter)+" · ") {
+				t.Errorf("%s option %d should show keypad character %c", key, i+1, letter)
+			}
+		}
+	}
+	arcs, protocol := field(t, "arcs", "protocol")
+	for _, o := range protocol.Options {
+		if protocol.OptionHelp[o.Value] == "" {
+			t.Errorf("no explanation for %q", o.Label)
+		}
+	}
+	for _, f := range arcs.Fields {
+		if f.Key == "protocol" {
+			continue
+		}
+		if f.UsedWhen == nil || f.UsedWhen.Field != "protocol" || slices.Contains(f.UsedWhen.In, any(0)) {
+			t.Errorf("%s should be inactive when the ARC is disabled", f.Key)
+		}
+		if !f.Applies(map[string]any{"protocol": 0}) {
+			t.Errorf("%s must remain accessible when the ARC is disabled", f.Key)
+		}
+	}
+	for _, tc := range []struct {
+		protocol int
+		key      string
+		active   bool
+	}{
+		{1, "reporting_1_8", true}, {1, "restoring_9_16", true}, {1, "open_close", true},
+		{1, "reports", false}, {1, "report_areas", false}, {2, "report_areas", true},
+		{2, "open_close", false}, {2, "client_id", false}, {3, "reports", true},
+		{4, "config_1", false}, {4, "config_2", false}, {7, "account", false},
+		{8, "client_id", true}, {8, "reports", true}, {8, "report_areas", true},
+	} {
+		_, f := field(t, "arcs", tc.key)
+		if f.UsedWhen == nil || slices.Contains(f.UsedWhen.In, any(tc.protocol)) != tc.active {
+			t.Errorf("%s on protocol %d: want active %t", tc.key, tc.protocol, tc.active)
+		}
+	}
+	_, interval := field(t, "system_timers", "test_call")
+	link := interval.UsedIf
+	if link == nil || link.Resource != "system_config" || link.Number != 1 || link.Field != "test_call" || link.Equals != 0 {
+		t.Errorf("test call interval should depend on System config 24: %+v", link)
+	}
+}

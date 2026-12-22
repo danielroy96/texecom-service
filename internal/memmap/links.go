@@ -51,6 +51,7 @@ func areaLabel(i int) string { return areas(i + 1)[i].Label }
 
 // usedIf: settings only used while another (on another page) has a value.
 var usedIf = map[string]Elsewhere{
+	"system_timers.test_call":            {Link{"system_config", 1, "test_call"}, 0},
 	"areas.bell_delay":                   {Link{"system_config", 1, "bell_timers"}, 0},
 	"areas.bell_duration":                {Link{"system_config", 1, "bell_timers"}, 0},
 	"system_timers.global_bell_delay":    {Link{"system_config", 1, "bell_timers"}, 1},

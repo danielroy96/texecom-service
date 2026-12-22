@@ -60,7 +60,7 @@ func eventReports() Resource {
 	return Resource{Key: "event_reports", Label: "Event report codes", Count: n, First: 0, Names: reportEvents[:n], Fields: []Field{
 		reportField("contact_id", "Contact ID", "Contact ID", contactIDCodes, Field{Addrs: cid,
 			Help: "The Contact ID event code sent for this event, and for its restore where it has one."}),
-		reportField("sia_alarm", "SIA", "SIA", siaCodes, Field{Addrs: alarm,
+		reportField("sia_alarm", "SIA event", "SIA", siaCodes, Field{Addrs: alarm,
 			Help: "The SIA code sent when this event happens."}),
 		reportField("sia_restore", "SIA restore", "SIA", siaCodes, Field{Addrs: restore,
 			Help: "The SIA code sent when this event ends, where it has an end."}),
