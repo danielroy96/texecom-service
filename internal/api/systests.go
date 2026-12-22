@@ -225,7 +225,7 @@ func (s *Server) testViews(ctx context.Context) []testView {
 		v := testView{sysTest: def}
 		if def.Outputs != nil {
 			if outputs == nil {
-				outputs, _ = s.configItems(ctx, "outputs")
+				outputs, _ = s.shownItems(ctx, "outputs")
 			}
 			for i := range def.Outputs.Count {
 				o := testOutput{Number: i + 1, Label: fmt.Sprintf("%s %d", def.Outputs.Label, i+1)}
@@ -257,7 +257,7 @@ func (s *Server) advisoryVolume(ctx context.Context) (int, error) {
 // each area has zones on test or a failure now (area flags), each zone's failed-test state, and
 // the recent soak test and walk test events from the archive.
 func (s *Server) soakStatus(ctx context.Context) (map[string]any, error) {
-	zones, err := s.configItems(ctx, "zones")
+	zones, err := s.shownItems(ctx, "zones")
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +276,7 @@ func (s *Server) soakStatus(ctx context.Context) (map[string]any, error) {
 		onTest = append(onTest, z)
 	}
 	out := map[string]any{"zones": onTest}
-	if timers, err := s.configItems(ctx, "system_timers"); err == nil {
+	if timers, err := s.shownItems(ctx, "system_timers"); err == nil {
 		out["days"] = timers[1]["soak_test"]
 	}
 	if flags, err := s.panel.AreaFlagsNow(ctx, link.Normal); err == nil && flags.Complete() {

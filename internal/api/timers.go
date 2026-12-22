@@ -47,7 +47,8 @@ type timerUser struct {
 
 // controlTimers reads the timers' state and what each drives. outputs are the outputs settings
 // (nil if unread). A settings read that fails leaves its lists empty and is returned as cfgErr.
-func (s *Server) controlTimers(ctx context.Context, m *memmap.Map, outputs map[int]map[string]any) (timers []controlTimer, cfgErr, err error) {
+func (s *Server) controlTimers(ctx context.Context, m *memmap.Map, outputs map[int]map[string]any,
+	read func(ctx context.Context, key string) (map[int]map[string]any, error)) (timers []controlTimer, cfgErr, err error) {
 	if m.TimerControl == 0 {
 		return nil, nil, errors.New("the memory map has no timer control")
 	}
@@ -68,7 +69,7 @@ func (s *Server) controlTimers(ctx context.Context, m *memmap.Map, outputs map[i
 			}
 		}
 	}
-	areas, err := s.configItems(ctx, "areas")
+	areas, err := read(ctx, "areas")
 	if err != nil {
 		return timers, err, nil
 	}
@@ -84,7 +85,7 @@ func (s *Server) controlTimers(ctx context.Context, m *memmap.Map, outputs map[i
 			}
 		}
 	}
-	users, err := s.configItems(ctx, "users")
+	users, err := read(ctx, "users")
 	if err != nil {
 		return timers, err, nil
 	}
@@ -140,7 +141,7 @@ func (s *Server) setTimer(w http.ResponseWriter, r *http.Request) error {
 	defer release()
 	ctx := r.Context()
 
-	timers, cfgErr, err := s.controlTimers(ctx, m, nil)
+	timers, cfgErr, err := s.controlTimers(ctx, m, nil, s.configItems)
 	if err == nil {
 		err = cfgErr // without the areas, whether it arms one can't be checked
 	}

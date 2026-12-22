@@ -80,7 +80,7 @@ func (s *Server) getOutputs(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	out["pc_outputs"] = pcs // the elements are filled in below, once the settings are read
-	if msgs, err := s.configItems(r.Context(), "messages"); err == nil {
+	if msgs, err := s.shownItems(r.Context(), "messages"); err == nil {
 		for i := range pcs {
 			if t, ok := msgs[1][fmt.Sprintf("pc_output_%d", i+1)].(string); ok && strings.TrimSpace(t) != "" {
 				pcs[i].Text = strings.TrimSpace(t)
@@ -98,7 +98,7 @@ func (s *Server) getOutputs(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, http.StatusOK, out)
 		return nil
 	}
-	items, err := s.configItems(r.Context(), "outputs")
+	items, err := s.shownItems(r.Context(), "outputs")
 	if err != nil {
 		out["config_error"] = errText(err) // the states still show, without each output's type
 	}
@@ -129,7 +129,7 @@ func (s *Server) getOutputs(w http.ResponseWriter, r *http.Request) error {
 	}
 	out["outputs"] = rows
 	out["pc_outputs"] = pcs
-	timers, cfgErr, err := s.controlTimers(r.Context(), m, items) // items may be nil: then no outputs listed
+	timers, cfgErr, err := s.controlTimers(r.Context(), m, items, s.shownItems) // items may be nil: then no outputs listed
 	if err == nil {
 		err = cfgErr
 	}

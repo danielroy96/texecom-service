@@ -168,3 +168,26 @@ func TestChangesAreConfigEvents(t *testing.T) {
 		t.Errorf("config event %v, want zone 9", ev)
 	}
 }
+
+// Pages that only show settings (the outputs' types and texts, the timers' areas and users, the
+// zones on soak test) are served what's cached, however old, and it's read again behind: they
+// don't wait on the panel for every zone and user whenever the cache is a minute old. Timed with
+// the simulated panel as slow as the real one, where those reads take 2 s or more.
+func TestShownSettingsDoNotWaitForThePanel(t *testing.T) {
+	for _, path := range []string{"/v1/outputs", "/v1/tests"} {
+		r := start(t, false, "  control: true", "  tests: true")
+		if code, body := r.get(t, path); code != 200 {
+			t.Fatalf("%s: %d %v", path, code, body)
+		}
+		r.panel.Lock(func(p *fakepanel.Panel) { p.SlowUDL = true })
+		r.mem.Invalidate()
+		before, asked := configReads(r), time.Now()
+		if code, body := r.get(t, path); code != 200 {
+			t.Fatalf("%s again: %d %v", path, code, body)
+		}
+		if took := time.Since(asked); took > time.Second {
+			t.Errorf("%s took %v with everything it shows cached", path, took.Round(time.Millisecond))
+		}
+		testutil.Eventually(t, 5*time.Second, path+" read again behind", func() bool { return configReads(r) > before })
+	}
+}
