@@ -47,7 +47,13 @@ type RicochetStatus struct {
 	Tamper     bool   `json:"tamper"`      // either tamper flag (TT)
 	LowBattery bool   `json:"low_battery"` // any of its batteries is low (the P flag, on most devices)
 	Fault      bool   `json:"fault"`       // a fault in the device itself (the D flag, on most devices)
-	Flags      uint16 `json:"flags"`       // all 16 status flags, as the keypad shows them
+	// Mode is how the device says it's running: "asleep", "awake" or "auto"; "" when it hasn't said,
+	// and for a model that reports its outputs there instead. WalkTest: it's in walk test.
+	Mode     string `json:"mode"`
+	WalkTest bool   `json:"walk_test"`
+	// Updating: the panel wants it in another mode, and it hasn't confirmed that yet.
+	Updating bool   `json:"updating"`
+	Flags    uint16 `json:"flags"` // all 16 status flags, as the keypad shows them
 	// Sensors is what the device can detect, and whether each was detecting at its last message; a
 	// multi-sensor device has several. Nil for a model that isn't in ricochetModels, or has none.
 	Sensors []RicochetSensor `json:"sensors"`
@@ -155,6 +161,14 @@ func DecodeRicochet(device, first int, rec, msg []byte) (st RicochetStatus, ok b
 			st.Sensors = append(st.Sensors, RicochetSensor{label, on})
 			st.Alarm = st.Alarm || on && label != "Test"
 		}
+	}
+	// The mode it last reported, then the one the panel expects (0: none), a nibble each. The panel
+	// resends its settings while they differ (firmware 0x0DCEBE).
+	reported, expected := rec[1]&0x0F, rec[1]>>4
+	st.Updating = expected != 0 && expected != reported
+	if !ricochetOwnModes(rec[0]) {
+		st.Mode = [4]string{"", "asleep", "awake", "auto"}[reported&0x03]
+		st.WalkTest = reported&0x08 != 0
 	}
 	status := model.status
 	if status == nil {
@@ -311,6 +325,16 @@ type ricochetModel struct {
 	name    string
 	sensors []string
 	status  []ricochetCond
+}
+
+// ricochetOwnModes says whether a device type's mode bits aren't how it's running: Ricochet
+// Monitor's list gives them as its outputs (a siren, a relay), or gives the model none.
+func ricochetOwnModes(t byte) bool {
+	switch t {
+	case 0x00, 0x08, 0x40, 0x42, 0x44, 0x45, 0x50, 0x51, 0x52, 0x60, 0x61, 0x62, 0x80, 0x83, 0xD1, 0xD2:
+		return true
+	}
+	return t >= 0xE0
 }
 
 // ricochetModels are the device types by their whole byte, from the list in Texecom's Ricochet

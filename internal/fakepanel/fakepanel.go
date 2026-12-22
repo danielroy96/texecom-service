@@ -1196,8 +1196,8 @@ func (p *Panel) networkLive() {
 
 // ricochetLive fills the live Ricochet records (memmap.RicochetLive: at UDL live 0x2224 and
 // 0x261C) for the four devices as the real panel had them on 2026-12-09, with zone 12 relayed
-// through zone 10, its battery low and its last message over an hour ago. One receiver has the
-// first 32 wireless zones, as there.
+// through zone 10, its battery low, its last message over an hour ago and the panel still waiting
+// for it to go from awake to auto. One receiver has the first 32 wireless zones, as there.
 func (p *Panel) ricochetLive() {
 	for d := range 64 {
 		copy(p.Live[0x2224+7*d:], []byte{0xFF, 0, 0, 0, 0, 0xFF, 0xFF})
@@ -1206,7 +1206,7 @@ func (p *Panel) ricochetLive() {
 		{0x21, 0x22, 0x02, 0x00, 0x00, 0x2e, 0x4a},
 		{0x12, 0x33, 0x03, 0x00, 0x00, 0x1d, 0x4e},
 		{0x12, 0x33, 0x03, 0x00, 0x00, 0x23, 0x4c},
-		{0x12, 0x33, 0x03, 0x00, 0x10, 0xF4, 0x4d},
+		{0x12, 0x32, 0x03, 0x00, 0x10, 0xF4, 0x4d},
 	}
 	msgs := map[int][]byte{
 		0x4a: {0x00, 0x06, 0, 0, 0, 0, 0x0e, 0x0e, 0, 0, 0},

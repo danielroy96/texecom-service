@@ -796,6 +796,30 @@ func TestRicochetRoutes(t *testing.T) {
 	}
 }
 
+// The mode a device reports, and the one the panel expects of it.
+func TestRicochetMode(t *testing.T) {
+	for _, tc := range []struct {
+		model, modes       byte
+		mode               string
+		walkTest, updating bool
+	}{
+		{0x21, 0x22, "awake", false, false}, // the test panel's contact and PIRs, 2026-12-09
+		{0x12, 0x33, "auto", false, false},
+		{0x12, 0x32, "awake", false, true}, // awake, and the panel wants auto
+		{0x12, 0x03, "auto", false, false}, // the panel expects nothing in particular
+		{0x12, 0x30, "", false, true},      // it hasn't said yet
+		{0x12, 0xAA, "awake", true, false},
+		{0x40, 0x11, "", false, false}, // a smoke detector: bit 0 is its sounder
+		{0xD2, 0x10, "", false, true},
+		{0x77, 0x11, "asleep", false, false}, // a model not on the list
+	} {
+		st, ok := memmap.DecodeRicochet(0, 9, []byte{tc.model, tc.modes, 0, 0, 0, 0, 0xFF}, nil)
+		if !ok || st.Mode != tc.mode || st.WalkTest != tc.walkTest || st.Updating != tc.updating {
+			t.Errorf("model %02X, modes %02X: mode %q, walk test %v, updating %v", tc.model, tc.modes, st.Mode, st.WalkTest, st.Updating)
+		}
+	}
+}
+
 // Models whose bits differ from the usual, from Ricochet Monitor's list.
 func TestRicochetAttributes(t *testing.T) {
 	for _, tc := range []struct {

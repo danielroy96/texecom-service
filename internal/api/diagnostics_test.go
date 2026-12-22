@@ -111,6 +111,10 @@ func TestDiagnosticsWireless(t *testing.T) {
 		p["model"] != "Capture P15-W or Q20-W" || p["fault"] != false || radio(9)["via"] != nil {
 		t.Errorf("zone 12's route %v", p)
 	}
+	if c, p := radio(9), radio(12); c["mode"] != "awake" || c["updating"] != false || c["walk_test"] != false ||
+		p["mode"] != "awake" || p["updating"] != true || radio(10)["mode"] != "auto" {
+		t.Errorf("modes: %v, %v", c, p)
+	}
 	_, d := r.get(t, "/v1/diagnostics/wireless")
 	if d["signal_mapped"] != true || d["live_error"] != nil {
 		t.Errorf("wireless %v", d)
