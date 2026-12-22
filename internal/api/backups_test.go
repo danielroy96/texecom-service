@@ -56,19 +56,22 @@ func TestCompareAndRestoreAWintexFile(t *testing.T) {
 	r := startWith(t, fastHistory, true)
 	waitForSnapshot(t, r)
 	img := panelImage(r, func(m []byte) {
-		copy(m[0x6090+32*8:], "Hall door       ") // zone 9's name
-		m[0x167D] = 8                             // com port 2: Crestron (risky)
-		copy(m[0x4190+3*2:], []byte{1, 2, 3})     // user 2's code: secret, never compared
+		copy(m[0x6090+32*8:], "Hall door       ")      // zone 9's name
+		m[0x167D] = 8                                  // com port 2: Crestron (risky)
+		copy(m[0x4190+3*2:], []byte{0x97, 0x53, 0xDD}) // user 2's code: gateway.codes is off
 	})
-	file := (&wintex.TDF{Key: 3, Password: "1234", Image: img}).Bytes()
+	file := (&wintex.TDF{Key: 3, FilePassword: "1234", Image: img}).Bytes()
 	code, cmp := r.post(t, "/v1/backups/compare?name=Shop.tdf", file)
 	if code != 200 {
 		t.Fatalf("compare: %d %v", code, cmp)
 	}
 	for _, c := range cmp["changes"].([]any) {
-		if c.(map[string]any)["resource"] == "users" {
-			t.Errorf("a secret was compared: %v", c)
+		if c := c.(map[string]any); c["resource"] == "users" && (c["field"] != "code" || c["old"] != "2468" || c["new"] != "9753") {
+			t.Errorf("user 2: %v", c)
 		}
+	}
+	if held := cmp["held"].([]any); len(held) != 1 || held[0].(map[string]any)["reason"] != "codes off" {
+		t.Errorf("held %v", held)
 	}
 	plan := cmp["plan"].([]any)
 	var zone, risky map[string]any
@@ -117,8 +120,8 @@ func TestCompareAndRestoreAWintexFile(t *testing.T) {
 	if _, z := r.get(t, "/v1/config/zones/9?fresh=1"); z["values"].(map[string]any)["name"] != "Hall door" || com2 != 8 {
 		t.Errorf("after: zone 9 %v, com 2 %d", z["values"].(map[string]any)["name"], com2)
 	}
-	if bytes.Equal(code2, []byte{1, 2, 3}) {
-		t.Error("a user code was written")
+	if !bytes.Equal(code2, []byte{0x24, 0x68, 0xDD}) {
+		t.Error("a user code was written with gateway.codes off")
 	}
 	if n := writes(t, r); n != 2 {
 		t.Errorf("%d writes journalled", n)
@@ -189,15 +192,22 @@ func TestExportForWintex(t *testing.T) {
 		t.Fatalf("files %v", names)
 	}
 	c, err := wintex.ReadCIF(files["Snapshot1.cif"])
-	if err != nil || c.Ref != "Snapshot1" || c.PanelType != 0x13 || c.Version != "6.06" || c.Password != "" {
+	if err != nil || c.Ref != "Snapshot1" || c.PanelType != 0x13 || c.Version != "6.06" || c.UDLPassword != "udl123" || c.FilePassword != "" {
 		t.Errorf("cif %+v %v", c, err)
 	}
 	tdf, err := wintex.ReadTDF(files["Snapshot1.tdf"])
-	if err != nil || len(tdf.Image) != 0x8000 || tdf.Password != "" {
+	if err != nil || len(tdf.Image) != 0x8000 || tdf.FilePassword != "" {
 		t.Fatalf("tdf %v", err)
 	}
-	if !bytes.Equal(tdf.Image[0x4190:0x4226], make([]byte, 0x4226-0x4190)) {
-		t.Error("user codes in the export")
+	// The whole of config memory but the logs: codes, tags, passwords, keys and PINs.
+	want := panelImage(r, func([]byte) {})
+	for _, s := range [][2]int{{0x1668, 0x1678}, {0x4190, 0x4226 + 50*4}, {0x5300, 0x5320 + 50*4}, {0x5CF4, 0x5D14}, {0x5E49, 0x5E62}, {0x72C4, 0x72D4}} {
+		if !bytes.Equal(tdf.Image[s[0]:s[1]], want[s[0]:s[1]]) {
+			t.Errorf("%#x-%#x isn't in the export", s[0], s[1])
+		}
+	}
+	if !bytes.Contains(files["README.txt"], []byte("KEEP IT PRIVATE")) {
+		t.Error("the note doesn't say it holds codes")
 	}
 	// Back in, it's the same settings.
 	code, out := r.post(t, "/v1/backups/compare?name=Snapshot1.zip", b)
@@ -234,7 +244,7 @@ func TestRestoreUndoesAsOneAndCompareSeesItsWrites(t *testing.T) {
 		copy(m[0x6090+32*8:], "Hall door       ") // zone 9's name
 		copy(m[0x6090+32*9:], "Back door       ") // zone 10's
 	})
-	file := (&wintex.TDF{Key: 3, Password: "1234", Image: img}).Bytes()
+	file := (&wintex.TDF{Key: 3, FilePassword: "1234", Image: img}).Bytes()
 	_, cmp := r.post(t, "/v1/backups/compare?name=Shop.tdf", file)
 	plan := cmp["plan"].([]any)
 	if len(plan) != 2 {
@@ -336,5 +346,170 @@ func TestRestoreStopsPartwayThroughFirstItem(t *testing.T) {
 		if got := after["values"].(map[string]any)[key]; got != values[key] {
 			t.Errorf("%s after undo: got %v, want %v", key, got, values[key])
 		}
+	}
+}
+
+// secretsRig is a panel with codes on, a snapshot taken, and the UDL password udl123.
+func secretsRig(t *testing.T) *rig {
+	t.Helper()
+	r := startWith(t, fastHistory, true, "  codes: true")
+	waitForSnapshot(t, r)
+	return r
+}
+
+func compare(t *testing.T, r *rig, path string, file []byte) (plan, held []any, out map[string]any) {
+	t.Helper()
+	code, out := r.post(t, "/v1/backups/compare"+path, file)
+	if code != 200 {
+		t.Fatalf("compare: %d %v", code, out)
+	}
+	return out["plan"].([]any), out["held"].([]any), out
+}
+
+// A backup puts lost codes, tags and the UDL password back, and the restore undoes.
+func TestRestorePutsSecretsBack(t *testing.T) {
+	r := secretsRig(t)
+	want := panelImage(r, func([]byte) {})
+	// The panel loses its codes and tags.
+	r.panel.Lock(func(p *fakepanel.Panel) {
+		copy(p.Mem[0x4190+3*2:], []byte{0xFF, 0xEE, 0xDD})
+		copy(p.Mem[0x4226+4*2:], []byte{0xFF, 0xFF, 0xFF, 0xFF})
+		copy(p.Mem[0x4190:], []byte{0x99, 0x99, 0xDD}) // the engineer's changed
+	})
+	r.panel.Log(100, 0, 0, 0)
+	testutil.Eventually(t, 5*time.Second, "a snapshot after the change", func() bool {
+		_, s := r.get(t, "/v1/snapshots")
+		return len(s["snapshots"].([]any)) == 2
+	})
+	lost := panelImage(r, func([]byte) {})
+	plan, held, cmp := compare(t, r, "?snapshot=1", nil)
+	if len(plan) != 2 || len(held) != 0 || cmp["file"].(map[string]any)["secrets"] != true {
+		t.Fatalf("plan %v, held %v", plan, held)
+	}
+	// Who can disarm changes, so it must be confirmed.
+	if code, out := r.call(t, "POST", "/v1/backups/restore", map[string]any{"plan": plan}, token); code != 428 {
+		t.Fatalf("unconfirmed: %d %v", code, out)
+	}
+	code, out := r.call(t, "POST", "/v1/backups/restore", map[string]any{"plan": plan, "confirm_risk": true}, token)
+	if code != 200 {
+		t.Fatalf("restore: %d %v", code, out)
+	}
+	if got := panelImage(r, func([]byte) {}); !bytes.Equal(got[0x4190:0x4226+200], want[0x4190:0x4226+200]) {
+		t.Error("the codes and tags aren't as they were")
+	}
+	_, j := r.get(t, "/v1/writes")
+	for _, w := range j["writes"].([]any) {
+		if w.(map[string]any)["secret"] != true {
+			t.Errorf("not marked secret: %v", w)
+		}
+	}
+	if code, out := r.call(t, "POST", "/v1/writes/undo-group", map[string]any{"group": out["group"]}, token); code != 200 {
+		t.Fatalf("undo: %d %v", code, out)
+	}
+	if got := panelImage(r, func([]byte) {}); !bytes.Equal(got[0x4190:0x4226+200], lost[0x4190:0x4226+200]) {
+		t.Error("the undo didn't put back what the restore replaced")
+	}
+}
+
+// A backup made without secrets (a snapshot or export from before they were kept) holds zeros
+// there. They must never be taken for "no code".
+func TestABackupWithoutSecretsClearsNothing(t *testing.T) {
+	r := secretsRig(t)
+	img := panelImage(r, func(m []byte) {
+		for _, s := range [][2]int{{0x1668, 0x1678}, {0x4190, 0x4226 + 50*4}, {0x5300, 0x5320 + 50*4}, {0x5CF4, 0x5D14}, {0x5E49, 0x5E62}, {0x72C4, 0x72D4}} {
+			clear(m[s[0]:s[1]])
+		}
+		copy(m[0x4000+8*2:], "Alexa   ") // user 2's name, a real change to the same item
+	})
+	plan, held, cmp := compare(t, r, "?name=Old.tdf", (&wintex.TDF{Image: img}).Bytes())
+	if cmp["file"].(map[string]any)["secrets"] != false || cmp["unmapped"] != 0.0 {
+		t.Errorf("file %v, unmapped %v", cmp["file"], cmp["unmapped"])
+	}
+	for _, x := range slices.Concat(cmp["changes"].([]any), held) {
+		if f := x.(map[string]any)["field"]; f == "code" || f == "tag" || f == "keyfob" || f == "udl_password" || f == "gprs_password" {
+			t.Errorf("a missing secret was compared: %v", x)
+		}
+	}
+	for _, p := range plan {
+		for key := range p.(map[string]any)["values"].(map[string]any) {
+			if key == "code" || key == "tag" || key == "udl_password" {
+				t.Errorf("the plan would clear %s: %v", key, p)
+			}
+		}
+	}
+	// Even asked for outright, the engineer's and master's codes are never cleared.
+	for _, u := range []int{0, 1} {
+		ask := []map[string]any{{"resource": "users", "number": u, "values": map[string]any{"code": ""}}}
+		if code, _ := r.call(t, "POST", "/v1/backups/restore", map[string]any{"plan": ask, "confirm_risk": true}, token); code != 403 {
+			t.Errorf("clear user %d's code: %d", u, code)
+		}
+	}
+}
+
+// Wintex's factory defaults hold the factory's codes: never offered.
+func TestFactoryDefaultsLeaveSecretsAlone(t *testing.T) {
+	r := secretsRig(t)
+	img := panelImage(r, func(m []byte) {
+		copy(m[0x4190+3*2:], []byte{0xFF, 0xEE, 0xDD})
+		copy(m[0x1668:], "                ")
+		m[0x050+8] = 2 // zone 9 chime
+	})
+	plan, held, _ := compare(t, r, "?name=PE64_V6_ENG.def", (&wintex.TDF{Image: img}).Bytes())
+	if len(plan) != 1 || plan[0].(map[string]any)["resource"] != "zones" || len(held) != 0 {
+		t.Errorf("plan %v, held %v", plan, held)
+	}
+}
+
+// The UDL password goes last, and only over the one the service logs in with.
+func TestRestoreTheUDLPassword(t *testing.T) {
+	r := secretsRig(t)
+	file := func(pw string) []byte {
+		return (&wintex.TDF{Image: panelImage(r, func(m []byte) {
+			copy(m[0x1668:], (pw + "                ")[:16])
+			copy(m[0x4190+3*2:], []byte{0x97, 0x53, 0xDD})
+		})}).Bytes()
+	}
+	// Too short to log in with: held.
+	if _, held, _ := compare(t, r, "?name=A.tdf", file("abc")); len(held) != 1 || held[0].(map[string]any)["reason"] != "unreadable" {
+		t.Errorf("held %v", held)
+	}
+	plan, _, _ := compare(t, r, "?name=A.tdf", file("other-pass"))
+	if len(plan) != 2 || plan[1].(map[string]any)["resource"] != "comms" {
+		t.Fatalf("plan %v", plan)
+	}
+	if code, out := r.call(t, "POST", "/v1/backups/restore", map[string]any{"plan": plan, "confirm_risk": true}, token); code != 200 {
+		t.Fatalf("restore: %d %v", code, out)
+	}
+	if got := panelImage(r, func([]byte) {}); string(got[0x1668:0x1678]) != "other-pass      " {
+		t.Errorf("stored %q", got[0x1668:0x1678])
+	}
+	// The service's own password no longer matches the panel's: it isn't written over again.
+	if _, held, _ := compare(t, r, "?name=A.tdf", file("third-pass")); len(held) != 1 || held[0].(map[string]any)["reason"] != "not the login" {
+		t.Errorf("held %v", held)
+	}
+}
+
+// Two users may swap codes, even in separate parts; a real clash stops before anything is written.
+func TestRestoreChecksCodesForClashes(t *testing.T) {
+	r := secretsRig(t)
+	r.panel.Lock(func(p *fakepanel.Panel) { copy(p.Mem[0x4190+3*3:], []byte{0x13, 0x57, 0xDD}) }) // user 3
+	swap := func(u int, code string) map[string]any {
+		return map[string]any{"resource": "users", "number": u, "values": map[string]any{"code": code}}
+	}
+	send := func(body map[string]any) (int, map[string]any) {
+		body["confirm_risk"] = true
+		return r.call(t, "POST", "/v1/backups/restore", body, token)
+	}
+	if code, out := send(map[string]any{"plan": []any{swap(2, "1357")}}); code != 409 || out["code"] != "in_use" || out["number"] != 2.0 || writes(t, r) != 0 {
+		t.Fatalf("a clash: %d %v", code, out)
+	}
+	if code, out := send(map[string]any{"plan": []any{swap(2, "1357")}, "codes_to_come": map[string]string{"3": "2468"}}); code != 200 {
+		t.Fatalf("first part: %d %v", code, out)
+	}
+	if code, out := send(map[string]any{"plan": []any{swap(3, "2468")}}); code != 200 {
+		t.Fatalf("second part: %d %v", code, out)
+	}
+	if userCode(r, 2) != "1357dd" || userCode(r, 3) != "2468dd" {
+		t.Errorf("stored %s, %s", userCode(r, 2), userCode(r, 3))
 	}
 }

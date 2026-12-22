@@ -28,13 +28,13 @@ type Record struct {
 	raw   [RecordSize]byte
 }
 
-// TDF is a .tdf (or .def): the config memory image, with the account's key and UDL password.
+// TDF is a .tdf (or .def): the config memory image, with the account's key.
 type TDF struct {
-	Key      uint16 // the .cif's text key; 0 in the .def files
-	Password string // UDL password, as Wintex keeps it (the .def files have it as hex text)
-	Image    []byte // config memory from panel address 0
-	Records  []Record
-	header   [HeaderSize]byte // as read: Wintex doesn't clear its unused bytes (0x02, 0x1F)
+	Key          uint16 // the .cif's text key; 0 in the .def files
+	FilePassword string // CIF.FilePassword again, not the UDL password (that's in the image and the .cif)
+	Image        []byte // config memory from panel address 0
+	Records      []Record
+	header       [HeaderSize]byte // as read: Wintex doesn't clear its unused bytes (0x02, 0x1F)
 }
 
 // ErrNotTDF is a file that isn't a .tdf or .def Wintex would accept.
@@ -56,7 +56,7 @@ func ReadTDF(b []byte) (*TDF, error) {
 	if int(total) != len(b) || int(img)+HeaderSize+int(n)*RecordSize != len(b) {
 		return nil, fmt.Errorf("%w: sizes (image %d, file %d, %d records) don't match %d bytes", ErrNotTDF, img, total, n, len(b))
 	}
-	t := &TDF{Key: key, Password: decode(shortString(b[0x0E:0x1F]), key)}
+	t := &TDF{Key: key, FilePassword: decode(shortString(b[0x0E:0x1F]), key)}
 	copy(t.header[:], b)
 	t.Image = append([]byte(nil), b[HeaderSize:HeaderSize+int(img)]...)
 	for i := range int(n) {
@@ -77,7 +77,7 @@ func (t *TDF) Bytes() []byte {
 	binary.LittleEndian.PutUint32(b[4:], uint32(len(t.Image)))
 	binary.LittleEndian.PutUint32(b[8:], uint32(len(b)))
 	binary.LittleEndian.PutUint16(b[0x0C:], uint16(n))
-	putShortString(b[0x0E:0x1F], encode(t.Password, t.Key))
+	putShortString(b[0x0E:0x1F], encode(t.FilePassword, t.Key))
 	binary.LittleEndian.PutUint32(b[0x20:], 0)
 	binary.LittleEndian.PutUint32(b[0x20:], 10000-checksum(b[:HeaderSize])%10000)
 	copy(b[HeaderSize:], t.Image)

@@ -17,8 +17,9 @@ settings, users, keypad, tests and history.
   and (when you turn it on) changed. Every change is journalled and can be undone.
 - **History the panel doesn't keep:** every event-log entry, kept after the panel overwrites it,
   and snapshots of the settings with a readable "what changed" between any two.
-- **Secrets stay put:** user codes, tag and keyfob IDs and the UDL password never leave the
-  service.
+- **Complete backups:** snapshots and Wintex exports include user codes, tags and the UDL password,
+  so they can put a panel back as it was. Treat them, and the gateway token, like the codes
+  themselves.
 
 ## How it fits together
 

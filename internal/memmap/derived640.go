@@ -306,6 +306,8 @@ var family640 = layout{
 		"comms.radiopad_3_prefix":             {base: 0xA936},
 		"comms.gprs_apn":                      {base: 0xE92E},
 		"comms.gprs_user":                     {base: 0xE94E},
+		"comms.gprs_password":                 {base: 0xE96E},
+		"comms.udl_password":                  {base: 0xA1DC},
 		"arcs.protocol":                       {addrs: []int{0x9F64, 0x9F65, 0x9F66, 0xB6F7, 0xB6F8}},
 		"arcs.primary_number":                 {addrs: []int{0x9F02, 0x9F1A, 0x9F32, 0xB6B7, 0xB6CF}},
 		"arcs.secondary_number":               {addrs: []int{0xA611, 0xA629, 0xA641, 0xB715, 0xB72D}},
@@ -341,9 +343,7 @@ var family640 = layout{
 	},
 	// Each matched to the Elite 64's defaults around it in the 640's default image.
 	protected: [][2]int{
-		{0xA1DC, 0xA1EC},   // the UDL password (0x1668 on the 64)
 		{0xCC31, 0xCC51},   // the Unique ID and radio keys (0x5CF4)
-		{0xE96E, 0xE98E},   // the GPRS password (0x5300)
 		{0xF2C4, 0xF2D4},   // comms module PINs (0x72C4)
 		{0x15BC0, 0x15C20}, // the second code table (0x5E49; 0x4898 on the 168)
 	},

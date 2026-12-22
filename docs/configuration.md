@@ -53,7 +53,7 @@ Everything that changes the panel is off until you turn it on, one switch at a t
 | `clock` | Set the panel's clock (and gives Home Assistant a button for it). |
 | `chime` | Turn chime on and off per area. |
 | `tests` | Run the panel's own tests: bell, strobe, speaker, outputs. The bell is loud. |
-| `codes` | Set or clear users' codes, write only. Needs `writes`. |
+| `codes` | Set or clear users' codes, and let a restore put back codes, tags and the UDL password. Needs `writes`. |
 
 `home_assistant` makes every change need a person's own Home Assistant sign-in as well as the
 gateway token ([api.md](api.md#whos-asking)): `url` is Home Assistant as the service reaches it
@@ -62,8 +62,12 @@ gateway token ([api.md](api.md#whos-asking)): `url` is Home Assistant as the ser
 token sits on a machine you trust less than the alarm: without it, whoever has the token can
 change the panel. Unset, the service warns at startup.
 
-`protected` lists config address ranges that are never read out or written (the UDL password and
-the code tables on an Elite 64, V6.06.02). Check them before using another model.
+`protected` lists config address ranges that are never read out, kept in a backup or put back. It's
+empty by default: codes and the UDL password are in the gateway's answers, snapshots and Wintex
+exports, so a backup is complete. List their ranges (`config.example.yml` has the Elite 64's,
+V6.06.02) to keep them in the service instead. It applies from then on: snapshots and journal
+entries made before still hold them. A whole Wintex account exported without them would clear them
+on the panel.
 
 ## Running more than one client
 

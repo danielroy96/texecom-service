@@ -12,8 +12,7 @@ import (
 )
 
 // Write is one write to the panel's config memory, recorded before it's sent: the bytes there
-// before and the bytes sent, so any write can be undone exactly. Only
-// writable fields are ever written, so neither holds a secret.
+// before and the bytes sent, so any write can be undone exactly.
 type Write struct {
 	ID       int64    `json:"id"`
 	Time     string   `json:"time"` // RFC 3339, server time
@@ -30,8 +29,9 @@ type Write struct {
 	UndoOf int64  `json:"undo_of,omitempty"` // the write this one undid
 	// Group ties the writes of one restore together, so they can be undone as one.
 	Group string `json:"group,omitempty"`
-	// Secret: a user code was set or cleared. Old and New are left empty (the bytes are the code),
-	// so it can't be undone.
+	// Secret: a code, tag or password was written, so apps hide Old and New until asked. Both are
+	// empty for a code set before they were kept (2026-12-22), or one in gateway.protected: that
+	// can't be undone.
 	Secret bool `json:"secret,omitempty"`
 	// Result is how the write went, recorded once it's done: "sent" (the panel kept it) or
 	// "failed" (with Error). Empty: not known (a write from before results were kept, or one cut

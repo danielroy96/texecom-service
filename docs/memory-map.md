@@ -19,8 +19,9 @@ it over Connect. See the end of this page.
 | **located** | We know which menu the bytes belong to, but not each field. Not in the dashboard. |
 | **unknown** | Holds data; meaning not known. |
 
-**Secret** bytes never leave the service: secret fields decode to "is one set", and the map's
-own protected ranges are zeroed in raw reads.
+**Secret** bytes are codes, IDs and passwords: in the gateway's answers and in backups, for apps to
+hide until asked. The map's `Protected` ranges are the ones no field covers, which the service
+never writes.
 
 Where the Elite 24's layout helped: pytexalarm's Wintex captures show which addresses each
 Wintex screen reads. The global region (0x0C00–0x2000) and the user tables sit at the same
@@ -456,7 +457,7 @@ protocol and the two numbers are **verified, risky**.
 | 0x1680 | 24 | MSN/Pre-Dial No. | verified |
 | 0x15A0 | 6 × 16 (stride 8) | Area Accounts (" Area @ Account:"), `areas.account`. 0x0D58, once taken for these, is the ARCs' client IDs | verified (areas A and B) |
 | 0x1620 | 24 × 3 | UDL call-back numbers ("Call Back No. $:") | verified |
-| 0x1668 | 16 | UDL password. The protected range was 0x1668–0x167F until 2026-12-11; the firmware's editor copies 16 bytes, so it's now 0x1668–0x1677 and the UDL options and com port modules after it are shown | **secret** |
+| 0x1668 | 16 | UDL password. The protected range was 0x1668–0x167F until 2026-12-11; the firmware's editor copies 16 bytes, so it's now 0x1668–0x1677 and the UDL options and com port modules after it are shown. Padded with spaces, as other text is: Wintex pads the account's UDL password to 16 and writes it here (0x55A6D2), and its V6 defaults hold 16 spaces | verified (firmware, and the login), **secret** (`udl_password`) |
 | 0x1678 | 1 | UDL Options, " A M D L A K": DL attended, manual call-back, call defeat on, armed DL limited, any area armed, online RKP = off. The keypad's " * M D * * *" matched `06`; not changed | verified, risky (can stop UDL answering) |
 | 0x1679, 0x167A | 1 each | Rings required (5), UDL dial attempts (3) | verified |
 | 0x167B, 0x167C, 0x167D, 0x5A4E, 0x167E | 1 each | Com Port Setup: what's fitted to the onboard digicom, com ports 1, 2 and 3, and the expansion port. Ports: the list at text 0x5398 (0 Nothing fitted, 1 Com300, 2 Com2400, 3 ComISDN, 4 ComIP, 5 Modem unit, 6 Radio-Pad, 7 GSM, 8 Crestron, 9 SIP, 10 RadioPlus, 11 Inovonics, 12 Emizon/WebWayOne, 13 X-10, 14 IRIS IP, 15 SmartCom, 16 Texecom SPT; the onboard digicom offers the first 5 and then IRIS IP as 5; this panel's list stops at SmartCom, the firmware adding Texecom SPT only when RAM 0x3830 is 'c'). Expansion port: 0 Nothing fitted, AV module, iD module, X10 module, Premier OP8, Memory module, Speech module | verified, risky 2026-12-15 (com port 1, the bridge's, by the address rule) |
@@ -470,7 +471,7 @@ protocol and the two numbers are **verified, risky**.
 | 0x1AD0 + 24n | 24 × 3 | AV module numbers 1–3 (Setup AV Module, 0xC909E) | verified |
 | 0x1B18, 0x1B19 | 1, 2 | AV dial attempts (3) and re-dial delay (30 minutes, two bytes low first) | verified |
 | 0x52C0, 0x52E0 | 32 each | GPRS access point name and user name (Setup GPRS Data, 0xC97FC) | verified |
-| 0x5300 | 32 | GPRS password | **secret** (protected since 2026-12-11) |
+| 0x5300 | 32 | GPRS password | firmware, **secret** (`gprs_password`) |
 | 0x5CF4 | 32 | Encryption key (Setup Modules, Encryption Key?, 0xD41FC). Also taken for the Unique ID and radio keys | **secret** |
 | 0x5D14 | 1 | Encrypted ports: com ports 1–3 (bits 0–2). The keypad names flag 1 "Com Port 1"; `00`, none encrypted. COM3 on wrote `04` (2026-12-15) | verified, risky |
 | 0x7090–0x7537 | | ComIP / ComWiFi / 4G and DualCom: an IP address and port, APNs, account. Wintex's PE64_V6 default image lays out: 0x7090 a destination `IP:port` (default `172.16.10.10:9000`, ~20 bytes, byte 0x33 at 0x70AE); 0x7240 an APN (`apn5.com`); 0x72C4/0x72CC the Module PINs below (defaults `999999`, `4321`); 0x74B8 a second APN (`apn6.com`); then a CSL DualCom block — 0x74F8 host (`csldual.com`), 0x7518 GPRS user/APN (`dualcomgprs19`), 0x7528 account/chip (`QO680677`). Field widths unconfirmed; the names are from the defaults and Wintex's `gbSmartComIP`/`lbAccountRef` forms, not the firmware | located; defaults from Wintex (2026-12-13) |

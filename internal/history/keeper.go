@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,11 +40,11 @@ type Keeper struct {
 	Snapshots *Snapshots
 	Writes    *Writes   // the write journal
 	Tests     *TestRuns // panel tests run from the app
-	// OnConfig, if set before Run, gets config memory (secrets zeroed) each time a snapshot reads it.
+	// OnConfig, if set before Run, gets config memory (the ignored ranges zeroed) each time a snapshot reads it.
 	OnConfig  func(m *memmap.Map, config []byte)
 	panel     Panel
 	mem       Reader
-	protected [][2]int // config ranges never kept, besides the map's own secrets
+	protected [][2]int // config ranges never kept (gateway.protected)
 	timing    Timing
 	log       *slog.Logger
 
@@ -96,10 +97,10 @@ func (k *Keeper) memmap() (*memmap.Map, connect.PanelInfo, error) {
 	return m, info, nil
 }
 
-// Ignored are the config ranges that snapshots zero and diffs skip: secrets and the logs.
+// Ignored are the config ranges that snapshots zero and diffs skip: the logs, and gateway.protected.
+// Codes and passwords are kept, so a snapshot is a whole backup.
 func (k *Keeper) Ignored(m *memmap.Map) [][2]int {
-	rs := append(append(append([][2]int{}, k.protected...), m.SecretRanges()...), m.LogRanges()...)
-	return memmap.Ranges(rs)
+	return memmap.Ranges(slices.Concat(k.protected, m.LogRanges()))
 }
 
 // Run keeps the archive and snapshots up to date until ctx ends.

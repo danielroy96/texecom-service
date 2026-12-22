@@ -12,7 +12,10 @@
 // A gateway with gateway.home_assistant set needs a Home Assistant admin's access token for a raw
 // read too (it's a POST): set HA_TOKEN to a long-lived one.
 //
-// It only reads (POST /v1/raw/read), so secrets come back zeroed, as for any raw read. Every read
+// Codes and passwords are watched too, but only that they changed is printed, not the bytes, unless
+// -show-secrets is given.
+//
+// It only reads (POST /v1/raw/read). Every read
 // is a UDL request on the panel's 19200-baud line, which the alarm shares: watch a few hundred
 // bytes at a time, not the whole 64 KB, and keep -every at a second or more.
 package main
@@ -67,7 +70,8 @@ type client struct {
 	http       *http.Client
 }
 
-func (c *client) read(s span) ([]byte, error) {
+// read returns the span's bytes, and marks which addresses hold secrets.
+func (c *client) read(s span, secret map[int]bool) ([]byte, error) {
 	out := make([]byte, 0, s.to-s.from)
 	for at := s.from; at < s.to; at += maxRead {
 		n := min(maxRead, s.to-at)
@@ -83,8 +87,9 @@ func (c *client) read(s span) ([]byte, error) {
 			return nil, err
 		}
 		var reply struct {
-			Data  string `json:"data"`
-			Error string `json:"error"`
+			Data   string   `json:"data"`
+			Secret [][2]int `json:"secret"`
+			Error  string   `json:"error"`
 		}
 		err = json.NewDecoder(resp.Body).Decode(&reply)
 		resp.Body.Close()
@@ -99,6 +104,11 @@ func (c *client) read(s span) ([]byte, error) {
 			return nil, err
 		}
 		out = append(out, data...)
+		for _, r := range reply.Secret {
+			for a := r[0]; a < r[1]; a++ {
+				secret[a] = true
+			}
+		}
 	}
 	return out, nil
 }
@@ -123,6 +133,7 @@ func main() {
 	url := flag.String("url", "http://127.0.0.1:8710", "the gateway")
 	every := flag.Duration("every", 2*time.Second, "how often to read")
 	learn := flag.Duration("learn", 65*time.Second, "at first, how long to watch for bytes that change by themselves (ignored afterwards; 0 to show everything)")
+	show := flag.Bool("show-secrets", false, "print codes and passwords that change, not just where")
 	flag.Parse()
 	token := os.Getenv("GATEWAY_TOKEN")
 	if len(watch) == 0 || token == "" {
@@ -141,9 +152,9 @@ func main() {
 	}()
 
 	prev := make([][]byte, len(watch))
-	noisy := make([]map[int]bool, len(watch))
+	noisy, secret := make([]map[int]bool, len(watch)), make([]map[int]bool, len(watch))
 	for i := range noisy {
-		noisy[i] = map[int]bool{}
+		noisy[i], secret[i] = map[int]bool{}, map[int]bool{}
 	}
 	started := time.Now()
 	learning := *learn > 0
@@ -162,13 +173,17 @@ func main() {
 			fmt.Printf("%s ready: ignoring %d bytes that changed by themselves. Type a note and Enter to mark what you do.\n", stamp(), n)
 		}
 		for i, s := range watch {
-			data, err := c.read(s)
+			data, err := c.read(s, secret[i])
 			if err != nil {
 				fmt.Printf("%s read failed: %v\n", stamp(), err)
 				continue
 			}
 			if prev[i] != nil {
-				report(s, prev[i], data, noisy[i], learning)
+				hidden := secret[i]
+				if *show {
+					hidden = nil
+				}
+				report(s, prev[i], data, noisy[i], hidden, learning)
 			}
 			prev[i] = data
 		}
@@ -180,8 +195,9 @@ func main() {
 	}
 }
 
-// report prints each run of changed bytes (or, while learning, notes them as noise).
-func report(s span, old, now []byte, noisy map[int]bool, learning bool) {
+// report prints each run of changed bytes (or, while learning, notes them as noise). Of the
+// addresses in secret, only that they changed.
+func report(s span, old, now []byte, noisy, secret map[int]bool, learning bool) {
 	for i := 0; i < len(now) && i < len(old); i++ {
 		if old[i] == now[i] || noisy[s.from+i] {
 			continue
@@ -191,10 +207,15 @@ func report(s span, old, now []byte, noisy map[int]bool, learning bool) {
 			continue
 		}
 		j := i
-		for j < len(now) && old[j] != now[j] && !noisy[s.from+j] {
+		for j < len(now) && old[j] != now[j] && !noisy[s.from+j] && secret[s.from+j] == secret[s.from+i] {
 			j++
 		}
+		if secret[s.from+i] {
+			fmt.Printf("%s %s %#06x  %d bytes of a code or password changed\n", stamp(), s.region, s.from+i, j-i)
+			i = j - 1
+			continue
+		}
 		fmt.Printf("%s %s %#06x  % x -> % x  %q\n", stamp(), s.region, s.from+i, old[i:j], now[i:j], printable(now[i:j]))
-		i = j
+		i = j - 1 // the byte at j may start another run
 	}
 }

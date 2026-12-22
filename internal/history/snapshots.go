@@ -18,7 +18,7 @@ import (
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
-// Snapshot is one copy of the panel's config memory, secrets and logs zeroed.
+// Snapshot is one copy of the panel's config memory, codes and passwords included, logs zeroed.
 type Snapshot struct {
 	ID       int       `json:"id"`
 	Taken    time.Time `json:"taken"`
@@ -26,6 +26,9 @@ type Snapshot struct {
 	Panel    string    `json:"panel"`    // the model, for the memory map that decodes it
 	Firmware string    `json:"firmware"` // as the panel reported it
 	Hash     string    `json:"hash"`     // sha256 of the stored bytes
+	// Secrets: it holds the panel's codes, tags and passwords. False for one taken before they were
+	// kept (2026-12-22), or with some of them in gateway.protected: those are zeros in it.
+	Secrets bool `json:"secrets"`
 }
 
 var ErrNoSnapshot = errors.New("no such snapshot")
@@ -61,7 +64,7 @@ func OpenSnapshots(dir string) (*Snapshots, error) {
 
 func (s *Snapshots) file(id int) string { return filepath.Join(s.dir, fmt.Sprintf("%06d.bin", id)) }
 
-// Add stores data (already masked) unless it's the same as the latest snapshot. It returns the
+// Add stores data (the logs already masked) unless it's the same as the latest snapshot. It returns the
 // snapshot that now holds these settings, and whether it's a new one.
 func (s *Snapshots) Add(data []byte, reason, panel, firmware string) (Snapshot, bool, error) {
 	return s.AddAt(data, time.Now(), reason, panel, firmware)
@@ -88,6 +91,9 @@ func (s *Snapshots) AddAt(data []byte, taken time.Time, reason, panel, firmware 
 		id = s.list[n-1].ID + 1
 	}
 	snap := Snapshot{ID: id, Taken: taken.UTC(), Reason: reason, Panel: panel, Firmware: firmware, Hash: hash}
+	if m := memmap.For(panel, firmware); m != nil {
+		snap.Secrets = m.HasSecrets(data)
+	}
 	if err := os.WriteFile(s.file(id), data, 0o600); err != nil {
 		return Snapshot{}, false, err
 	}
@@ -158,6 +164,8 @@ type RawChange struct {
 	Address int    `json:"address"`
 	Old     string `json:"old"` // hex
 	New     string `json:"new"`
+	// Secret: the bytes are a password, key or PIN (memmap.Map.Protected), for apps to hide.
+	Secret bool `json:"secret,omitempty"`
 }
 
 type Diff struct {
@@ -166,11 +174,19 @@ type Diff struct {
 }
 
 // Compare decodes the differences between two snapshots through the memory map. Bytes in
-// ignore (secrets, logs) never count.
+// ignore (the logs, gateway.protected) never count, nor do secrets that either side was made
+// without (memmap.Map.MissingSecrets): they aren't codes that were cleared.
 func Compare(m *memmap.Map, ignore [][2]int, a, b []byte) Diff {
 	d := Diff{Changes: []FieldChange{}, Unmapped: []RawChange{}}
+	ignore = slices.Concat(ignore, m.MissingSecrets(a), m.MissingSecrets(b))
+	a, b = slices.Clone(a), slices.Clone(b)
+	Mask(a, ignore) // the same on both sides, so an item that differs elsewhere doesn't show them
+	Mask(b, ignore)
 	if len(b) < len(a) {
 		a = a[:len(b)] // snapshots of one model are the same size; never read past the shorter
+	}
+	secret := func(x int) bool {
+		return slices.ContainsFunc(m.Protected, func(r [2]int) bool { return r[0] <= x && x < r[1] })
 	}
 	covered := make([]bool, len(a))
 	for _, r := range ignore {
@@ -212,10 +228,10 @@ func Compare(m *memmap.Map, ignore [][2]int, a, b []byte) Diff {
 			continue
 		}
 		end := x
-		for end < len(a) && !covered[end] && a[end] != b[end] {
+		for end < len(a) && !covered[end] && a[end] != b[end] && secret(end) == secret(x) {
 			end++
 		}
-		d.Unmapped = append(d.Unmapped, RawChange{x, hex.EncodeToString(a[x:end]), hex.EncodeToString(b[x:end])})
+		d.Unmapped = append(d.Unmapped, RawChange{x, hex.EncodeToString(a[x:end]), hex.EncodeToString(b[x:end]), secret(x)})
 		x = end
 	}
 	return d

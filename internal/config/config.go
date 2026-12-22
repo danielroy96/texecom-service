@@ -99,12 +99,12 @@ type Gateway struct {
 	// TestsNotFitted are tests of sounders this house doesn't have ("bell", "strobe", "speaker"):
 	// they aren't offered, and asking for one is refused.
 	TestsNotFitted []string `yaml:"tests_not_fitted"`
-	// Codes lets texecom-dashboard set or clear a panel user's code (POST /v1/users/{n}/code), write
-	// only: the code is never read back out, logged or journalled. It needs gateway.writes as well,
-	// and the code of a panel user with Setup Users, as at the keypad.
+	// Codes lets texecom-dashboard set or clear a panel user's code (POST /v1/users/{n}/code), with
+	// the code of a panel user with Setup Users, as at the keypad, and lets a restore put back codes,
+	// tags and the UDL password. It needs gateway.writes as well.
 	Codes bool `yaml:"codes"`
-	// Config addresses never read out or written, as [start, end) pairs: the UDL password and
-	// user codes. The memory map's secret fields are protected as well.
+	// Config addresses never read out, kept in a backup or put back, as [start, end) pairs: for
+	// anyone who'd rather their codes or UDL password stayed in the service.
 	Protected [][2]int `yaml:"protected"`
 	// HomeAssistant, with its URL set, makes every request that changes anything (every one but a
 	// GET) carry the signed-in Home Assistant user's own access token, which the service checks

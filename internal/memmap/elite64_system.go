@@ -358,9 +358,14 @@ func comms() Resource {
 			}},
 		text("msn_number", "MSN/pre-dial number", 0x1680, 24, "Digi",
 			"The ISDN multiple subscriber number (MSN) or a dialling prefix such as 9 for an outside line. Enable Use MSN/pre-dial number in Digi options."),
-		// UDL Options (firmware 0xC78A4): call-back numbers, then the password (0x1668, secret),
-		// then these. UDL options weren't changed (the app's own UDL login depends on them); the
+		// UDL Options (firmware 0xC78A4): call-back numbers, then the password (16 bytes: its editor
+		// copies 16, Connect's login takes 4-16 characters, and Wintex writes the account's UDL
+		// password there), then these. UDL options weren't changed (the app's own UDL login depends on them); the
 		// keypad's " * M D * * *" matched 06 (2026-12-14). The keypad shows the flags as " A M D L A K".
+		{Key: "udl_password", Label: "UDL password", Kind: Secret, Base: 0x1668, Size: 16, Status: Verified,
+			Section: "UDL", Ref: "UDL options", Secret: passwordText(16), PanelLogin: true,
+			Risk: "The alarm service and Wintex log in to the panel with this password. If it changes, the service loses the panel until its own UDL password is changed to match.",
+			Help: "What the alarm service and Wintex log in to the panel with. Change it at a keypad, and in the alarm service's settings at the same time."},
 		{Key: "udl_options", Label: "UDL options", Kind: Bitmask, Base: 0x1678, Size: 1, Status: Verified,
 			Section: "UDL", Ref: "UDL options",
 			Risk: "Can stop the panel answering UDL, which this app and Wintex use to reach it.",
@@ -408,7 +413,10 @@ func comms() Resource {
 		Field{Key: "av_redial_delay", Label: "AV re-dial delay", Kind: Int, Base: 0x1B19, Size: 2, Min: 0, Max: 999, Unit: "min", Status: Verified,
 			Section: "AV module", Help: "The wait between the AV module's attempts, in minutes."},
 		text("gprs_apn", "Access point name", 0x52C0, 32, "GPRS", "The mobile network's APN, for a communicator that reports over GPRS."),
-		text("gprs_user", "GPRS user name", 0x52E0, 32, "GPRS", "The APN's user name. Its password (0x5300) is kept secret."))
+		text("gprs_user", "GPRS user name", 0x52E0, 32, "GPRS", "The APN's user name."),
+		// Setup GPRS Data (firmware 0xC97FC) edits it after the user name. Never changed at the keypad.
+		Field{Key: "gprs_password", Label: "GPRS password", Kind: Secret, Base: 0x5300, Size: 32, Status: Inferred,
+			Section: "GPRS", Secret: passwordText(32), Help: "The APN's password."})
 	for i := range 2 {
 		n := strconv.Itoa(i + 1)
 		fields = append(fields, text("sms_centre_"+n, "SMS centre "+n, 0x1A30+16*i, 16, "Modules",

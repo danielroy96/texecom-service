@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -15,15 +18,15 @@ import (
 //
 //	POST /v1/users/{n}/code  {"code": "123456", "authority": "1234", "by": "<who>"}
 //
-// Write only: the code goes to the panel and is never read back out, returned, logged or kept.
-// "code": "" clears it (the panel's unprogrammed filler), so the user can no longer use a code.
+// The code is never logged, and the answer doesn't repeat it. "code": "" clears it (the panel's
+// unprogrammed filler), so the user can no longer use a code.
 //
 // As at the keypad, it takes the code of a panel user with Setup Users (user config) who has
 // every one of the target user's areas. The engineer (user 0) and master (user 1) codes are only
 // changed at the keypad. A new code is refused if it matches another user's, or if either is the
 // start of the other (with Auto 'Yes', the shorter one would be taken before the longer one was
-// finished). The write is journalled as "code changed for user n" with no bytes, and can't be
-// undone. When the panel already holds the code, nothing is written and "changed" is false.
+// finished). The write is journalled like any other, marked secret, so it can be undone. When the
+// panel already holds the code, nothing is written and "changed" is false.
 // Codes are laid out as memmap.EncodeCode says (checked against codes set at the keypad).
 
 var codeOrEmpty = regexp.MustCompile(`^([0-9]{4,6})?$`)
@@ -111,9 +114,8 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	codeField, _ := res.Field("code")
-	// Only the code field's own bytes are written; never anything the map protects (the UDL
-	// password, the Unique ID). config.yml's gateway.protected covers the codes too, but that's
-	// for raw reads, which this isn't.
+	// Only the code field's own bytes are written; never anything the map protects. gateway.protected
+	// may cover the codes, to keep them out of answers and backups: they can still be set here.
 	if s.overlapsMapProtected(codeField.Addr(i), codeField.Size) {
 		return httpError{http.StatusForbidden, "this user's code is in a protected range", nil}
 	}
@@ -122,18 +124,10 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if code != "" {
-		for j := range res.Count {
-			if j == i {
-				continue
-			}
-			at := codeField.Addr(j) - lo
-			if codesClash(code, memmap.CodeDigits(table[at:at+codeField.Size])) {
-				s.log.Warn("setting a code from the app refused: it clashes with another user's", "user", n, "by", by)
-				return httpError{http.StatusConflict, "that code can't be used: it's another user's, or the start of one (or theirs is the start of it)",
-					map[string]any{"code": CodeInUse}}
-			}
-		}
+	if j := clashingUser(res, table, map[int]string{i: code}, nil); j >= 0 {
+		s.log.Warn("setting a code from the app refused: it clashes with another user's", "user", n, "by", by)
+		return httpError{http.StatusConflict, "that code can't be used: it's another user's, or the start of one (or theirs is the start of it)",
+			map[string]any{"code": CodeInUse}}
 	}
 	addr := codeField.Addr(i)
 	old := table[addr-lo : addr-lo+codeField.Size]
@@ -147,8 +141,12 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	}
 	var journalID int64
 	if s.History != nil && s.History.Writes != nil {
-		e, err := s.History.Writes.Add(history.Write{Resource: res.Key, Number: n, Fields: []string{"code"},
-			Address: addr, Secret: true, By: by, ByID: whoID(r)})
+		e := history.Write{Resource: res.Key, Number: n, Fields: []string{"code"},
+			Address: addr, Secret: true, By: by, ByID: whoID(r)}
+		if !s.overlapsProtected(addr, codeField.Size) {
+			e.Old, e.New = hex.EncodeToString(old), hex.EncodeToString(data)
+		}
+		e, err := s.History.Writes.Add(e)
 		if err != nil {
 			return httpError{http.StatusInternalServerError, "couldn't record the change, so it wasn't sent: " + err.Error(), nil}
 		}
@@ -168,8 +166,53 @@ func (s *Server) setUserCode(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// clashingUser finds two users who couldn't both use their codes once the codes in set (by item
+// index, "" for none) are on the panel, and returns the index from set, or -1. table is every
+// user's code as the panel holds it now; toCome are codes a later part of the same restore will
+// write, which count in place of the panel's.
+func clashingUser(res memmap.Resource, table []byte, set, toCome map[int]string) int {
+	f, _ := res.Field("code")
+	lo, _ := f.Span(res.Count)
+	codes := make([]string, res.Count)
+	for j := range codes {
+		at := f.Addr(j) - lo
+		codes[j] = memmap.CodeDigits(table[at : at+f.Size])
+	}
+	for _, m := range []map[int]string{toCome, set} {
+		for j, c := range m {
+			codes[j] = c
+		}
+	}
+	for i := range set {
+		for j := range codes {
+			if j != i && codesClash(codes[i], codes[j]) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// codesFree refuses codes (clashingUser's set) that would clash with another user's.
+func (s *Server) codesFree(ctx context.Context, res memmap.Resource, set, toCome map[int]string) error {
+	if len(set) == 0 {
+		return nil
+	}
+	f, _ := res.Field("code")
+	lo, hi := f.Span(res.Count)
+	table, err := s.mem.Read(ctx, link.High, lo, hi-lo, 0)
+	if err != nil {
+		return err
+	}
+	if i := clashingUser(res, table, set, toCome); i >= 0 {
+		return httpError{http.StatusConflict, fmt.Sprintf("user %d's code can't be put back: another user has it now, or one that starts the same", res.First+i),
+			map[string]any{"code": CodeInUse, "number": res.First + i}}
+	}
+	return nil
+}
+
 // overlapsMapProtected reports whether a range touches the memory map's own protected ranges
-// (the UDL password, the Unique ID...).
+// (the encryption key, module PINs...).
 func (s *Server) overlapsMapProtected(addr, size int) bool {
 	m, err := s.memmap()
 	if err != nil {

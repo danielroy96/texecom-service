@@ -2,9 +2,13 @@ package memmap
 
 import (
 	"bytes"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 )
@@ -61,13 +65,9 @@ var Elite64 = &Map{
 	KeypadLEDs: 0x0C2B,
 	OutputBits: outputBits(),
 	Protected: [][2]int{
-		// The UDL password: 16 bytes (UDL Options' editor, firmware 0xC78A4, copies 16; Connect's login
-		// takes 4-16 characters). The UDL options and com port modules after it aren't secret.
-		{0x1668, 0x1678},
 		{0x5CF4, 0x5D14}, // the Unique ID (Texecom Connect pairing) and radio keys
 		{0x5E49, 0x5E62}, // a second code table (entries from 0x5E49), all unprogrammed (banned codes?)
 		{0x72C4, 0x72D4}, // comms module PINs
-		{0x5300, 0x5320}, // the GPRS password (Setup Modules, Setup GPRS Data: firmware 0xC97FC, 2026-12-11)
 	},
 	Volatile: [][2]int{
 		// The receiver's per-device reports, 9 bytes a zone from 0x54D0 (zones 9-64 here): they
@@ -335,23 +335,25 @@ func users() Resource {
 	config := []Option{{1, "Change code"}, {2, "Chime zones"}, {3, "Change timers"}, {4, "System tests"},
 		{5, "Setup users"}, {6, "Engineer access"}, {7, "Add engineer code"}, {8, "NVM locking"}}
 	// Areas, options and config checked at the keypad on user 5 (2026-12-05, docs/memory-map.md).
-	// Writable since 2026-12-06: users are managed from the app. Codes have their
-	// own write path (POST /v1/users/{n}/code), never this one: the code field is a Secret.
+	// Writable since 2026-12-06: users are managed from the app. Codes have their own write path
+	// (POST /v1/users/{n}/code), and codes and tags are put back by a restore; PATCH never writes
+	// them (they're Secrets).
 	return Resource{Key: "users", Label: "Users", Count: 50, First: 0, Presets: userPresets(), Fields: []Field{
 		{Key: "name", Label: "User name text", Kind: Text, Base: 0x4000, Stride: 8, Size: 8, Status: Verified,
 			Section: "User", Help: "Shown when the code is used and in the log. User 0 is the engineer and user 1 the master user."},
 		{Key: "code", Label: "User code", Kind: Secret, Base: 0x4190, Stride: 3, Size: 3, Status: Verified,
-			Section: "User", IsSet: CodeSet, Help: "Never shown: only whether one is set."},
+			Section: "User", Secret: codeText, Help: "4 to 6 digits.",
+			Risk: "Changes who can disarm the alarm. Check you know the codes before you put them back."},
 		// The firmware (V6.06.03, read in Ghidra 2026-12-07) keeps 0x4226 in the user record with the
 		// code: restoring a user writes name, code, areas, config, time lock, 0x18B0, 0x4226 and options,
 		// and deleting one clears the code and 0x4226 together. Users 2-4 carry prox tags (Dan, 2026-12-07)
 		// and have 0x4226 set. Radio keyfobs live apart, at 0x5320, written by the radio learning code.
 		{Key: "tag", Label: "Proximity tag", Kind: Secret, Base: 0x4226, Stride: 4, Size: 4, Status: Verified,
-			Section: "User", IsSet: idSet,
-			Help: "Whether a proximity tag is added to this user (at a keypad: Setup Users, then Add TAG to User). The tag's ID is never shown."},
+			Section: "User", Secret: idText, Risk: "Changes which proximity tags can disarm the alarm.",
+			Help: "The ID of this user's proximity tag. Tags are added at a keypad: Setup Users, then Add TAG to User."},
 		{Key: "keyfob", Label: "Keyfob", Kind: Secret, Base: 0x5320, Stride: 4, Size: 4, Status: Inferred,
-			Section: "User", IsSet: idSet,
-			Help: "Whether a Ricochet keyfob is learned to this user. The fob's ID is never shown. Found in the firmware; no keyfob is learned on this panel yet."},
+			Section: "User", Secret: idText,
+			Help: "The ID of the Ricochet keyfob learned to this user. Found in the firmware; no keyfob is learned on this panel yet."},
 		{Key: "type", Label: "User type", Kind: Text, Status: Inferred, Section: "User", Derive: userType,
 			Help: "What the user can do. The panel keeps the options below rather than the type, so this is worked out from them. " +
 				"Master: arm, disarm, reset and set up users. Manager: the same, without setting up users. Standard: arm, disarm, omit and change their own code."},
@@ -640,6 +642,79 @@ func EncodeCode(code string) []byte {
 
 // idSet reports whether a tag or keyfob ID is stored: an empty slot is all FF.
 func idSet(b []byte) bool { return !bytes.Equal(b, bytes.Repeat([]byte{0xFF}, len(b))) }
+
+// codeText is a user's code: its digits, or 0x and the bytes when they aren't a code the panel
+// could have stored (which is never written back).
+var codeText = &SecretText{
+	Text: func(b []byte) string {
+		if !CodeSet(b) {
+			return ""
+		}
+		if d := CodeDigits(b); d != "" {
+			return d
+		}
+		return fmt.Sprintf("0x%X", b)
+	},
+	Bytes: func(s string) ([]byte, error) {
+		if s == "" {
+			return EncodeCode(""), nil
+		}
+		if len(s) < 4 || len(s) > 6 || strings.Trim(s, "0123456789") != "" {
+			return nil, errors.New("a code is 4 to 6 digits")
+		}
+		b := EncodeCode(s)
+		if !CodeSet(b) { // 000000 is stored as 00 00 00: blank memory
+			return nil, errors.New("the panel would store that code the same as no code")
+		}
+		return b, nil
+	},
+}
+
+// idText is a tag's or keyfob's ID, in hex as the panel keeps it (4 bytes); an empty slot is all FF.
+var idText = &SecretText{
+	Text: func(b []byte) string {
+		if !idSet(b) {
+			return ""
+		}
+		return fmt.Sprintf("%X", b)
+	},
+	Bytes: func(s string) ([]byte, error) {
+		if s == "" {
+			return []byte{0xFF, 0xFF, 0xFF, 0xFF}, nil
+		}
+		b, err := hex.DecodeString(s)
+		if err != nil || len(b) != 4 {
+			return nil, errors.New("an ID is 8 hex digits")
+		}
+		return b, nil
+	},
+}
+
+// passwordText is a password of up to size characters, padded with spaces as the panel's other text
+// is (Wintex pads it so too, 0x55A6D2, and the V6 default images hold spaces).
+func passwordText(size int) *SecretText {
+	return &SecretText{
+		Text: func(b []byte) string {
+			for _, c := range b {
+				if c < 0x20 || c > 0x7E { // not text: show the bytes rather than lose some
+					return fmt.Sprintf("0x%X", b)
+				}
+			}
+			return strings.TrimRight(string(b), " ")
+		},
+		Bytes: func(s string) ([]byte, error) {
+			if len(s) > size {
+				return nil, fmt.Errorf("at most %d characters", size)
+			}
+			for _, c := range []byte(s) {
+				if c < 0x20 || c > 0x7E {
+					return nil, errors.New("only plain letters, digits and symbols")
+				}
+			}
+			return []byte(s + strings.Repeat(" ", size-len(s))), nil
+		},
+	}
+}
 
 // An unprogrammed code is FF EE DD (pialarm's Wintex captures), or blank memory.
 // CodeSet reports whether stored code bytes hold a code (not one of the unprogrammed patterns).

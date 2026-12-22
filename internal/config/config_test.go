@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +17,14 @@ func TestExampleConfigParses(t *testing.T) {
 	}
 	if c.Bridge.Transport != TransportTCP || c.Bridge.Port != 10001 || c.MQTT.Topic != "texecom" || c.Gateway.Port != 8710 || c.Gateway.Writes {
 		t.Errorf("got %+v", c)
+	}
+	if len(c.Gateway.Protected) != 0 { // a backup is complete unless someone chooses otherwise
+		t.Errorf("protected ranges: %x", c.Gateway.Protected)
+	}
+	// Uncommented, the example's ranges are read as hex.
+	c, err = Parse([]byte(strings.NewReplacer("  # protected:", "  protected:", "  #   - [0x", "    - [0x").Replace(string(data))))
+	if err != nil {
+		t.Fatal(err)
 	}
 	if len(c.Gateway.Protected) != 2 || c.Gateway.Protected[0] != [2]int{0x1668, 0x1678} {
 		t.Errorf("protected ranges (hex in YAML): %x", c.Gateway.Protected)

@@ -17,7 +17,7 @@ func userCode(r *rig, u int) string {
 	return out
 }
 
-// Users from the app, and codes, write only.
+// Users from the app, and codes: set through their own path, never PATCH.
 func TestSetUserCode(t *testing.T) {
 	off := start(t, true)
 	if code, _ := off.call(t, "POST", "/v1/users/5/code", map[string]any{"code": "1357", "authority": "5678"}, token); code != 403 {
@@ -58,7 +58,7 @@ func TestSetUserCode(t *testing.T) {
 	}
 	b, _ := json.Marshal(out)
 	if strings.Contains(string(b), "1357") || strings.Contains(string(b), "5678") {
-		t.Errorf("a code came back: %s", b)
+		t.Errorf("the answer repeats a code: %s", b)
 	}
 	if code, out := set(5, "1357", "5678"); code != 200 || out["changed"] != false {
 		t.Errorf("the same again: %d %v", code, out)
@@ -82,7 +82,7 @@ func TestSetUserCode(t *testing.T) {
 		t.Errorf("held already: %d %v, stored %s", code, out, userCode(r, 7))
 	}
 
-	// The journal says a code changed, with no bytes, and won't undo it.
+	// The journal has the code before and after, marked secret, so it can be undone.
 	_, wr := r.get(t, "/v1/writes")
 	writes, _ := wr["writes"].([]any)
 	var codeWrite map[string]any
@@ -92,11 +92,21 @@ func TestSetUserCode(t *testing.T) {
 			break
 		}
 	}
-	if codeWrite == nil || codeWrite["secret"] != true || codeWrite["old"] != "" || codeWrite["new"] != "" || codeWrite["by"] != "Alex" {
+	if codeWrite == nil || codeWrite["secret"] != true || codeWrite["old"] != "420986" || codeWrite["new"] != "ffeedd" || codeWrite["by"] != "Alex" {
 		t.Fatalf("journal: %v", writes)
 	}
-	if code, out := r.call(t, "POST", fmt.Sprintf("/v1/writes/%v/undo", codeWrite["id"]), map[string]any{}, token); code != 409 || out["code"] != "secret" {
-		t.Errorf("undo a code: %d %v", code, out)
+	if code, out := r.call(t, "POST", fmt.Sprintf("/v1/writes/%v/undo", codeWrite["id"]), map[string]any{}, token); code != 200 || userCode(r, 6) != "420986" {
+		t.Errorf("undo a code: %d %v, stored %s", code, out, userCode(r, 6))
+	}
+	// Not once someone else has the old code: user 6's goes to user 8 before the undo.
+	set(6, "", "5678")
+	_, wr = r.get(t, "/v1/writes")
+	cleared := wr["writes"].([]any)[0].(map[string]any)
+	if code, out := set(8, "864209", "5678"); code != 200 {
+		t.Fatalf("user 8: %d %v", code, out)
+	}
+	if code, out := r.call(t, "POST", fmt.Sprintf("/v1/writes/%v/undo", cleared["id"]), map[string]any{}, token); code != 409 || out["code"] != "in_use" || userCode(r, 6) != "ffeedd" {
+		t.Errorf("undo onto a code in use: %d %v", code, out)
 	}
 
 	// The new code works where codes are checked: user 5 (Standard, area A) can omit.

@@ -1044,6 +1044,10 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 			return
 		}
 		copy(p.Mem[addr:], data)
+		if addr < udlPassword+16 && addr+n > udlPassword { // the next login needs the new one
+			p.password = bytes.TrimRight(p.Mem[udlPassword:udlPassword+16], " ")
+			p.password = bytes.Clone(p.password)
+		}
 		p.UDLWrites = append(p.UDLWrites, Write{addr, slices.Clone(data)})
 		reply(udl.ACK)
 	default:
@@ -1069,7 +1073,7 @@ func Fixture(password string) []byte {
 		copy(m[r.addr:], b)
 	}
 	// Text that's blank on the real panel: spaces, not zeros.
-	for _, t := range [][2]int{{0x05E8, 64}, {0x0D58, 30}, {0x0E50, 256}, {0x11A0, 16}, {0x1A30, 32}, {0x1F80, 64}} {
+	for _, t := range [][2]int{{0x05E8, 64}, {0x0D58, 30}, {0x0E50, 256}, {0x11A0, 16}, {0x1A30, 32}, {0x1F80, 64}, {0x5300, 32}} {
 		put(m, t[0], "", t[1])
 	}
 	put(m, 0x1A30, "07700900123", 16) // an SMS number (Ofcom's drama range)
@@ -1142,7 +1146,7 @@ func Fixture(password string) []byte {
 	put(m, 0x1800, "Evening Arm", 16)
 	put(m, 0x1810, "Bedtime Arm 1", 16)
 	put(m, 0x1820, "Bedtime Arm 2", 16)
-	put(m, udlPassword, password, 10)
+	put(m, udlPassword, password, 16)
 	// The event log: three entries, pointer after them.
 	stamp := func(y, mo, d, h, mi, s uint32) []byte {
 		t := y<<26 | d<<21 | h<<16 | mo<<12 | mi<<6 | s

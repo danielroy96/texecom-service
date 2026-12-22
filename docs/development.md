@@ -24,7 +24,7 @@ ssh -L 8710:127.0.0.1:8710 you@your-server   # if the service runs on another ma
 GATEWAY_TOKEN=… go run ./cmd/memwatch -range live:0x1600-0x1700 -range config:0x5518-0x5640
 ```
 
-It only reads, so secrets come back zeroed. Every read goes over the panel's 19200-baud line, so watch a few hundred bytes, not all of it.
+It only reads. For codes and passwords it prints that they changed, not the bytes, unless you pass `-show-secrets`. Every read goes over the panel's 19200-baud line, so watch a few hundred bytes, not all of it.
 
 To run a development copy against the real panel, stop the deployed service first: the bridge only has room for one client. Over `esphome_api` that needs the bridge's API key.
 

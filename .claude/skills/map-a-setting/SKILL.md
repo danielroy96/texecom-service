@@ -40,8 +40,9 @@ look for it (see "Grouping" below):
   dialling, or be hard to undo. Say what would happen, in one sentence.
 - `Status: Inferred` until it's proven on a panel. `ReadOnly: true` for verified fields that
   shouldn't be set from the app (learned IDs, derived values).
-- Secrets (codes, tag and fob IDs, passwords, PINs) are `Kind: Secret` with `IsSet`, and their
-  range must be covered by `Protected` or a secret field (`TestSecretRangesCoverEveryCode`).
+- Secrets (codes, tag and fob IDs, passwords, PINs) are `Kind: Secret` with a `SecretText` (how
+  its bytes read and write as text), or a `Protected` range if no field covers them
+  (`TestSecretRangesCoverEveryCode`). `Status: Verified` lets a restore write one.
 
 ## 3. Verify it on a real panel
 

@@ -31,7 +31,7 @@
 //	GET   /v1/snapshots             config snapshots, newest first (data_dir)
 //	POST  /v1/snapshots             take one now
 //	GET   /v1/snapshots/{a}/diff/{b} what changed between two, decoded through the memory map
-//	GET   /v1/snapshots/{id}/wintex  one as a Wintex account (zip; no secrets)
+//	GET   /v1/snapshots/{id}/wintex  one as a Wintex account (zip), codes and UDL password included
 //	POST  /v1/backups/compare        a Wintex file (body) or ?snapshot=N against the panel, and the plan to put it back
 //	POST  /v1/backups/restore        {"plan": [...], "confirm_risk": bool}: put back what the compare planned
 //	GET   /v1/alerts                what the keypad's SYSTEM ALERTS would show: alarms, faults, resets
@@ -52,10 +52,12 @@
 //	GET   /v1/diagnostics/wireless/history  each device's signal and temperature over time (?days=)
 //	GET   /v1/clock                 the panel's clock and its drift from the server's
 //	POST  /v1/clock                 set the panel's clock to the server's time (gateway.clock)
-//	POST  /v1/raw/read              {"region", "address", "length"}: bytes, secrets zeroed
+//	POST  /v1/raw/read              {"region", "address", "length"}: bytes, gateway.protected zeroed
 //
-// Safety: secrets never leave the service (secret fields decode to "is it set"; raw reads zero
-// them and the configured protected ranges). Writes need gateway.writes, go only to verified
+// Safety: answers hold the panel's codes, tags and passwords, so that a backup is complete: anyone
+// with the gateway token can read them. Fields of kind "secret" and journal entries marked "secret"
+// are for apps to hide until asked. They're never logged. gateway.protected ranges are never read
+// out or written, nor are digits being typed at a keypad. Writes need gateway.writes, go only to verified
 // fields, and only when every area is disarmed; "expect" makes them conditional on what the
 // panel holds, and every write is read back.
 package api
@@ -524,7 +526,8 @@ func (s *Server) index(r *http.Request, res memmap.Resource) (int, error) {
 // Never offer an unnamed user with access credentials as a new user.
 // Unknown credential status on other models is not evidence of a vacant slot.
 func availableUser(number int, values map[string]any) bool {
-	return number > 1 && values["name"] == "" && values["code"] == false && values["tag"] == false && values["keyfob"] == false
+	unset := func(key string) bool { return values[key] == "" || values[key] == false } // false: in gateway.protected
+	return number > 1 && values["name"] == "" && unset("code") && unset("tag") && unset("keyfob")
 }
 
 func (s *Server) listItems(w http.ResponseWriter, r *http.Request) error {
@@ -613,6 +616,7 @@ type itemChange struct {
 	ConfirmRisk bool   `json:"confirm_risk"`
 	group       string // the journal group (a restore's): set by the service, never by a request
 	byID        string // the signed-in Home Assistant user's ID: set by the service, never by a request
+	restore     bool   // a restore, which may put secrets back too: set by the service, never by a request
 }
 
 // checkWritable is what every config write needs first: writes on, and no area armed, arming, in
@@ -644,7 +648,7 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 		if !ok {
 			return nil, httpError{http.StatusBadRequest, fmt.Sprintf("%s has no field %q", res.Key, key), nil}
 		}
-		if !s.writable(f) || s.overlapsProtected(f.Addr(i), f.Size) {
+		if !(s.writable(f) || body.restore && s.restorable(f)) || s.overlapsProtected(f.Addr(i), f.Size) {
 			return nil, httpError{http.StatusForbidden, fmt.Sprintf("%s can't be changed (%s)", key, f.Status), nil}
 		}
 		fields[key] = f
@@ -662,6 +666,13 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 	for key, want := range body.Expect {
 		if !memmap.Equal(values[key], want) {
 			return nil, httpError{http.StatusConflict, "the panel no longer holds the expected values", map[string]any{"current": current}}
+		}
+	}
+	for key, f := range fields {
+		// The password the service logs in with must be where the map says before it's written over:
+		// a wrong address here would cost the only way in.
+		if now, _ := values[key].(string); f.PanelLogin && !memmap.Equal(values[key], body.Values[key]) && !s.mem.LogsInWith(now) {
+			return nil, httpError{http.StatusConflict, "the panel doesn't hold the UDL password this service logs in with, so it wasn't changed. Change it at a keypad", nil}
 		}
 	}
 	if res.Key == "holidays" {
@@ -748,6 +759,23 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 			return nil, httpError{http.StatusBadRequest, fmt.Sprintf("pick the %s too", strings.ToLower(f.Label)), map[string]any{"field": f.Key}}
 		}
 	}
+	// The service's own login last, so everything else is in before it changes.
+	isLogin := func(addr int) bool {
+		for _, f := range fields {
+			if f.PanelLogin && f.Addr(i) == addr {
+				return true
+			}
+		}
+		return false
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		if isLogin(a) == isLogin(b) {
+			return 0
+		} else if isLogin(b) {
+			return -1
+		}
+		return 1
+	})
 	changed := 0
 	var written []string // fields already sent, when one address of several fails
 	for _, addr := range order {
@@ -760,13 +788,15 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 		// Journal it first (with data_dir): a write that couldn't be undone isn't sent.
 		if s.History != nil && s.History.Writes != nil {
 			var keys []string
+			secret := false
 			for _, key := range sortedKeys(body.Values) {
 				if fields[key].Addr(i) == addr {
 					keys = append(keys, key)
+					secret = secret || fields[key].Kind == memmap.Secret
 				}
 			}
 			e, err := s.History.Writes.Add(history.Write{Resource: res.Key, Number: res.First + i, Fields: keys,
-				Address: addr, Old: fmt.Sprintf("%x", p.old), New: fmt.Sprintf("%x", p.data), By: body.By, ByID: body.byID, Group: body.group})
+				Address: addr, Old: fmt.Sprintf("%x", p.old), New: fmt.Sprintf("%x", p.data), By: body.By, ByID: body.byID, Group: body.group, Secret: secret})
 			if err != nil {
 				return nil, partWritten(httpError{http.StatusInternalServerError, "couldn't record the write, so it wasn't sent: " + err.Error(), nil}, written)
 			}
@@ -797,11 +827,20 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 // writable: a field the app may change on this panel (memmap.Field.Writable).
 // Only with a map verified for the panel's firmware series, and for fields only derived from
 // Wintex (not checked on this model) only with gateway.writes_unverified.
-func (s *Server) writable(f memmap.Field) bool {
+func (s *Server) writable(f memmap.Field) bool { return f.Writable() && s.mapAllows(f) }
+
+// restorable: a field a restore (or its undo) may write: any the app may change, and with
+// gateway.codes, secrets (codes, tags, the UDL password).
+func (s *Server) restorable(f memmap.Field) bool {
+	return f.Restorable() && s.mapAllows(f) && (f.Kind != memmap.Secret || s.gw.Codes)
+}
+
+// mapAllows: the map says where f is on this panel well enough to write there.
+func (s *Server) mapAllows(f memmap.Field) bool {
 	if _, match, err := s.mapMatch(); err != nil || match != memmap.MatchExact {
 		return false
 	}
-	return f.Writable() && (f.Status != memmap.Derived || s.gw.WritesUnverified)
+	return f.Status != memmap.Derived || s.gw.WritesUnverified
 }
 
 // partWritten is an item write's error once some of its fields (at other addresses) have gone in:
@@ -1189,10 +1228,10 @@ type fieldValues struct {
 	New any `json:"new"`
 }
 
-// decodeWrite decodes the fields a write covers whole from its old and new bytes. A secret (a
-// code) is never decoded; a field only partly in the write is left out.
+// decodeWrite decodes the fields a write covers whole from its old and new bytes. A field only
+// partly in the write is left out, as is a code whose bytes weren't kept (history.Write.Secret).
 func decodeWrite(m *memmap.Map, wr history.Write) map[string]fieldValues {
-	if m == nil || wr.Secret {
+	if m == nil || wr.New == "" {
 		return nil
 	}
 	res, ok := m.Resource(wr.Resource)
@@ -1262,6 +1301,20 @@ func (s *Server) undoWrite(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	if err := s.checkIdle(ctx); err != nil {
 		return err
+	}
+	if e.Resource == "users" && slices.Contains(e.Fields, "code") {
+		// Someone else may have been given the old code since. (A whole restore's undo needn't
+		// check: it puts back codes that were all in use together.)
+		m, err := s.memmap()
+		if err != nil {
+			return err
+		}
+		res, _ := m.Resource(e.Resource)
+		i, _ := res.Index(e.Number)
+		old, _ := hex.DecodeString(e.Old)
+		if err := s.codesFree(ctx, res, map[int]string{i: memmap.CodeDigits(old)}, nil); err != nil {
+			return err
+		}
 	}
 	u, err := s.undoOne(ctx, h, e, who(r, body.By), whoID(r))
 	if err != nil {
@@ -1335,14 +1388,14 @@ func (s *Server) undoGroup(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// canUndo checks a journal entry can be undone at all: it reached the panel, isn't a code, and
-// its fields are still writable.
+// canUndo checks a journal entry can be undone at all: it reached the panel, its bytes were kept,
+// and its fields may still be written.
 func (s *Server) canUndo(e history.Write) error {
 	if e.Result == history.Failed {
 		return httpError{http.StatusConflict, "that write didn't reach the panel, so there's nothing to undo", map[string]any{"code": CodeNotSent}}
 	}
-	if e.Secret {
-		return httpError{http.StatusConflict, "a code change can't be undone: set the code again", map[string]any{"code": CodeSecret}}
+	if e.Secret && e.New == "" {
+		return httpError{http.StatusConflict, "the code before that change wasn't kept, so it can't be undone: set the code again", map[string]any{"code": CodeSecret}}
 	}
 	old, err1 := hex.DecodeString(e.Old)
 	sent, err2 := hex.DecodeString(e.New)
@@ -1363,7 +1416,7 @@ func (s *Server) canUndo(e history.Write) error {
 	}
 	for _, key := range e.Fields {
 		f, ok := res.Field(key)
-		if !ok || !s.writable(f) || f.Addr(i) > e.Address || f.Addr(i)+f.Size < e.Address+len(old) {
+		if !ok || !s.restorable(f) || f.Addr(i) > e.Address || f.Addr(i)+f.Size < e.Address+len(old) {
 			return httpError{http.StatusForbidden, key + " can't be changed now", nil}
 		}
 	}
@@ -1399,7 +1452,7 @@ func (s *Server) undoOne(ctx context.Context, h *history.Keeper, e history.Write
 			map[string]any{"code": CodeChangedSince, "current": fmt.Sprintf("%x", current)}}
 	}
 	u, err := h.Writes.Add(history.Write{Resource: e.Resource, Number: e.Number, Fields: e.Fields,
-		Address: e.Address, Old: e.New, New: e.Old, By: by, ByID: byID, UndoOf: e.ID})
+		Address: e.Address, Old: e.New, New: e.Old, By: by, ByID: byID, UndoOf: e.ID, Secret: e.Secret})
 	if err != nil {
 		return history.Write{}, httpError{http.StatusInternalServerError, "couldn't record the undo, so it wasn't sent: " + err.Error(), nil}
 	}
@@ -1721,16 +1774,6 @@ func (s *Server) SetClock(ctx context.Context) (map[string]any, error) {
 
 // ----------------------------------------------------------------------------------- raw
 
-func (s *Server) secretRanges() [][2]int {
-	rs := append([][2]int{}, s.gw.Protected...)
-	if info, ok := s.panel.Info(); ok {
-		if m, _ := memmap.Resolve(info.Model, info.Firmware); m != nil {
-			rs = append(rs, m.SecretRanges()...)
-		}
-	}
-	return memmap.Ranges(rs)
-}
-
 // liveProtected are the live-memory ranges never read out (typed codes).
 func (s *Server) liveProtected() [][2]int {
 	if info, ok := s.panel.Info(); ok {
@@ -1802,7 +1845,7 @@ func (s *Server) rawRead(w http.ResponseWriter, r *http.Request) error {
 	redacted := [][2]int{}
 	ranges := s.liveProtected()
 	if body.Region == udl.Config {
-		ranges = s.secretRanges()
+		ranges = memmap.Ranges(s.gw.Protected)
 	}
 	for _, rg := range ranges {
 		lo, hi := max(rg[0], addr), min(rg[1], addr+n)
@@ -1811,7 +1854,15 @@ func (s *Server) rawRead(w http.ResponseWriter, r *http.Request) error {
 			redacted = append(redacted, [2]int{lo, hi})
 		}
 	}
+	secret := [][2]int{} // codes and passwords in the answer, for whoever shows it to hide
+	if m, _ := s.memmap(); m != nil && body.Region == udl.Config {
+		for _, rg := range memmap.Ranges(m.SecretRanges()) {
+			if lo, hi := max(rg[0], addr), min(rg[1], addr+n); lo < hi {
+				secret = append(secret, [2]int{lo, hi})
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"region": body.Region, "address": addr, "length": n,
-		"data": hex.EncodeToString(data), "redacted": redacted})
+		"data": hex.EncodeToString(data), "redacted": redacted, "secret": secret})
 	return nil
 }

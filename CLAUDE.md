@@ -50,9 +50,14 @@ alarm: use other ports.
 
 - **Never push without asking.** A push to `main` publishes the `:main` image that people run
   their alarms on. Commit when asked; push only when the maintainer says so.
-- **Secrets never leave the service.** User codes, tag and keyfob IDs, the UDL password, the Unique
-  ID and module PINs: not in responses, not in logs, not in Git, not in test fixtures. Secret fields
-  decode to "is one set". Raw reads zero them. Never log a keypress (digits are someone's code).
+- **Secrets are in answers and backups, and nowhere else.** User codes, tag and keyfob IDs, the UDL
+  password, the Unique ID and module PINs are in API answers, snapshots, the journal and Wintex
+  exports, so a backup is complete. They're marked (`kind: secret`, `"secret": true`) for apps to
+  hide until asked. Never in logs, Git or test fixtures. Never log a keypress (digits are someone's
+  code). `gateway.protected` ranges are never read out at all.
+- **Zeros aren't a cleared code.** A secret that's all zeros in a backup means it was made without
+  secrets (`memmap.MissingSecrets`). Comparing or restoring must skip it, or it would clear every
+  code on the panel.
 - **Never send a forbidden Connect command** (`connect.Forbidden`, `docs/connect-protocol.md`): the
   reboot, firmware-upgrade and comms-module commands, direct output and bell control, user changes.
   The link refuses them; don't weaken that.

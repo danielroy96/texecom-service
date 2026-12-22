@@ -76,9 +76,10 @@ gateway:
   tests: false
   # Sounders this house doesn't have, so their tests aren't offered: bell, strobe, speaker.
   # tests_not_fitted: [strobe]
-  # Lets texecom-dashboard set or clear a panel user's code, write only: the
-  # code is never read back out, logged or kept. Needs writes too, and the code of a panel user
-  # with Setup Users who has the user's areas, as at the keypad. Never the engineer or master code.
+  # Lets texecom-dashboard set or clear a panel user's code. Needs writes too, and the code of a
+  # panel user with Setup Users who has the user's areas, as at the keypad. Never the engineer or
+  # master code. Also lets a restore put back the codes (the engineer's and master's too), tags and
+  # UDL password from a backup.
   codes: false
   # Every change through the gateway (anything but a GET) needs the signed-in person's own Home
   # Assistant access token as well as GATEWAY_TOKEN, checked with Home Assistant at this URL: only
@@ -87,8 +88,10 @@ gateway:
   # home_assistant:
   #   url: http://homeassistant.local:8123
   #   users: [Dan]
-  # [start, end) config addresses never read out or written. These are for a Premier Elite 64,
-  # V6.06.02; other panels differ.
-  protected:
-    - [0x1668, 0x1678] # UDL password
-    - [0x4190, 0x4226] # user codes
+  # Codes and the UDL password are in the gateway's answers and in backups, so a backup can put the
+  # panel back as it was. To keep some in the service, list their [start, end) config addresses:
+  # they're never read out, backed up or restored. These are for a Premier Elite 64, V6.06.02; other
+  # panels differ.
+  # protected:
+  #   - [0x1668, 0x1678] # UDL password
+  #   - [0x4190, 0x4226] # user codes

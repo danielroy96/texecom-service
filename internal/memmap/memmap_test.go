@@ -78,8 +78,8 @@ func TestDecodeFixture(t *testing.T) {
 		{"zones", "wiring", 1, 2},   // double pole / EOL, the default
 		{"keypads", "volume", 1, 4}, // stored 3, shown 4
 		{"users", "name", 2, "Alex"},
-		{"users", "code", 2, true},
-		{"users", "code", 3, false},
+		{"users", "code", 2, "2468"},
+		{"users", "code", 3, ""},
 		{"areas", "exit_time", 1, 30},
 		{"areas", "entry_time", 1, 45},
 		{"messages", "part_arm_1", 1, "Evening Arm"},
@@ -106,10 +106,10 @@ func TestDecodeFixture(t *testing.T) {
 		{"system_config", "nvm", 1, 0},         // unlocked
 		{"system_config", "grade", 1, 0},       // grade 2
 		{"system_options", "clock_adjust", 1, 0},
-		{"users", "tag", 2, true},
-		{"users", "tag", 1, false},
-		{"users", "keyfob", 3, true},
-		{"users", "keyfob", 2, false},
+		{"users", "tag", 2, "A1B2C3D4"},
+		{"users", "tag", 1, ""},
+		{"users", "keyfob", 3, "F0B1F0B2"},
+		{"users", "keyfob", 2, ""},
 		{"wireless", "device_id", 1, "200001"},
 		{"wireless", "device_id", 5, ""},
 		{"wireless", "device_type", 1, 2}, // contact
@@ -522,7 +522,7 @@ func TestEncodeValidates(t *testing.T) {
 		{typ, []byte{0}, 1.5},
 		{exit, []byte{0, 0}, 1000.0},
 		{areas, []byte{0}, []any{5.0}},
-		{code, []byte{0, 0, 0}, "1234"},
+		{code, []byte{0, 0, 0}, "123"},
 	} {
 		if _, err := tc.f.Encode(tc.cur, tc.v); !errors.Is(err, memmap.ErrInvalid) {
 			t.Errorf("%s = %v: got %v, want ErrInvalid", tc.f.Key, tc.v, err)
@@ -543,15 +543,22 @@ func TestOnlyVerifiedFieldsAreWritable(t *testing.T) {
 	_, chime := field(t, "zones", "chime")
 	_, devType := field(t, "wireless", "device_type") // read-only: set when a device is learned
 	_, name := field(t, "zones", "name")
-	if code.Writable() || devType.Writable() || !chime.Writable() || !name.Writable() {
+	_, tag := field(t, "users", "tag")
+	_, fob := field(t, "users", "keyfob")
+	_, udl := field(t, "comms", "udl_password")
+	if code.Writable() || tag.Writable() || udl.Writable() || devType.Writable() || !chime.Writable() || !name.Writable() {
 		t.Error("writability")
+	}
+	// A restore puts back the secrets whose place is certain.
+	if !code.Restorable() || !tag.Restorable() || !udl.Restorable() || fob.Restorable() || devType.Restorable() || !name.Restorable() {
+		t.Error("restorability")
 	}
 }
 
 func TestSecretRangesCoverEveryCode(t *testing.T) {
 	rs := memmap.Ranges(memmap.Elite64.SecretRanges())
-	// Codes, then tags straight after: one range. The GPRS password, then keyfobs. Plus the map's
-	// own protected ranges.
+	// The UDL password; codes, then tags straight after: one range; the GPRS password, then
+	// keyfobs. Plus the secrets no field covers.
 	want := [][2]int{{0x1668, 0x1678}, {0x4190, 0x4226 + 50*4}, {0x5300, 0x5320 + 50*4}, {0x5CF4, 0x5D14}, {0x5E49, 0x5E62}, {0x72C4, 0x72D4}}
 	if !slices.Equal(rs, want) {
 		t.Errorf("got %x", rs)
@@ -942,7 +949,7 @@ func TestCommsFromTheFirmware(t *testing.T) {
 	// ports on 2026-12-15 (com port 1, the bridge's, by the address rule). Digi and UDL options, the
 	// modules, encrypted ports and the ARCs' protocol and numbers carry a risk.
 	risky := map[string]bool{"digi_options": true, "udl_options": true, "encrypted_ports": true, "com_port_1": true,
-		"com_port_2": true, "com_port_3": true, "onboard_digicom": true, "expansion_port": true}
+		"com_port_2": true, "com_port_3": true, "onboard_digicom": true, "expansion_port": true, "udl_password": true}
 	arcRisky := map[string]bool{"protocol": true, "primary_number": true, "secondary_number": true}
 	r, _ = memmap.Elite64.Resource("arcs")
 	for _, f := range r.Fields {
@@ -952,7 +959,7 @@ func TestCommsFromTheFirmware(t *testing.T) {
 	}
 	r, _ = memmap.Elite64.Resource("comms")
 	for _, f := range r.Fields {
-		if !f.Writable() || (f.Risk != "") != risky[f.Key] {
+		if f.Writable() != (f.Kind != memmap.Secret) || (f.Risk != "") != risky[f.Key] {
 			t.Errorf("comms.%s: writable %v, risk %q", f.Key, f.Writable(), f.Risk)
 		}
 	}
@@ -1191,5 +1198,69 @@ func TestCommunicationsGuidance(t *testing.T) {
 	link := interval.UsedIf
 	if link == nil || link.Resource != "system_config" || link.Number != 1 || link.Field != "test_call" || link.Equals != 0 {
 		t.Errorf("test call interval should depend on System config 24: %+v", link)
+	}
+}
+
+// Secrets read as text and write back as the same bytes, or are refused.
+func TestSecretsAsText(t *testing.T) {
+	for _, c := range []struct {
+		resource, key string
+		bytes         []byte
+		text          string
+		same          bool // writing the text gives those bytes back
+	}{
+		{"users", "code", []byte{0x12, 0x34, 0xDD}, "1234", true},
+		{"users", "code", []byte{0x12, 0x34, 0xD5}, "51234", true},
+		{"users", "code", []byte{0x12, 0x34, 0x56}, "561234", true},
+		{"users", "code", []byte{0xFF, 0xEE, 0xDD}, "", true},
+		{"users", "code", []byte{0xFF, 0xFF, 0xFF}, "", false},
+		{"users", "code", []byte{0xAB, 0x34, 0xDD}, "0xAB34DD", false},
+		{"users", "tag", []byte{0xA1, 0xB2, 0xC3, 0xD4}, "A1B2C3D4", true},
+		{"users", "tag", []byte{0xFF, 0xFF, 0xFF, 0xFF}, "", true},
+		{"comms", "udl_password", []byte("udl123          "), "udl123", true},
+		{"comms", "udl_password", []byte("sixteen-letters!"), "sixteen-letters!", true},
+		{"comms", "udl_password", []byte("                "), "", true},
+	} {
+		_, f := field(t, c.resource, c.key)
+		if got := f.Decode(c.bytes); got != c.text {
+			t.Errorf("%s % x reads %q, want %q", c.key, c.bytes, got, c.text)
+		}
+		b, err := f.Encode(make([]byte, f.Size), c.text)
+		if (err == nil && string(b) == string(c.bytes)) != c.same {
+			t.Errorf("%s %q writes % x (%v)", c.key, c.text, b, err)
+		}
+	}
+	_, code := field(t, "users", "code")
+	for _, bad := range []any{"123", "1234567", "12a4", "000000", true, 1234.0} {
+		if b, err := code.Encode(make([]byte, 3), bad); err == nil {
+			t.Errorf("code %v wrote % x", bad, b)
+		}
+	}
+	_, udl := field(t, "comms", "udl_password")
+	for _, bad := range []string{"seventeen-letters", "caf\u00e9"} {
+		if _, err := udl.Encode(make([]byte, 16), bad); err == nil {
+			t.Errorf("UDL password %q taken", bad)
+		}
+	}
+}
+
+// Every secret field on every model can be read as text, and the password the service logs in
+// with is known on each.
+func TestEveryModelsSecretsRead(t *testing.T) {
+	for _, m := range memmap.Registered() {
+		logins := 0
+		for _, r := range m.Resources {
+			for _, f := range r.Fields {
+				if f.Kind == memmap.Secret && f.Secret == nil {
+					t.Errorf("%s %s.%s has no text", m.Panel, r.Key, f.Key)
+				}
+				if f.PanelLogin {
+					logins++
+				}
+			}
+		}
+		if logins != 1 {
+			t.Errorf("%s has %d login passwords", m.Panel, logins)
+		}
 	}
 }

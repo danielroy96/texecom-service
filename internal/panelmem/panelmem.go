@@ -8,6 +8,7 @@ package panelmem
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -552,9 +553,14 @@ func (m *Memory) drop(addr, n int) {
 	}
 }
 
+// LogsInWith reports whether password is the one this service logs in to the panel with.
+func (m *Memory) LogsInWith(password string) bool {
+	return subtle.ConstantTimeCompare([]byte(m.password), []byte(password)) == 1
+}
+
 // Seed fills blocks never read with data from config memory as it was at at (the latest
-// snapshot's, at startup), leaving out blocks that overlap skip (secrets and other masked
-// ranges, which a snapshot holds as zeros). Seeded bytes count as stale: only AnyAge reads use
+// snapshot's, at startup), leaving out blocks that overlap skip (the logs and other ranges a
+// snapshot holds as zeros). Seeded bytes count as stale: only AnyAge reads use
 // them, until they're read again.
 func (m *Memory) Seed(data []byte, at time.Time, skip [][2]int) {
 	if len(data) > udl.MaxConfigSize {

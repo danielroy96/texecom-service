@@ -42,7 +42,8 @@ var (
 	cifTel      = cifField{0x124, 15}
 	cifFax      = cifField{0x134, 15}
 	cifVersion  = cifField{0x152, 8}
-	cifPassword = cifField{0x1D8, 16}
+	cifUDL      = cifField{0x15D, 16} // the account form's "UDL password" box (Wintex 0x620391)
+	cifFilePass = cifField{0x1D8, 16}
 )
 
 const cifPanelType = 0x150
@@ -58,8 +59,12 @@ type CIF struct {
 	Fax       string
 	PanelType byte   // Wintex's model code (PanelType)
 	Version   string // software version, "6.06" say
-	Password  string // UDL password
-	raw       [CIFSize]byte
+	// UDLPassword is what Wintex logs in to the panel with.
+	UDLPassword string
+	// FilePassword isn't the panel's: it's the password of the Wintex installation that made the
+	// file, which another refuses to open it without (0x559780). With key 0 it isn't checked.
+	FilePassword string
+	raw          [CIFSize]byte
 }
 
 // ReadCIF parses a .cif.
@@ -77,7 +82,7 @@ func ReadCIF(b []byte) (*CIF, error) {
 	}
 	c.Postcode, c.Telephone, c.Fax = get(cifPostcode), get(cifTel), get(cifFax)
 	c.PanelType = b[cifPanelType]
-	c.Version, c.Password = get(cifVersion), get(cifPassword)
+	c.Version, c.UDLPassword, c.FilePassword = get(cifVersion), get(cifUDL), get(cifFilePass)
 	return c, nil
 }
 
@@ -96,6 +101,7 @@ func (c *CIF) Bytes() []byte {
 	put(cifFax, c.Fax)
 	b[cifPanelType] = c.PanelType
 	put(cifVersion, c.Version)
-	put(cifPassword, c.Password)
+	put(cifUDL, c.UDLPassword)
+	put(cifFilePass, c.FilePassword)
 	return b[:]
 }

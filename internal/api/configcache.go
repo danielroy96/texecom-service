@@ -61,6 +61,9 @@ func (s *Server) readItems(ctx context.Context, res memmap.Resource, idx []int, 
 		for _, f := range res.Fields {
 			if f.Stored() {
 				values[f.Key] = f.Decode(data[k])
+				if f.Kind == memmap.Secret && s.overlapsProtected(f.Addr(i), f.Size) {
+					values[f.Key] = values[f.Key] != "" // never read out: only whether one is set
+				}
 				k++
 			}
 		}
@@ -306,7 +309,7 @@ func (s *Server) recheck(ctx context.Context, key string) (time.Duration, error)
 // warmCache fills the cache from the latest snapshot once the panel says what it is, if the
 // snapshot is of the same model and firmware: settings pages then show at once after a restart,
 // when the panel isn't taking UDL logins for a while. Seeded bytes are stale, so they're read
-// again behind the first page that shows them. Secrets and other masked ranges aren't seeded.
+// again behind the first page that shows them. Ranges the snapshot holds as zeros aren't seeded.
 func (s *Server) warmCache(ctx context.Context) {
 	if s.History == nil {
 		return
@@ -343,7 +346,7 @@ func (s *Server) warmCache(ctx context.Context) {
 		s.log.Warn("couldn't read the latest snapshot to warm the settings cache", "err", err)
 		return
 	}
-	s.mem.Seed(data, latest.Taken, s.History.Ignored(m))
+	s.mem.Seed(data, latest.Taken, slices.Concat(s.History.Ignored(m), m.MissingSecrets(data)))
 	if s.History.OnConfig != nil {
 		s.History.OnConfig(m, data)
 	}

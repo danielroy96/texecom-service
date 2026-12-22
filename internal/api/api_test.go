@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -78,7 +79,6 @@ mqtt: {host: unused, username: t}
 areas: [{number: 1}]
 gateway:
   writes: ` + strconv.FormatBool(writes) + `
-  protected: [[0x1668, 0x1678], [0x4190, 0x4226]]
 ` + strings.Join(gatewayYAML, "\n") + "\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -264,10 +264,10 @@ func TestConfigReadsLogInOnceAndKeepConnectWorking(t *testing.T) {
 	}
 	_, users := r.get(t, "/v1/config/users")
 	u := users["items"].([]any)
-	if v := u[2].(map[string]any)["values"].(map[string]any); v["name"] != "Alex" || v["code"] != true {
+	if v := u[2].(map[string]any)["values"].(map[string]any); v["name"] != "Alex" || v["code"] != "2468" {
 		t.Errorf("user 2 %v", v)
 	}
-	if v := u[3].(map[string]any)["values"].(map[string]any); v["code"] != false {
+	if v := u[3].(map[string]any)["values"].(map[string]any); v["code"] != "" {
 		t.Errorf("user 3 has no code: %v", v)
 	}
 	var logins int
@@ -287,36 +287,36 @@ func TestConfigReadsLogInOnceAndKeepConnectWorking(t *testing.T) {
 	}
 }
 
-func TestSecretsNeverLeave(t *testing.T) {
+// Codes, tags and passwords are in the answers, so a backup is whole; an app hides them.
+func TestAnswersHoldSecrets(t *testing.T) {
 	r := start(t, false)
-	body := strings.ToLower(func() string {
-		_, out := r.get(t, "/v1/config/users")
-		b, _ := json.Marshal(out)
-		return string(b)
-	}())
-	if strings.Contains(body, "1234") || strings.Contains(body, "12 34") {
-		t.Error("a code leaked from /v1/config/users")
+	_, users := r.get(t, "/v1/config/users")
+	for u, want := range map[int]map[string]any{
+		0: {"code": "1234", "tag": "", "keyfob": ""},
+		3: {"code": "", "tag": "A1B2C3D5", "keyfob": "F0B1F0B2"},
+	} {
+		values := users["items"].([]any)[u].(map[string]any)["values"].(map[string]any)
+		for key, v := range want {
+			if values[key] != v {
+				t.Errorf("user %d %s: %v, want %q", u, key, values[key], v)
+			}
+		}
+	}
+	if _, comms := r.get(t, "/v1/config/comms"); comms["items"].([]any)[0].(map[string]any)["values"].(map[string]any)["udl_password"] != "udl123" {
+		t.Error("no UDL password")
 	}
 	_, raw := r.call(t, "POST", "/v1/raw/read", map[string]any{"address": 0, "length": 0x8000}, token)
 	data, _ := hex.DecodeString(raw["data"].(string))
 	if len(data) != 0x8000 {
 		t.Fatalf("raw read %d bytes", len(data))
 	}
-	if bytes.Contains(data, []byte("udl123")) || !bytes.Equal(data[0x4190:0x4199], make([]byte, 9)) {
-		t.Error("secrets in the raw read")
+	if string(data[0x1668:0x1678]) != "udl123          " || !bytes.Equal(data[0x4190:0x4193], []byte{0x12, 0x34, 0xDD}) {
+		t.Error("secrets missing from the raw read")
 	}
-	if string(data[0x6190:0x619A]) != "Front Door" {
-		t.Error("the rest should be intact")
-	}
-	for _, secret := range [][]byte{[]byte("UNIQUE-ID"), []byte("999999"), {0xA1, 0xB2, 0xC3}, {0xF0, 0xB1, 0xF0}, {0x12, 0x34, 0xDD}} {
-		if bytes.Contains(data, secret) {
-			t.Errorf("%q in the raw read", secret)
-		}
-	}
-	// The UDL password, codes and tags, keyfobs, the Unique ID, the second code table, module PINs.
-	red := raw["redacted"].([]any)
-	if len(red) != 6 {
-		t.Errorf("redacted %v", red)
+	// It says where they are, for whoever shows it: the UDL password, codes and tags, the GPRS
+	// password and keyfobs, the Unique ID, the second code table, module PINs.
+	if len(raw["redacted"].([]any)) != 0 || len(raw["secret"].([]any)) != 6 {
+		t.Errorf("redacted %v, secret %v", raw["redacted"], raw["secret"])
 	}
 	if code, _ := r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "flash", "address": 0, "length": 1}, token); code != 400 {
 		t.Errorf("bad region: %d", code)
@@ -327,6 +327,45 @@ func TestSecretsNeverLeave(t *testing.T) {
 	code, live := r.call(t, "POST", "/v1/raw/read", map[string]any{"region": "live", "address": 0, "length": 16}, token)
 	if code != 200 || len(live["redacted"].([]any)) != 0 {
 		t.Errorf("live read %d %v", code, live)
+	}
+}
+
+// gateway.protected still keeps ranges in the service: only whether one is set gets out.
+func TestProtectedRangesNeverLeave(t *testing.T) {
+	r := startWith(t, fastHistory, true, "  codes: true", "  protected: [[0x1668, 0x1678], [0x4190, 0x4226]]")
+	waitForSnapshot(t, r)
+	_, users := r.get(t, "/v1/config/users")
+	for u, set := range map[int]bool{0: true, 3: false} {
+		if v := users["items"].([]any)[u].(map[string]any)["values"].(map[string]any); v["code"] != set {
+			t.Errorf("user %d: %v", u, v["code"])
+		}
+	}
+	_, raw := r.call(t, "POST", "/v1/raw/read", map[string]any{"address": 0, "length": 0x8000}, token)
+	data, _ := hex.DecodeString(raw["data"].(string))
+	_, snap, err := r.keeper.Snapshots.Get(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"raw read": data, "snapshot": snap} {
+		if bytes.Contains(b, []byte("udl123")) || !bytes.Equal(b[0x4190:0x4226], make([]byte, 0x4226-0x4190)) {
+			t.Errorf("a protected range is in the %s", name)
+		}
+	}
+	// A code can still be set, but its bytes aren't journalled.
+	if code, out := r.call(t, "POST", "/v1/users/5/code", map[string]any{"code": "1357", "authority": "5678"}, token); code != 200 {
+		t.Fatalf("set: %d %v", code, out)
+	}
+	_, j := r.get(t, "/v1/writes")
+	w := j["writes"].([]any)[0].(map[string]any)
+	if w["secret"] != true || w["old"] != "" || w["new"] != "" || w["values"] != nil {
+		t.Errorf("journal: %v", w)
+	}
+	if code, out := r.call(t, "POST", fmt.Sprintf("/v1/writes/%v/undo", w["id"]), map[string]any{}, token); code != 409 || out["code"] != "secret" {
+		t.Errorf("undo a code whose bytes weren't kept: %d %v", code, out)
+	}
+	// Nor are they compared: the snapshot's zeros aren't cleared codes.
+	if code, cmp := r.call(t, "POST", "/v1/backups/compare?snapshot=1", nil, token); code != 200 || len(cmp["changes"].([]any)) != 0 {
+		t.Errorf("compare: %d %v", code, cmp)
 	}
 }
 
@@ -353,7 +392,7 @@ func TestOtherLogs(t *testing.T) {
 func TestDerivedAndBankedFields(t *testing.T) {
 	r := start(t, false)
 	_, users := r.get(t, "/v1/config/users")
-	if v := users["items"].([]any)[2].(map[string]any)["values"].(map[string]any); v["type"] != "Manager" || v["tag"] != true || v["keyfob"] != false {
+	if v := users["items"].([]any)[2].(map[string]any)["values"].(map[string]any); v["type"] != "Manager" || v["tag"] != "A1B2C3D4" || v["keyfob"] != "" {
 		t.Errorf("user 2 %v", v)
 	}
 	_, outs := r.get(t, "/v1/config/outputs")

@@ -32,7 +32,7 @@ const (
 	Int     Kind = "int"     // a number from Min to Max, little-endian
 	Bool    Kind = "bool"    // one bit (Mask)
 	Bitmask Kind = "bitmask" // a set of Options, one bit each (value = bit number + 1)
-	Secret  Kind = "secret"  // never read out: the value is only whether it's set
+	Secret  Kind = "secret"  // a code, ID or password, as text ("" when none is set): apps hide it until asked
 )
 
 type Status string
@@ -88,8 +88,11 @@ type Field struct {
 	// some values (an area's exit delay with Timed exit or Deferred arming). Unlike When, the
 	// field still shows and can be set: the app says it isn't used just now.
 	UsedWhen *OneOf `json:"used_when,omitempty"`
-	// IsSet decides, for a Secret, whether a value is set. The bytes never leave the service.
-	IsSet func([]byte) bool `json:"-"`
+	// Secret is how a Secret's bytes read and write as text.
+	Secret *SecretText `json:"-"`
+	// PanelLogin marks the password this service itself logs in to the panel with: a restore
+	// writes it last, and only over the password in use now.
+	PanelLogin bool `json:"-"`
 	// ReadOnly keeps a verified field from being written: for settings whose change needs a
 	// decision first.
 	ReadOnly bool `json:"-"`
@@ -108,6 +111,19 @@ type Field struct {
 	// Detail marks a field few people need (a record of what the keypad was last told): the app
 	// keeps it out of the way.
 	Detail bool `json:"detail,omitempty"`
+}
+
+// SecretText turns a Secret's bytes into text and back. Text gives "" when nothing is set. Bytes
+// refuses text the panel couldn't have stored.
+type SecretText struct {
+	Text  func([]byte) string
+	Bytes func(string) ([]byte, error)
+}
+
+// Holds reports whether b is text the panel could have stored, not blanked or other bytes.
+func (t *SecretText) Holds(b []byte) bool {
+	_, err := t.Bytes(t.Text(b))
+	return err == nil && !allZero(b)
 }
 
 // Link points at a setting by resource, item number (as the panel numbers it) and field.
@@ -166,8 +182,19 @@ func (f Field) Span(count int) (int, int) {
 }
 
 // Writable reports whether the API may change the field (writes also need gateway.writes on).
+// Secrets aren't: a code has its own path (POST /v1/users/{n}/code), and a backup puts them back
+// (Restorable).
 func (f Field) Writable() bool {
 	return (f.Status == Verified || f.Status == Derived) && !f.ReadOnly && f.Kind != Secret && f.DecodeFn == nil && f.Derive == nil
+}
+
+// Restorable reports whether a restore may put the field back: every writable field, and secrets
+// whose address is as sure as a writable field's.
+func (f Field) Restorable() bool {
+	if f.Kind == Secret {
+		return (f.Status == Verified || f.Status == Derived) && !f.ReadOnly && f.Secret != nil
+	}
+	return f.Writable()
 }
 
 type Resource struct {
@@ -250,8 +277,8 @@ type Map struct {
 	// 24/48/64, 64 KB on the 88/168, 256 KB on the 640 (the Wintex V6 default images' sizes).
 	// 0 means DefaultConfigSize. Read it with ConfigBytes.
 	ConfigSize int
-	// Protected are secrets outside any resource (the UDL password, the Unique ID): never read
-	// out or written, like secret fields.
+	// Protected are secrets no field covers (the encryption key, module PINs): kept in snapshots and
+	// Wintex exports, never written by the service.
 	Protected [][2]int
 	// Volatile are config ranges the panel changes by itself (live diagnostics), so config
 	// snapshots leave them out, as they do the logs.
@@ -309,7 +336,7 @@ func (m *Map) ConfigBytes() int {
 	return m.ConfigSize
 }
 
-// SecretRanges are the [start, end) addresses of every secret field.
+// SecretRanges are the [start, end) addresses of every secret: each item's secret fields, and Protected.
 func (m *Map) SecretRanges() [][2]int {
 	out := slices.Clone(m.Protected)
 	for _, r := range m.Resources {
@@ -322,6 +349,51 @@ func (m *Map) SecretRanges() [][2]int {
 		}
 	}
 	return out
+}
+
+// MissingSecrets are the secret ranges image holds only zeros in. The panel never stores a secret
+// that way (no code is FF EE DD, no tag FF FF FF FF, a blank password spaces), so zeros mean the
+// image was made without it: a snapshot or Wintex export from before they were kept (2026-12-22), or
+// a range in gateway.protected. Taking them for "none set" would clear every code on the panel, so
+// a comparison must always leave these out.
+func (m *Map) MissingSecrets(image []byte) [][2]int {
+	var out [][2]int
+	for _, r := range m.SecretRanges() {
+		if r[0] >= len(image) || allZero(image[r[0]:min(r[1], len(image))]) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// HasSecrets reports whether image was made with the codes, tags and UDL password in it: whether
+// sending the whole of it to a panel would keep them. Only fields whose place is certain count.
+func (m *Map) HasSecrets(image []byte) bool {
+	for _, r := range m.Resources {
+		for _, f := range r.Fields {
+			if f.Kind != Secret || !f.Restorable() {
+				continue
+			}
+			found := false
+			for i := range r.Count {
+				a := f.Addr(i)
+				found = found || a+f.Size <= len(image) && !allZero(image[a:a+f.Size])
+			}
+			if !found {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func allZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------- values
@@ -372,7 +444,7 @@ func (f Field) Decode(b []byte) any {
 		}, string(b))
 		return strings.TrimRight(s, " ")
 	case Secret:
-		return f.IsSet != nil && f.IsSet(b)
+		return f.Secret.Text(b)
 	case Bool:
 		return f.raw(b)&f.mask() != 0
 	case Bitmask:
@@ -419,6 +491,16 @@ func (f Field) Encode(current []byte, value any) ([]byte, error) {
 			}
 		}
 		return []byte(s + strings.Repeat(" ", f.Size-len(s))), nil
+	case Secret:
+		s, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s must be text", ErrInvalid, f.Key)
+		}
+		b, err := f.Secret.Bytes(s)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, f.Key, err)
+		}
+		return b, nil
 	case Bool:
 		b, ok := value.(bool)
 		if !ok {

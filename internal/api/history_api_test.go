@@ -113,15 +113,18 @@ func TestSnapshotsAfterSiteDataChanged(t *testing.T) {
 	if u := d["unmapped"].([]any); len(u) != 0 {
 		t.Errorf("the log or something else showed as changed: %v", u)
 	}
-	// Nothing secret is kept.
-	_, data, err := r.keeper.Snapshots.Get(2)
+	// It's the whole panel, codes and passwords too, and says so.
+	sn, data, err := r.keeper.Snapshots.Get(2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, secret := range [][]byte{[]byte("udl123"), []byte("UNIQUE-ID"), {0x12, 0x34, 0xDD, 0x56, 0x78}} {
-		if bytes.Contains(data, secret) {
-			t.Errorf("snapshot holds a secret % x", secret)
+		if !bytes.Contains(data, secret) {
+			t.Errorf("snapshot is missing % x", secret)
 		}
+	}
+	if !sn.Secrets || newest["secrets"] != true {
+		t.Error("the snapshot doesn't say it holds the codes")
 	}
 	// Taking one by hand with nothing changed keeps none.
 	if code, s := r.call(t, "POST", "/v1/snapshots", map[string]any{}, token); code != 200 || s["new"] != false {

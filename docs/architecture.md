@@ -42,7 +42,7 @@ A Connect request costs about 0.31 s on the test panel, whatever its size (from 
 
 For the same reason, the session reads as little as it can before it comes up: it logs in, reads the panel's identity, subscribes to events, and reads the zones' and areas' state and the power. The zones' details come from `data_dir` (`zones.json`) and are read again behind the session; the output locations are read just after it.
 
-The config cache keeps what's been read in 16-byte blocks until the service stops. A write, or a change the panel logs, marks it stale rather than dropping it: reads that decide something go back to the panel, and the dashboard's `?stale=1` reads show the older bytes at once while the resource is read again behind them (`internal/api/configcache.go`). At startup it's filled from the latest snapshot, if it's of the same model and firmware, leaving out the secrets and the other ranges a snapshot masks; those bytes count as stale.
+The config cache keeps what's been read in 16-byte blocks until the service stops. A write, or a change the panel logs, marks it stale rather than dropping it: reads that decide something go back to the panel, and the dashboard's `?stale=1` reads show the older bytes at once while the resource is read again behind them (`internal/api/configcache.go`). At startup it's filled from the latest snapshot, if it's of the same model and firmware, leaving out the ranges a snapshot masks; those bytes count as stale.
 - Config memory is 32 KB and repeats above 0x8000.
 - A UDL login can add a "Download Start" entry to the panel's log, though not every time: 3 of 7 test logins did, and the first live one from the gateway didn't. Why isn't known.
 
@@ -54,7 +54,7 @@ The panel's settings are raw bytes in config memory. The memory map says where e
 - **derived:** placed on another model from Wintex's tables of where each model keeps its settings (`internal/memmap/derived.go`), cross-checked against Wintex's default images but not against a real panel of that model. Written only with `gateway.writes_unverified`.
 - **inferred:** decoded from the panel's memory against the installation manual (INS176) and the Elite 24 layout in pialarm's Wintex captures. Read-only until checked.
 
-Secrets never leave the service: codes, tag IDs and keyfob IDs decode to "is one set", and the UDL password, the Unique ID, a second code table and module PINs are protected ranges in the map itself.
+Codes, tag and keyfob IDs and the UDL and GPRS passwords are fields of kind `secret`: answers and backups hold them, and apps hide them until asked. The Unique ID, a second code table and module PINs are ranges the map marks secret but no field covers: they're in backups, and the service never writes them. `gateway.protected` keeps chosen ranges out of all of it. [SECURITY.md](../SECURITY.md) says what that means for the gateway token.
 
 **How fields get verified:** snapshot config memory (`POST /v1/raw/read`, all 32 KB), change settings at the keypad (installation manual INS176 for the keys), snapshot again, and diff. Every changed byte should be one you predicted. Then change them back and check memory returns to the first snapshot. On 2026-12-03 this confirmed, on an Elite 64 (V6.06.02):
 - zone chime, areas, wiring, both attribute screens, and the 32-character zone text;

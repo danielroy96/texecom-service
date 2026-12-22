@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// A .def header as Wintex ships it (PE64_V6_ENG.def): key 0, a 32 KB image, the default UDL
+// A .def header as Wintex ships it (PE64_V6_ENG.def): key 0, a 32 KB image, Wintex's own file
 // password as hex text, and the check 3580 that brings the sum to 70,000.
 var defHeader = []byte{
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x24, 0x80, 0x00, 0x00, 0x00, 0x00, 0x10, '5',
@@ -23,7 +23,7 @@ func TestReadsADefHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Key != 0 || d.Password != "54657865636F6D31" || len(d.Image) != 0x8000 || d.Image[0x1100] != 'C' || len(d.Records) != 0 {
+	if d.Key != 0 || d.FilePassword != "54657865636F6D31" || len(d.Image) != 0x8000 || d.Image[0x1100] != 'C' || len(d.Records) != 0 {
 		t.Fatalf("read %+v", d)
 	}
 	// Written back, it's the same file, check included.
@@ -37,7 +37,7 @@ func TestRoundTripsATDF(t *testing.T) {
 	for i := range img {
 		img[i] = byte(i * 7)
 	}
-	in := &TDF{Key: 0x1234, Password: "1234", Image: img, Records: []Record{
+	in := &TDF{Key: 0x1234, FilePassword: "1234", Image: img, Records: []Record{
 		{Type: 1, Index: 3, Text: "Front door"}, {Type: 8, Index: 99, Text: "A label sixty-four characters long, which is what a record holds."[:64]},
 	}}
 	b := in.Bytes()
@@ -55,7 +55,7 @@ func TestRoundTripsATDF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Key != in.Key || out.Password != in.Password || !bytes.Equal(out.Image, img) || len(out.Records) != 2 ||
+	if out.Key != in.Key || out.FilePassword != in.FilePassword || !bytes.Equal(out.Image, img) || len(out.Records) != 2 ||
 		out.Records[0].Text != "Front door" || out.Records[1].Index != 99 || out.Records[1].Text != in.Records[1].Text {
 		t.Fatalf("read back %+v", out.Records)
 	}
@@ -86,7 +86,7 @@ func TestRefusesBadFiles(t *testing.T) {
 
 func TestRoundTripsACIF(t *testing.T) {
 	c := &CIF{Key: 7, Ref: "HOME", Name: "Alex", Address: [4]string{"1 The Street", "Town"}, Postcode: "AB1 2CD",
-		Telephone: "01234 567890", PanelType: 0x13, Version: "6.06", Password: "1234"}
+		Telephone: "01234 567890", PanelType: 0x13, Version: "6.06", UDLPassword: "udl123", FilePassword: "1234"}
 	b := c.Bytes()
 	if len(b) != CIFSize || binary.LittleEndian.Uint16(b) != 7 || b[0x150] != 0x13 {
 		t.Fatalf("% x", b[:4])
@@ -100,7 +100,7 @@ func TestRoundTripsACIF(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Ref != "HOME" || got.Name != "Alex" || got.Address[1] != "Town" || got.Postcode != "AB1 2CD" ||
-		got.Version != "6.06" || got.Password != "1234" || got.PanelType != 0x13 {
+		got.Version != "6.06" || got.FilePassword != "1234" || got.UDLPassword != "udl123" || b[0x15D] != 6 || b[0x15E] != 'u'+7 || got.PanelType != 0x13 {
 		t.Fatalf("read back %+v", got)
 	}
 	if !bytes.Equal(got.Bytes(), b) {
