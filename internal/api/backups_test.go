@@ -269,3 +269,72 @@ func TestRestoreUndoesAsOneAndCompareSeesItsWrites(t *testing.T) {
 		t.Errorf("undo it again: %d", code)
 	}
 }
+
+// A refused Undo has its own journal entry. It didn't put the original
+// value back, so a retry must still check and undo the original write.
+func TestRetryRestoreUndoAfterRefusal(t *testing.T) {
+	r := startWith(t, fastHistory, true)
+	waitForSnapshot(t, r)
+	plan := []map[string]any{{
+		"resource": "zones", "number": 9,
+		"values": map[string]any{"name": "Hall door"},
+		"expect": map[string]any{"name": "Front Door"},
+	}}
+	code, out := r.call(t, "POST", "/v1/backups/restore", map[string]any{"plan": plan}, token)
+	if code != 200 || out["group"] == nil {
+		t.Fatalf("restore: %d %v", code, out)
+	}
+	body := map[string]any{"group": out["group"]}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.RefuseWrites = true })
+	if code, out := r.call(t, "POST", "/v1/writes/undo-group", body, token); code == 200 || out["stopped_at"] != 0.0 {
+		t.Fatalf("refused undo: %d %v", code, out)
+	}
+	_, log := r.get(t, "/v1/writes")
+	attempt := log["writes"].([]any)[0].(map[string]any)
+	if attempt["result"] != "failed" || attempt["undo_of"] != 1.0 {
+		t.Fatalf("failed attempt: %v", attempt)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.RefuseWrites = false })
+	code, out = r.call(t, "POST", "/v1/writes/undo-group", body, token)
+	if code != 200 || !slices.Equal(out["undone"].([]any), []any{1.0}) {
+		t.Fatalf("retry: %d %v", code, out)
+	}
+	if _, item := r.get(t, "/v1/config/zones/9?fresh=1"); item["values"].(map[string]any)["name"] != "Front Door" {
+		t.Errorf("after retry: %v", item["values"])
+	}
+	if code, _ := r.call(t, "POST", "/v1/writes/undo-group", body, token); code != 404 {
+		t.Errorf("already undone: %d", code)
+	}
+}
+
+// A single item's fields can be separate writes. Keep the group when the
+// first one reached the panel, even if there are no complete items yet.
+func TestRestoreStopsPartwayThroughFirstItem(t *testing.T) {
+	r := startWith(t, fastHistory, true)
+	waitForSnapshot(t, r)
+	_, item := r.get(t, "/v1/config/zones/9?fresh=1")
+	values := item["values"].(map[string]any)
+	chime := int(values["chime"].(float64))
+	plan := []map[string]any{{
+		"resource": "zones", "number": 9,
+		"values": map[string]any{"chime": (chime + 1) % 4, "name": "Hall door"},
+		"expect": map[string]any{"chime": chime, "name": values["name"]},
+	}}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.RefuseWritesAfter = 1 })
+	code, out := r.call(t, "POST", "/v1/backups/restore", map[string]any{"plan": plan}, token)
+	group, _ := out["group"].(string)
+	if code == 200 || out["stopped_at"] != 0.0 || group == "" || len(out["done"].([]any)) != 0 || !slices.Equal(out["written"].([]any), []any{"chime"}) {
+		t.Fatalf("stopped restore: %d %v", code, out)
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) { p.RefuseWritesAfter = 0 })
+	code, out = r.call(t, "POST", "/v1/writes/undo-group", map[string]any{"group": group}, token)
+	if code != 200 || !slices.Equal(out["undone"].([]any), []any{1.0}) {
+		t.Fatalf("undo: %d %v", code, out)
+	}
+	_, after := r.get(t, "/v1/config/zones/9?fresh=1")
+	for _, key := range []string{"name", "chime"} {
+		if got := after["values"].(map[string]any)[key]; got != values[key] {
+			t.Errorf("%s after undo: got %v, want %v", key, got, values[key])
+		}
+	}
+}

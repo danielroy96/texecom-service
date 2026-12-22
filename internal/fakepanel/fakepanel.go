@@ -119,6 +119,9 @@ type Panel struct {
 	NoOmitMenu bool
 	// RefuseWrites NAKs UDL writes to config memory.
 	RefuseWrites bool
+	// RefuseWritesAfter lets a test stop a multi-field change partway through.
+	// Zero accepts any number of writes.
+	RefuseWritesAfter int
 	// LiveWrites are the UDL live writes received, as address and data.
 	LiveWrites []LiveWrite
 	// LoseReplies is how many replies to lose on the way back, by Connect command or UDL request
@@ -906,7 +909,7 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 	case cmd == 'I' && len(rest) >= 4:
 		addr, n := int(rest[0])<<16|int(rest[1])<<8|int(rest[2]), int(rest[3])
 		data := rest[4:]
-		if len(data) != n || addr+n > len(p.Mem) || p.RefuseWrites {
+		if len(data) != n || addr+n > len(p.Mem) || p.RefuseWrites || (p.RefuseWritesAfter > 0 && len(p.UDLWrites) >= p.RefuseWritesAfter) {
 			reply(connect.NAK)
 			return
 		}

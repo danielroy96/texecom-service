@@ -301,10 +301,16 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 				continue
 			}
 		}
-		if s.History != nil && len(done) > 0 {
-			s.History.SnapshotSoon("restore stopped partway")
+		stopped := stoppedAt(err, n, done)
+		// A single item may need several writes. Even the first item
+		// can leave settings to undo if a later field was refused.
+		if len(done) > 0 || stopped.extra["written"] != nil {
+			stopped.extra["group"] = group
+			if s.History != nil {
+				s.History.SnapshotSoon("restore stopped partway")
+			}
 		}
-		return withGroup(stoppedAt(err, n, done), group, len(done))
+		return stopped
 	}
 	if s.History != nil {
 		s.History.SnapshotSoon("restored")
@@ -314,7 +320,7 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 }
 
 // stoppedAt is a restore's error at step n, with what it had done by then.
-func stoppedAt(err error, n int, done []map[string]any) error {
+func stoppedAt(err error, n int, done []map[string]any) httpError {
 	he, ok := err.(httpError)
 	if !ok {
 		he = httpError{http.StatusBadGateway, err.Error(), nil}
@@ -324,17 +330,6 @@ func stoppedAt(err error, n int, done []map[string]any) error {
 		extra[k] = v
 	}
 	return httpError{he.status, fmt.Sprintf("stopped at step %d of the plan: %s", n+1, he.msg), extra}
-}
-
-// withGroup adds a stopped restore's journal group to its error, once something was written, so
-// what it did can be undone in one go.
-func withGroup(err error, group string, done int) error {
-	he, ok := err.(httpError)
-	if !ok || done == 0 {
-		return err
-	}
-	he.extra["group"] = group
-	return he
 }
 
 // readBackupFile reads a Wintex .def or .tdf, or a zip holding an account's .tdf (and its .cif).

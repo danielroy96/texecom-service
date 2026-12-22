@@ -763,7 +763,7 @@ func (s *Server) applyItem(ctx context.Context, res memmap.Resource, i int, body
 	}
 	item, err := s.readItem(ctx, res, i, time.Minute, link.High)
 	if err != nil {
-		return nil, err
+		return nil, partWritten(err, written)
 	}
 	item["changed"] = changed > 0
 	if changed > 0 { // other dashboards open on it read it again
@@ -1272,7 +1272,9 @@ func (s *Server) undoGroup(w http.ResponseWriter, r *http.Request) error {
 	all := h.Writes.List()
 	undone := map[int64]bool{}
 	for _, e := range all {
-		if e.UndoOf != 0 {
+		// Undo is journalled before sending. A refused attempt leaves
+		// the original write to be checked again on the next try.
+		if e.UndoOf != 0 && e.Result != history.Failed {
 			undone[e.UndoOf] = true
 		}
 	}
