@@ -55,7 +55,12 @@ func (s *Service) conditions() map[string]any {
 	return map[string]any{"mains": s.mains, "tampers": sortedKeys(s.tampers), "faults": sortedKeys(s.faults), "wireless": wireless}
 }
 
-func (s *Service) publishConditions() { s.pub(s.base+"/conditions", s.conditions(), true) }
+func (s *Service) publishConditions() {
+	s.pub(s.base+"/conditions", s.conditions(), true)
+	if s.alive {
+		s.emit(s.statusLocked())
+	}
+}
 
 func (s *Service) setCondition(kind map[string]bool, name string, active bool) {
 	if kind[name] == active {

@@ -39,7 +39,11 @@ func (s *Service) Run(ctx context.Context) {
 		s.mu.Lock()
 		if s.alive {
 			s.alive = false
+			// Changes can occur during even a brief outage. A previous session's
+			// event must not override the first flag reading after reconnecting.
+			clear(s.areaEventAt)
 			s.publishAvailability()
+			s.emit(s.statusLocked())
 		}
 		s.mu.Unlock()
 		if ctx.Err() != nil {
@@ -107,6 +111,7 @@ func (s *Service) session(ctx context.Context, conn net.Conn) error {
 	s.mu.Lock()
 	s.alive = true
 	s.publishAvailability()
+	s.emit(s.statusLocked())
 	s.log.Info("session up: listening for events", "zones", len(s.zoneDetails))
 	info, size := *s.info, s.areaBytes
 	s.mu.Unlock()
@@ -243,16 +248,32 @@ func (s *Service) refreshAreas(ctx context.Context, l *link.Link) error {
 		s.log.Debug("short area flags reply: ignored", "bytes", len(data))
 		return nil
 	}
+	// A detector can change readiness without changing the arming state. Use the
+	// flags we already read for MQTT, including areas not configured there.
+	oldFlags := s.areaFlags
 	s.areaFlags = &flags
+	changed := false
 	now := time.Now()
 	for n := range s.areaState {
 		if now.Sub(s.areaEventAt[n]) >= s.timing.EventPriority {
+			before := s.areaState[n]
 			s.setArea(n, flags.State(n), "flags")
+			changed = changed || before != s.areaState[n]
 		}
 		ready := flags.Has(connect.FlagReady, n)
 		if old, known := s.areaReady[n]; !known || old != ready {
 			s.areaReady[n] = ready
 			s.pub(fmt.Sprintf("%s/area/%d/ready", s.base, n), onOff(ready), true)
+		}
+	}
+	if s.alive && oldFlags != nil {
+		for n := 1; !changed && n <= s.areaCountLocked(); n++ {
+			changed = flags.Has(connect.FlagReady, n) != oldFlags.Has(connect.FlagReady, n) ||
+				flags.Has(connect.FlagResetRequired, n) != oldFlags.Has(connect.FlagResetRequired, n) ||
+				(s.areaState[n] == "" && flags.State(n) != oldFlags.State(n))
+		}
+		if changed {
+			s.emit(s.statusLocked())
 		}
 	}
 	return nil

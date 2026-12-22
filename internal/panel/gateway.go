@@ -74,16 +74,10 @@ func (s *Service) Listeners() int {
 	return len(s.listeners)
 }
 
-// Snapshot is everything the service knows about the panel, for GET /v1/state.
-func (s *Service) Snapshot() map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// areaSnapshot is shared by state reads and status events. The caller holds s.mu.
+func (s *Service) areaSnapshot() map[int]any {
 	areas := map[int]any{}
-	count := 1
-	if s.info != nil && areaCount[s.info.Zones] > 0 {
-		count = areaCount[s.info.Zones]
-	}
-	for n := 1; n <= count; n++ {
+	for n := 1; n <= s.areaCountLocked(); n++ {
 		a := map[string]any{"state": nil, "ready": nil, "reset_required": nil}
 		if st := s.areaState[n]; st != "" {
 			a["state"] = st
@@ -96,6 +90,25 @@ func (s *Service) Snapshot() map[string]any {
 		}
 		areas[n] = a
 	}
+	return areas
+}
+
+// Status is the initial reading for a client following the link, readiness and faults.
+// A connection to the gateway can outlive the panel connection itself.
+func (s *Service) Status() Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.statusLocked()
+}
+
+func (s *Service) statusLocked() Event {
+	return Event{"type": "status", "link": s.alive, "areas": s.areaSnapshot(), "conditions": s.conditions()}
+}
+
+// Snapshot is everything the service knows about the panel, for GET /v1/state.
+func (s *Service) Snapshot() map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	zones := map[int]any{}
 	for z, d := range s.zoneDetails {
 		zone := map[string]any{"name": d.Name, "type": d.Type, "type_name": connect.ZoneTypes[d.Type],
@@ -119,7 +132,7 @@ func (s *Service) Snapshot() map[string]any {
 		outputs = append(outputs, o)
 	}
 	slices.SortFunc(outputs, func(a, b OutputState) int { return a.Location - b.Location })
-	return map[string]any{"link": s.alive, "panel": s.info, "areas": areas, "zones": zones,
+	return map[string]any{"link": s.alive, "panel": s.info, "areas": s.areaSnapshot(), "zones": zones,
 		"users": users, "power": s.power, "conditions": s.conditions(), "outputs": outputs}
 }
 
@@ -175,6 +188,10 @@ func (s *Service) AreaFlagsNow(ctx context.Context, p link.Priority) (connect.Ar
 func (s *Service) AreaCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.areaCountLocked()
+}
+
+func (s *Service) areaCountLocked() int {
 	if s.info != nil && areaCount[s.info.Zones] > 0 {
 		return areaCount[s.info.Zones]
 	}

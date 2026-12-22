@@ -496,6 +496,58 @@ func TestReadsSeeKeypadChanges(t *testing.T) {
 	})
 }
 
+func TestPanelStatusStream(t *testing.T) {
+	r := start(t, false)
+	req, _ := http.NewRequest("GET", r.url+"/v1/events?status=1", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	lines := bufio.NewScanner(resp.Body)
+	next := func(link, ready, reset bool, state string) {
+		t.Helper()
+		for lines.Scan() {
+			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
+				var ev map[string]any
+				if err := json.Unmarshal([]byte(data), &ev); err != nil {
+					t.Fatal(err)
+				}
+				if ev["type"] != "status" {
+					continue
+				}
+				a := ev["areas"].(map[string]any)["1"].(map[string]any)
+				if ev["link"] != link || a["ready"] != ready || a["reset_required"] != reset ||
+					a["state"] != state || ev["conditions"] == nil {
+					t.Fatalf("unexpected status: %v", ev)
+				}
+				return
+			}
+		}
+		t.Fatalf("no status reading: %v", lines.Err())
+	}
+	next(true, true, false, "disarmed") // initial reading
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Open[10] = true })
+	r.panel.Push([]byte{connect.MsgZone, 10, 1})
+	next(true, false, false, "disarmed")
+	r.panel.Lock(func(p *fakepanel.Panel) { delete(p.Open, 10) })
+	r.panel.Push([]byte{connect.MsgZone, 10, 0})
+	next(true, true, false, "disarmed")
+	r.panel.Lock(func(p *fakepanel.Panel) { p.ResetRequired = true })
+	next(true, true, true, "disarmed")
+	// The HTTP stream itself stays open through a panel reconnect. Simulate a
+	// brief armed state with the disarm event lost during the interruption.
+	r.panel.Push([]byte{connect.MsgArea, 1, 3})
+	testutil.Eventually(t, 5*time.Second, "armed", func() bool {
+		return r.svc.Snapshot()["areas"].(map[int]any)[1].(map[string]any)["state"] == "armed_away"
+	})
+	r.svc.Link().Close()
+	next(false, true, true, "armed_away")
+	next(true, true, true, "disarmed")
+}
+
 func TestEventStream(t *testing.T) {
 	r := start(t, false)
 	req, _ := http.NewRequest("GET", r.url+"/v1/events", nil)
@@ -518,7 +570,7 @@ func TestEventStream(t *testing.T) {
 			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
 				var ev map[string]any
 				json.Unmarshal([]byte(data), &ev)
-				if ev["type"] == "zone" {
+				if ev["type"] == "zone" || ev["type"] == "status" {
 					got <- ev
 					return
 				}
@@ -527,6 +579,9 @@ func TestEventStream(t *testing.T) {
 	}()
 	select {
 	case ev := <-got:
+		if ev["type"] == "status" {
+			t.Fatal("status updates must be requested explicitly")
+		}
 		if ev["zone"].(float64) != 11 || ev["active"] != true || ev["condition"] != "active" {
 			t.Errorf("event %v", ev)
 		}

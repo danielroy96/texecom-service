@@ -99,6 +99,7 @@ type Panel interface {
 	Alive() bool
 	Info() (connect.PanelInfo, bool)
 	Snapshot() map[string]any
+	Status() panel.Event
 	Subscribe() (<-chan panel.Event, func())
 	PanelIdle(ctx context.Context) (bool, error)
 	AreaFlagsNow(ctx context.Context, p link.Priority) (connect.AreaFlags, error)
@@ -416,6 +417,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprint(w, ": connected\n\n")
+	// Status updates are readings, not log entries. Older clients treat every
+	// event as activity, so only send them when requested.
+	status := r.URL.Query().Get("status") == "1"
+	if status {
+		data, _ := json.Marshal(s.panel.Status())
+		fmt.Fprintf(w, "event: status\ndata: %s\n\n", data)
+	}
 	flusher.Flush()
 	tick := time.NewTicker(s.KeepAlive)
 	defer tick.Stop()
@@ -424,6 +432,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) error {
 		case <-r.Context().Done():
 			return nil
 		case ev := <-events:
+			if ev["type"] == "status" && !status {
+				continue
+			}
 			data, _ := json.Marshal(ev)
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev["type"], data)
 		case ev := <-configEvents:
