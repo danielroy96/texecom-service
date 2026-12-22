@@ -750,19 +750,23 @@ func TestDisplayFollowsKeypresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	reads := func() (n int) { // over Connect, or over UDL once the keypress has logged it in
+		r.panel.Lock(func(p *fakepanel.Panel) { n = p.LiveReads })
+		return n + r.panel.Count(connect.CmdGetLCDDisplay)
+	}
 	time.Sleep(200 * time.Millisecond)
 	if code, body := r.call(t, "POST", "/v1/keypad", map[string]any{"key": "no"}, token); code != 200 {
 		t.Fatalf("press: %d %v", code, body)
 	}
-	before := r.panel.Count(connect.CmdGetLCDDisplay)
+	before := reads()
 	time.Sleep(time.Second)
-	if n := r.panel.Count(connect.CmdGetLCDDisplay) - before; n < 4 {
+	if n := reads() - before; n < 4 {
 		t.Errorf("%d screen reads in the second after a keypress, want several", n)
 	}
 	time.Sleep(3 * time.Second) // back to once a second
-	before = r.panel.Count(connect.CmdGetLCDDisplay)
+	before = reads()
 	time.Sleep(2 * time.Second)
-	if n := r.panel.Count(connect.CmdGetLCDDisplay) - before; n > 3 {
+	if n := reads() - before; n > 3 {
 		t.Errorf("%d screen reads in 2 s long after a keypress, want about 2", n)
 	}
 }

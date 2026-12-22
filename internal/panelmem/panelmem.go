@@ -137,7 +137,7 @@ func (m *Memory) acquire(ctx context.Context) (*link.Link, error) {
 func (m *Memory) use(l *link.Link) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.session != l {
+	if l == nil || m.session != l {
 		return false
 	}
 	m.lastUsed = time.Now()
@@ -237,6 +237,10 @@ func (m *Memory) Ensure(ctx context.Context) error {
 	_, err := m.acquire(ctx)
 	return err
 }
+
+// Used counts as a use of the login that's up, if one is, so it's held (Timing.Hold). It never
+// logs in.
+func (m *Memory) Used() { m.use(m.src.Link()) }
 
 // Heartbeat keeps a recently used login alive and lets an idle one lapse. It doesn't hang up:
 // H might also end the Connect session, which hasn't been tested.
@@ -341,6 +345,31 @@ func (m *Memory) ReadRaw(ctx context.Context, p link.Priority, r udl.Region, add
 		m.store(addr, out, start)
 	}
 	return out, nil
+}
+
+// ReadIfUp reads up to MaxRead bytes straight from the panel if a UDL login is already up, and
+// otherwise says so at once (false): for callers with another way to read, which shouldn't cause a
+// login or wait for one. It doesn't keep the login up either (Timing.Hold). A read with no reply
+// doesn't end the login: the panel ignores a new one for a minute after a keypress, so someone
+// typing would be cut off for one lost reply. Heartbeat ends it if it's really gone.
+func (m *Memory) ReadIfUp(ctx context.Context, p link.Priority, r udl.Region, addr, length int) ([]byte, bool) {
+	m.mu.Lock()
+	l := m.session
+	m.mu.Unlock()
+	if l == nil || l != m.src.Link() {
+		return nil, false
+	}
+	req := udl.ReadRequest(r, addr, length)
+	reply, err := l.UDL(ctx, p, req, 0)
+	if err != nil {
+		return nil, false
+	}
+	data, err := udl.ReadData(req, reply)
+	if err != nil { // a refusal: not logged in any more
+		m.forget(l)
+		return nil, false
+	}
+	return data, true
 }
 
 // Span is [Lo, Hi) of config memory.

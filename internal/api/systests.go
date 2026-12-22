@@ -279,7 +279,7 @@ func (s *Server) soakStatus(ctx context.Context) (map[string]any, error) {
 	if timers, err := s.shownItems(ctx, "system_timers"); err == nil {
 		out["days"] = timers[1]["soak_test"]
 	}
-	if flags, err := s.panel.AreaFlagsNow(ctx, link.Normal); err == nil && flags.Complete() {
+	if flags, err := s.areaFlagsShown(ctx); err == nil && flags.Complete() {
 		areas := map[string]any{}
 		for a := 1; a <= s.panel.AreaCount(); a++ {
 			areas[fmt.Sprint(a)] = map[string]bool{"on_test": flags.Has(connect.FlagOnTest, a),

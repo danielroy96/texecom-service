@@ -17,8 +17,9 @@ import (
 //	POST /v1/areas/{n}/chime  {"on": true, "by": "<who>"}  (gateway.chime)
 //
 // Chime on or off is Connect area flag 39, Chime Enabled (RAM 0x15BE; found in the firmware,
-// docs/memory-map.md). It's read with Connect's area flags, not over UDL: the panel ignores UDL
-// for about a minute after a keypress, and turning chime on or off is one. Turning it on or off
+// docs/memory-map.md). GET reads it as every state that's only shown is read (livestate.go);
+// changing it checks it with Connect's area flags, as the panel ignores new UDL logins for about a
+// minute after a keypress, and turning chime on or off is one. Turning it on or off
 // presses the virtual keypad's Chime key, which needs no code and toggles chime for the keypad's
 // chime areas, then reads the flag back. Only while every area is unset: keys are never pressed
 // while the alarm is set. ("mapped" stays in the reply for older apps; it's always true now.)
@@ -26,25 +27,30 @@ import (
 // ChimeWait is how long the panel has to show the change after the Chime key.
 var ChimeWait = 3 * time.Second
 
-// readChime reads chime on/off for every area from the panel's area flags.
-func (s *Server) readChime(ctx context.Context, p link.Priority) (map[int]bool, error) {
-	flags, err := s.panel.AreaFlagsNow(ctx, p)
+// readChime reads chime on/off for every area over Connect, for changing it.
+func (s *Server) readChime(ctx context.Context) (map[int]bool, error) {
+	flags, err := s.panel.AreaFlagsNow(ctx, link.High)
 	if err != nil {
 		return nil, err
 	}
+	return s.chimeOf(flags), nil
+}
+
+// chimeOf is chime on/off for every area, from the area flags.
+func (s *Server) chimeOf(flags connect.AreaFlags) map[int]bool {
 	out := map[int]bool{}
 	for a := 1; a <= s.panel.AreaCount(); a++ {
 		out[a] = flags.Has(connect.FlagChimeEnabled, a)
 	}
-	return out, nil
+	return out
 }
 
 func (s *Server) getChime(w http.ResponseWriter, r *http.Request) error {
-	areas, err := s.readChime(r.Context(), link.Normal)
+	flags, err := s.areaFlagsShown(r.Context())
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mapped": true, "areas": jsonKeys(areas), "chime": s.gw.Chime})
+	writeJSON(w, http.StatusOK, map[string]any{"mapped": true, "areas": jsonKeys(s.chimeOf(flags)), "chime": s.gw.Chime})
 	return nil
 }
 
@@ -77,7 +83,7 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 	} else if !idle {
 		return httpError{http.StatusLocked, "chime is only changed from here while every area is unset", map[string]any{"code": CodeNotUnset}}
 	}
-	before, err := s.readChime(ctx, link.High)
+	before, err := s.readChime(ctx)
 	if err != nil {
 		return err
 	}
@@ -94,7 +100,7 @@ func (s *Server) setChime(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusServiceUnavailable, "couldn't press Chime: " + err.Error(), nil}
 	}
 	for deadline := time.Now().Add(ChimeWait); ; {
-		if now, err := s.readChime(ctx, link.High); err == nil && now[n] == *body.On {
+		if now, err := s.readChime(ctx); err == nil && now[n] == *body.On {
 			s.log.Info("chime changed from the app", "area", n, "on", *body.On, "by", who(r, body.By))
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "area": n, "on": *body.On, "changed": true})
 			return nil

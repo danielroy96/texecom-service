@@ -150,8 +150,12 @@ type Panel struct {
 	UDLLogins   int
 	ConfigReads int // UDL config reads (O) answered
 	LiveReads   int // UDL live reads (R) answered
-	// SlowUDL answers UDL as slowly as the live panel: about 70 ms, then each byte at 19200 baud 8N2.
-	SlowUDL     bool
+	// SlowUDL answers UDL as slowly as the live panel: about 27 ms, then each byte at 19200 baud 8N2
+	// (measured 2026-12-22: 1 byte 27 ms, 248 bytes 173 ms).
+	SlowUDL bool
+	// SlowConnect answers Connect commands as slowly as the live panel: it runs one only once its
+	// receive timer has run out, 200-300 ms after the last byte (firmware 0xFA6E6).
+	SlowConnect bool
 	Keys        []byte // UDL keypresses, in order
 	KeyPads     []byte // the keypad number sent with each
 	ConnectKeys []byte // Connect keypresses, in order
@@ -267,6 +271,9 @@ func (p *Panel) loseReply(first byte) bool {
 
 func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 	p.Received = append(p.Received, int(cmd))
+	if p.SlowConnect {
+		time.Sleep(300 * time.Millisecond)
+	}
 	reply := func(data ...byte) {
 		if !p.loseReply(cmd) {
 			conn.Write(connect.ResponseFrame(seq, append([]byte{cmd}, data...)))
@@ -328,35 +335,7 @@ func (p *Panel) onConnect(conn net.Conn, seq byte, cmd byte, body []byte) {
 		}
 		reply(states...)
 	case connect.CmdGetAreaFlags:
-		flags := make([]byte, connect.AreaFlagCount)
-		switch {
-		case p.Exiting && p.Part:
-			flags[connect.FlagPartArming] = 1
-		case p.Exiting:
-			flags[connect.FlagExit] = 1
-		case p.Armed && p.Part:
-			flags[connect.FlagArmed], flags[connect.FlagPartArmed] = 1, 1
-		case p.Armed:
-			flags[connect.FlagArmed], flags[connect.FlagFullArmed] = 1, 1
-		}
-		if !p.Armed && !p.Exiting && len(p.Open) == 0 {
-			flags[connect.FlagReady] = 1
-		}
-		if p.Alarm {
-			flags[connect.FlagAlarm] = 1
-		}
-		if p.ResetRequired {
-			flags[connect.FlagResetRequired] = 1
-		}
-		if p.Testing == "walk" {
-			flags[connect.FlagWalkTest] = 1
-		}
-		flags[connect.FlagChimeEnabled] = p.Chime
-		for f, on := range p.PanelTests {
-			if on {
-				flags[f] |= 1
-			}
-		}
+		flags := p.areaFlags()
 		reply(flags[body[0]:min(int(body[0])+int(body[1]), len(flags))]...)
 	case connect.CmdGetSystemPower:
 		reply(p.Power...)
@@ -728,6 +707,40 @@ const (
 // KeypadLEDs: the byte after the virtual keypad's screen and sound).
 const LEDAddr = 0x0C2B
 
+// areaFlags is Get Area Flags' reply: a byte per flag, bit n-1 area n.
+func (p *Panel) areaFlags() []byte {
+	flags := make([]byte, connect.AreaFlagCount)
+	switch {
+	case p.Exiting && p.Part:
+		flags[connect.FlagPartArming] = 1
+	case p.Exiting:
+		flags[connect.FlagExit] = 1
+	case p.Armed && p.Part:
+		flags[connect.FlagArmed], flags[connect.FlagPartArmed] = 1, 1
+	case p.Armed:
+		flags[connect.FlagArmed], flags[connect.FlagFullArmed] = 1, 1
+	}
+	if !p.Armed && !p.Exiting && len(p.Open) == 0 {
+		flags[connect.FlagReady] = 1
+	}
+	if p.Alarm {
+		flags[connect.FlagAlarm] = 1
+	}
+	if p.ResetRequired {
+		flags[connect.FlagResetRequired] = 1
+	}
+	if p.Testing == "walk" {
+		flags[connect.FlagWalkTest] = 1
+	}
+	flags[connect.FlagChimeEnabled] = p.Chime
+	for f, on := range p.PanelTests {
+		if on {
+			flags[f] |= 1
+		}
+	}
+	return flags
+}
+
 func (p *Panel) systemFlags() []byte {
 	on := slices.Clone(p.SystemFlags)
 	if p.Armed && !p.Part {
@@ -737,6 +750,27 @@ func (p *Panel) systemFlags() []byte {
 		on = append(on, connect.SysSystemOpen)
 	}
 	return connect.SystemFlagsBody(on...)
+}
+
+// Where live memory (UDL R) holds what Connect's Get Area Flags, Get System Flags and Get Date and
+// Time answer from, on the Elite 64 with firmware V6.06.02 (memmap.LiveState).
+const (
+	AreaFlagsAddr   = 0x1570
+	SystemFlagsAddr = 0x16AE
+	ClockAddr       = 0x380A
+)
+
+// liveState puts the area flags (a 16-bit word each), system flags and clock in live memory.
+func (p *Panel) liveState() {
+	if p.Identity != "" { // another model keeps them elsewhere
+		return
+	}
+	for i, f := range p.areaFlags() {
+		p.Live[AreaFlagsAddr+2*i], p.Live[AreaFlagsAddr+2*i+1] = f, 0
+	}
+	copy(p.Live[SystemFlagsAddr:], p.systemFlags())
+	t := connect.DateTimeBody(p.Clock()) // day, month, year, hour, minute, second
+	copy(p.Live[ClockAddr:], append(slices.Clone(t[3:]), t[:3]...))
 }
 
 // LEDs is the keypad's lights as the real panel sets them (firmware 0xE6F76): bit 0 mains off,
@@ -810,7 +844,7 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 		}
 		frame := udl.Frame(b)
 		if p.SlowUDL {
-			time.Sleep(70*time.Millisecond + time.Duration(len(frame))*time.Second*11/19200)
+			time.Sleep(27*time.Millisecond + time.Duration(len(frame))*time.Second*11/19200)
 		}
 		conn.Write(frame)
 	}
@@ -874,6 +908,7 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 		mem, letter := p.Mem, byte('I')
 		if cmd == 'R' {
 			mem, letter = p.Live, 'W'
+			p.liveState()
 			copy(p.Live[ScreenAddr:], p.Screen())
 			p.Live[LEDAddr] = p.LEDs()
 			wired := p.WiredScreen

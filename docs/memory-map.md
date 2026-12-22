@@ -191,6 +191,16 @@ The panel's UDL `R` live reads of these two tables come back **2 bytes higher** 
 RAM addresses (the firmware's 0x2222 is UDL live 0x2224), while 0x04CC (below) reads at its own
 address. Checked 2026-12-09 by matching both tables' contents to the four devices.
 
+The firmware read is V6.06.03 and the panel runs V6.06.02, which probably explains it: some variables
+moved. Compared with Connect's replies on 2026-12-22 (12 of 12 reads equal; `memmap.LiveStateFor`), the
+area flags (0x1570), system flags (0x16AE) and keypad screen (0x0C0A) are at the firmware's own
+addresses, and the clock (firmware 0x3808: hour, minute, second, day, month, year) is at 0x380A.
+Connect's reply buffer (firmware 0x395E) is at 0x3960. So what the firmware keeps between those two is
+probably 2 bytes higher here as well: the control timers (0x394D), the PC control outputs (0x394E), the
+tests' running bits (0x38F7) and the speaker's volume (0x3907). The live bytes agree: the timer engine
+copies the timers to 0x3832 (0x3834 here), which reads 0, as 0x394F does, while 0x394D reads `0b`. The
+service still uses the firmware's addresses for the timers, tests and volume: **to be corrected**.
+
 | RAM address (UDL live) | Size | What | Status |
 | --- | --- | --- | --- |
 | 0x2222 (0x2224) | 7 × 64 | A live record per device, by zone − 9; byte 0 `FF` = no device | decoded (firmware, checked) |

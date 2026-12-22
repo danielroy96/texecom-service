@@ -19,6 +19,7 @@ How the Premier Elite's firmware handles Connect frames. It was read from the pa
   - "ACK" below means the reply is the command number then `06`.
   - Any failure replies with the command number then `15` (NAK). Failures include a wrong length, a value out of range, an unknown command, not being logged in, or the panel refusing.
 - **Exact lengths:** most commands want one exact frame length and NAK anything else.
+- **Speed:** the panel runs a command 200–300 ms after its last byte, not at once: every byte received sets a timer to 3 (RAM 0x306C, firmware 0xBCC4D), the timer interrupt counts it down (0xBC03B), and a frame starting `t` waits for 0 (0xFA6E6). UDL frames are run as soon as they're complete (0xFA6CA). So any command takes about 300 ms (measured 2026-12-22: 225–350).
 - **Logging in:** until a port has logged in, only command 1 is accepted.
 
 Each serial port has its own state (a 0x237-byte block per port from RAM 0x305A): its receive buffer, login state and session timer.

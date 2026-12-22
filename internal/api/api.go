@@ -187,6 +187,13 @@ func New(p Panel, mem *panelmem.Memory, token string, gw config.Gateway) *Server
 		})
 		reader := display.NewReader(l, mem, addr)
 		reader.LEDs = s.leds
+		reader.Live = func() int {
+			if info, ok := p.Info(); ok {
+				st, _ := memmap.LiveStateFor(info.Model, info.Firmware)
+				return st.Screen
+			}
+			return 0
+		}
 		s.display = display.NewHub(reader, time.Second)
 	}
 	return s
@@ -1451,7 +1458,7 @@ var (
 
 func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	flags, err := s.panel.AreaFlagsNow(ctx, link.Normal)
+	flags, err := s.areaFlagsShown(ctx)
 	if err != nil {
 		return err
 	}
@@ -1470,15 +1477,13 @@ func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
 
 	// The panel-wide conditions (connect.SystemFlags, from the firmware): those set, each with
 	// what it means for whoever looks after the alarm. "system" stays null when they can't be read.
-	if l := s.link(); l != nil {
-		if data, err := l.Request(ctx, link.Normal, connect.CmdGetSystemFlags, nil); err == nil && len(data) > 1 {
-			out["system_flags"] = hex.EncodeToString(data)
-			system := []map[string]any{}
-			for _, n := range connect.SystemFlagsSet(data) {
-				system = append(system, map[string]any{"flag": n, "name": connect.SystemFlags[n], "kind": connect.SystemFlagKind(n)})
-			}
-			out["system"] = system
+	if data, err := s.systemFlagsShown(ctx); err == nil && len(data) > 1 {
+		out["system_flags"] = hex.EncodeToString(data)
+		system := []map[string]any{}
+		for _, n := range connect.SystemFlagsSet(data) {
+			system = append(system, map[string]any{"flag": n, "name": connect.SystemFlags[n], "kind": connect.SystemFlagKind(n)})
 		}
+		out["system"] = system
 	}
 
 	lastReset := ""
@@ -1612,13 +1617,9 @@ func (s *Server) resetArea(w http.ResponseWriter, r *http.Request) error {
 
 // readClock reads the panel's clock and its drift from the server's (positive: the panel is
 // ahead).
-func (s *Server) readClock(ctx context.Context, p link.Priority) (time.Time, time.Duration, error) {
-	l := s.link()
-	if l == nil {
-		return time.Time{}, 0, panel.ErrNoSession
-	}
+func (s *Server) readClock(ctx context.Context, read func(context.Context) ([]byte, error)) (time.Time, time.Duration, error) {
 	before := time.Now()
-	data, err := l.Request(ctx, p, connect.CmdGetDateTime, nil)
+	data, err := read(ctx)
 	if err != nil {
 		return time.Time{}, 0, err
 	}
@@ -1638,7 +1639,7 @@ func (s *Server) clockJSON(t time.Time, drift time.Duration) map[string]any {
 }
 
 func (s *Server) getClock(w http.ResponseWriter, r *http.Request) error {
-	t, drift, err := s.readClock(r.Context(), link.Normal)
+	t, drift, err := s.readClock(r.Context(), s.clockShown)
 	if err != nil {
 		return err
 	}
@@ -1678,7 +1679,8 @@ func (s *Server) SetClock(ctx context.Context) (map[string]any, error) {
 	if !idle {
 		return nil, httpError{http.StatusLocked, "an area is armed, arming, in entry or in alarm", nil}
 	}
-	_, before, err := s.readClock(ctx, link.High)
+	now := func(ctx context.Context) ([]byte, error) { return s.clockNow(ctx, link.High) }
+	_, before, err := s.readClock(ctx, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1692,7 +1694,7 @@ func (s *Server) SetClock(ctx context.Context) (map[string]any, error) {
 	if !ok {
 		return nil, httpError{http.StatusConflict, "the panel refused to set its clock (Connect command 24)", map[string]any{"code": CodeRefused}}
 	}
-	t, after, err := s.readClock(ctx, link.High)
+	t, after, err := s.readClock(ctx, now)
 	if err != nil {
 		return nil, err
 	}

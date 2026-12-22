@@ -1,6 +1,9 @@
 // Package display reads what the panel's keypads show: two lines of 16 characters.
 //
-// Reader reads the virtual keypad (the one keypresses drive). Two ways in, tried in this order:
+// Reader reads the virtual keypad (the one keypresses drive). Where the screen's address has been
+// checked on the panel's exact firmware (memmap.LiveState) and a UDL login is already up, it reads
+// the screen and the lights together from live memory: about 50 ms, against 300 for Connect.
+// Otherwise there are two ways in, tried in this order:
 //   - Connect's Get LCD Display (command 13): no UDL login, so nothing in the panel's log, and it
 //     works while an engineer is in the programming menu.
 //   - The keypad screen buffer in live memory (UDL R), at the address the memory map gives
@@ -22,6 +25,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/panelmem"
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
@@ -80,6 +84,9 @@ type Reader struct {
 	log  *slog.Logger
 	// LEDs reads the keypad's lights alongside the screen, or nil.
 	LEDs *LEDReader
+	// Live is the screen's checked address in live memory (memmap.LiveState.Screen), read first
+	// while UDL is up; nil or 0: not checked, so Connect first.
+	Live func() int
 
 	mu        sync.Mutex
 	connectOK *bool // nil until tried
@@ -93,12 +100,38 @@ func NewReader(src Linker, mem *panelmem.Memory, addr func() int) *Reader {
 // read is started first, so the first screen a watcher gets has them (a 1-byte UDL read, done
 // well before Connect's Get LCD Display, about 0.3 s on the test panel).
 func (r *Reader) Read(ctx context.Context) (Screen, error) {
+	if s, ok := r.readLive(ctx); ok {
+		return s, nil
+	}
 	r.LEDs.Latest()
 	s, err := r.read(ctx)
 	if err == nil {
 		s.LEDs = r.LEDs.Await(ctx, 300*time.Millisecond)
 	}
 	return s, err
+}
+
+// readLive reads the screen and lights in one UDL request, if a login is up. Watching the screen
+// keeps the login up, as reading the lights does.
+func (r *Reader) readLive(ctx context.Context) (Screen, bool) {
+	r.mu.Lock()
+	tried := r.connectOK != nil // the first read finds out whether Connect can, for when UDL is down
+	r.mu.Unlock()
+	if !tried || r.Live == nil || r.mem == nil {
+		return Screen{}, false
+	}
+	addr := r.Live()
+	if up, _ := r.mem.Status(); addr == 0 || !up {
+		return Screen{}, false
+	}
+	data, ok := r.mem.ReadIfUp(ctx, link.Low, udl.Live, addr, memmap.ScreenLights+1)
+	if !ok || !plausible(data) {
+		return Screen{}, false
+	}
+	r.mem.Used()
+	s := decode(data[:Size], "udl")
+	s.LEDs = DecodeLEDs(data[memmap.ScreenLights])
+	return s, true
 }
 
 func (r *Reader) read(ctx context.Context) (Screen, error) {

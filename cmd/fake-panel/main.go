@@ -32,7 +32,8 @@ func main() {
 	drift := flag.Duration("clock-drift", 0, "start with the panel's clock this far ahead (negative: behind)")
 	afterAlarm := flag.Bool("after-alarm", false, "start as after an alarm on zone 9: area A waits for a reset")
 	loseKeyReplies := flag.Int("lose-key-replies", 0, "lose the replies to this many keypresses first, Connect and UDL each: the key is pressed but the reply never arrives")
-	slowUDL := flag.Bool("slow-udl", false, "answer UDL as slowly as the live panel (about 70 ms a request, then 19200 baud 8N2)")
+	slowUDL := flag.Bool("slow-udl", false, "answer UDL as slowly as the live panel (about 27 ms a request, then 19200 baud 8N2)")
+	slowConnect := flag.Bool("slow-connect", false, "answer Connect commands as slowly as the live panel (about 300 ms each)")
 	exitDelay := flag.Duration("exit-delay", 30*time.Second, "how long arming takes (0: at once)")
 	systemFlags := flag.String("system-flags", "", "system flags to start with set, by number, comma-separated (1 mains off, 8 service due: connect.SystemFlags)")
 	flag.Parse()
@@ -42,7 +43,7 @@ func main() {
 	p.IgnoreLogins = *ignoreLogins
 	p.ClockOffset = *drift
 	p.ExitDelay = *exitDelay
-	p.SlowUDL = *slowUDL
+	p.SlowUDL, p.SlowConnect = *slowUDL, *slowConnect
 	p.LoseReplies = map[byte]int{connect.CmdKeyPress: *loseKeyReplies, udl.Key: *loseKeyReplies}
 	if loc, err := time.LoadLocation(*zone); err == nil {
 		p.Zone = loc
