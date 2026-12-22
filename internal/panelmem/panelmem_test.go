@@ -12,7 +12,6 @@ import (
 	"github.com/danielroy96/texecom-service/internal/config"
 	"github.com/danielroy96/texecom-service/internal/fakepanel"
 	"github.com/danielroy96/texecom-service/internal/link"
-	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/panel"
 	"github.com/danielroy96/texecom-service/internal/panelmem"
 	"github.com/danielroy96/texecom-service/internal/testutil"
@@ -148,28 +147,40 @@ func TestRefusedLoginsPause(t *testing.T) {
 	}
 }
 
-// Live memory is written only where LiveWritable allows (the control timers' byte): UDL's live
-// write would put bytes anywhere in the panel's RAM.
-func TestLiveWritesOnlyTimerControl(t *testing.T) {
+// Live memory is written only where memmap.LiveControl says, and only on the exact firmware it was
+// confirmed on: UDL's live write would put bytes anywhere in the panel's RAM.
+func TestLiveWritesOnlyConfirmedControls(t *testing.T) {
 	p, m := rig(t, fast, "udl123")
 	ctx := context.Background()
+	const model, fw = "Elite 64", "V6.06.02LS1"
 	for _, w := range []struct {
-		addr int
-		data []byte
-	}{{0x394E, []byte{1}}, {0x394C, []byte{1}}, {0x394D, []byte{1, 2}}, {0x394D, nil}, {0x0C0A, []byte("hello")}} {
-		if err := m.WriteLive(ctx, w.addr, w.data); !errors.Is(err, panelmem.ErrLiveWrite) {
-			t.Errorf("% x at %#x: %v", w.data, w.addr, err)
+		model, fw string
+		addr      int
+		data      []byte
+	}{
+		{model, fw, 0x394E, []byte{1}}, {model, fw, 0x3950, []byte{1}}, {model, fw, 0x394F, []byte{1, 2}}, {model, fw, 0x394F, nil},
+		{model, fw, 0x0C0A, []byte("hello")}, {model, fw, 0, []byte{1}},
+		{model, fw, 0x394D, []byte{1}}, {model, fw, 0x3907, []byte{1}}, // V6.06.03's addresses
+		{model, fw, 0x38F9, []byte{1}},            // the tests' bits are only read
+		{model, "V6.06.03LS1", 0x394D, []byte{1}}, // known from the firmware, not confirmed
+		{model, "V6.06.03LS1", 0x394F, []byte{1}}, // V6.06.02's address
+		{model, "V6.05.02LS1", 0x394F, []byte{1}}, // not known
+		{"Elite 48", fw, 0x3645, []byte{1}}, {"", "", 0x394F, []byte{1}}, {"Elite 640", fw, 0, []byte{1}},
+	} {
+		if err := m.WriteLive(ctx, w.model, w.fw, w.addr, w.data); !errors.Is(err, panelmem.ErrLiveWrite) {
+			t.Errorf("%s %s: % x at %#x: %v", w.model, w.fw, w.data, w.addr, err)
 		}
 	}
-	if err := m.WriteLive(ctx, memmap.Elite64.TimerControl, []byte{0x05}); err != nil {
-		t.Fatal(err)
+	for _, addr := range []int{0x394F, 0x3909} {
+		if err := m.WriteLive(ctx, model, fw, addr, []byte{0x05}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	var writes []fakepanel.LiveWrite
-	var held byte
-	p.Lock(func(p *fakepanel.Panel) { writes, held = p.LiveWrites, p.Live[0x394D] })
-	if len(writes) != 1 || held != 0x05 {
-		t.Errorf("live writes %v, 0x394D %02x", writes, held)
-	}
+	p.Lock(func(p *fakepanel.Panel) {
+		if len(p.LiveWrites) != 2 || p.Live[0x394F] != 0x05 || p.Live[0x3909] != 0x05 {
+			t.Errorf("live writes %v, 0x394F %02x, 0x3909 %02x", p.LiveWrites, p.Live[0x394F], p.Live[0x3909])
+		}
+	})
 }
 
 func configReads(p *fakepanel.Panel) (n int) {

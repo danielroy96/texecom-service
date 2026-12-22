@@ -13,7 +13,6 @@ import (
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/history"
 	"github.com/danielroy96/texecom-service/internal/link"
-	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
@@ -25,7 +24,7 @@ import (
 //
 // The bell, strobe, speaker, panel outputs and digi outputs tests run with the panel's own test
 // command (udl.TestRequest: UDL T, which sets what the keypad's System Tests sets), offered where
-// the memory map knows where the panel shows them (memmap.PanelTestsLive). No code is asked for:
+// it's known where the panel's firmware shows them (memmap.LiveControlFor). No code is asked for:
 // the command needs none, and the dashboard's sign-in is the check. A test starts only while
 // every area is unset, and once the panel shows it running (the test's area flag for area 1, or
 // its output test bit). It stops with the command's stop, which the service has to send: the
@@ -34,8 +33,9 @@ import (
 //
 // The speaker test's argument is the advisory volume, and its stop writes the advisory volume
 // back to the speaker's live volume: in the V6.06.03 firmware the argument sets that, and the
-// stop doesn't put it back (on the test panel it changed nothing, and no volume
-// sounded different, so there's no volume to choose).
+// stop doesn't put it back (no volume sounded different on the test panel, so there's no volume to
+// choose). Where the live volume isn't confirmed for the panel's firmware nothing is written: the
+// argument set the advisory volume already.
 //
 // A run stops when asked, when its time is up (default and most per test), or when any area
 // stops being unset. A stop that doesn't work (the link is down, or an alarm started) is tried
@@ -59,7 +59,7 @@ type sysTest struct {
 	Default int `json:"default_seconds"`
 	Max     int `json:"max_seconds"`
 	// Panel is the panel's test command for it (sub-code, argument). PanelFlag is the area flag
-	// (area 1's) that shows it running, or -1: RunningBit in memmap.PanelTestsLive.Running does.
+	// (area 1's) that shows it running, or -1: RunningBit in memmap.LiveControl.TestsRunning does.
 	Panel      []byte `json:"-"`
 	PanelFlag  int    `json:"-"`
 	RunningBit byte   `json:"-"`
@@ -199,22 +199,9 @@ type testOutput struct {
 	Function string `json:"function,omitempty"`
 }
 
-// panelTests is where live memory shows the panel's own tests, or nil when it isn't known (then
-// no test is offered).
-func (s *Server) panelTests() *memmap.PanelTestsLive {
-	if s.mem == nil {
-		return nil
-	}
-	m, err := s.memmap()
-	if err != nil {
-		return nil
-	}
-	return m.PanelTests
-}
-
 func (s *Server) testViews(ctx context.Context) []testView {
 	out := []testView{}
-	if s.panelTests() == nil {
+	if _, ok := s.liveControl(); !ok {
 		return out
 	}
 	var outputs map[int]map[string]any
@@ -317,7 +304,7 @@ func (s *Server) startTest(w http.ResponseWriter, r *http.Request) error {
 	if slices.Contains(s.gw.TestsNotFitted, def.Key) {
 		return httpError{http.StatusNotFound, strings.ToLower(def.Label) + ": not fitted here (gateway.tests_not_fitted)", nil}
 	}
-	if s.panelTests() == nil {
+	if _, ok := s.liveControl(); !ok {
 		return httpError{http.StatusServiceUnavailable, "this panel's tests aren't known", nil}
 	}
 	var body struct {
@@ -459,11 +446,11 @@ func (s *Server) panelTestOn(ctx context.Context, def sysTest) (bool, error) {
 		}
 		return f.Has(def.PanelFlag, 1), nil
 	}
-	live := s.panelTests()
-	if live == nil {
+	live, ok := s.liveControl()
+	if !ok {
 		return false, errors.New("where the panel shows its tests isn't known")
 	}
-	b, err := s.mem.ReadRaw(ctx, link.High, udl.Live, live.Running, 1)
+	b, err := s.mem.ReadRaw(ctx, link.High, udl.Live, live.TestsRunning, 1)
 	if err != nil {
 		return false, err
 	}
@@ -518,8 +505,8 @@ func (s *Server) sendPanelStop(def sysTest, restore int) (bool, string) {
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	if live := s.panelTests(); restore >= 0 && live != nil {
-		if err := s.mem.WriteLive(ctx, live.Volume, []byte{byte(restore)}); err != nil {
+	if live, _ := s.liveControl(); restore >= 0 && live.Confirmed {
+		if err := s.writeLive(ctx, live.Volume, byte(restore)); err != nil {
 			return false, "stopped, but the speaker's volume wasn't put back (" + err.Error() + "): unsetting an area puts it back"
 		}
 	}

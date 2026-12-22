@@ -117,14 +117,14 @@ Any other number is NAKed.
   - There's no timeout. Entering a code at a keypad clears it (0xC08C6 zeroes its first byte), as does another message whose first byte is zero.
 - **16 (log entries):** returns the same 8-byte records the service already decodes from UDL, so the event log could be read over Connect without a UDL login.
 - **20 and 21 (output groups):**
-  - Groups 0–9 are RAM bytes 0x394F, 0x3950, 0x168C, 0x168D, 0x3951–0x3955 and 0x3958, and 10–16 are another table.
+  - Groups 0–9 are RAM bytes (V6.06.03's addresses; V6.06.02 has those from 0x394F on 2 higher, `memory-map.md`, "Live memory by firmware") 0x394F, 0x3950, 0x168C, 0x168D, 0x3951–0x3955 and 0x3958, and 10–16 are another table.
   - Ten groups, in the same order as the output locations of the panel's OUTPUT messages (panel outputs, digi outputs, digi channels 1–8 and 9–16, Redcare, custom outputs 1–4, X-10). The group number is the message's location number: checked on the panel on 2026-12-09, when a fresh read of all ten matched the last OUTPUT messages (digi outputs `00100100`, custom output 2 `11001100`, the rest as reported).
   - Groups 0 and 1 are copied to the processor's output port pins, which drive the panel's own outputs (the bell output is panel output 1).
   - 21 sets the bits in the mask to the value, so **one frame can sound the bell**. Read with 20 only.
 - **18 and 19 (PC control outputs):**
   - 0x394E holds PC control outputs 1–8, a bit each. An output whose type is PC control n (the output editor stores n − 1, firmware 0xD0B32; at most 8, table 0xA028C) follows bit n − 1. The keypad's PC output menu (0xD04B8, named by PC output text at config 0x230, four of them) toggles the same bits, and so do SMS commands ('1'–'8', 0xD9F69).
   - 19 (handler 0xF9585) sets 0x394E's bits in mask to value, then writes (0x3958 XOR value 2) AND mask 2 to 0x3959, which toggles X-10 outputs. The link sends 19 only as `connect.PCOutputsBody` builds it, one PC output's bit with value 2 and mask 2 zero (`connect.Guarded`), so it can't reach anything but the PC control bits.
-  - Read on the panel 2026-12-13: 0x394E is `00`, and no output is set to a PC control type.
+  - Read on the panel 2026-12-22: live 0x3950 (V6.06.02's place for it) is `00`, as 18 answers, and no output is set to a PC control type.
 - **36 (zone changes):** clears the flags it returns, so only one reader should use it.
 - **37 (event messages):** written to config memory, so the setting survives a restart and is per port.
 - **Login lockout:** see above. A wrong password four times locks the port out.

@@ -99,14 +99,14 @@ type Panel struct {
 	ArmTypes []byte
 	// PanelTests are the area-1 flags the UDL test command (udl.TestRequest) has set: area flag
 	// number to on. Tests are the T requests received, in order. The output tests and the
-	// speaker's volume are in Live, at the Elite 64's addresses (memmap.PanelTestsLive).
+	// speaker's volume are in Live, where the panel's firmware keeps them (RAM).
 	PanelTests map[int]bool
 	Tests      [][]byte
 	// Omitted are zones omitted at the (virtual) keypad: their state has the omit bit (0x20).
 	Omitted map[int]bool
 	// Outputs are the output locations' states (Connect OUTPUT messages), by location.
 	Outputs map[int]byte
-	// PCOutputs are the PC control outputs (RAM 0x394E), bit n-1 for PC output n: Connect's
+	// PCOutputs are the PC control outputs (firmware RAM 0x394E), bit n-1 for PC output n: Connect's
 	// commands 18 and 19.
 	PCOutputs byte
 	// Message is the panel message Set LCD Display wrote (RAM 0x101A, 32 bytes). As on the real
@@ -174,8 +174,55 @@ func New(password string) *Panel {
 		Now: time.Now, Zone: time.UTC, log: slog.With("component", "fake-panel")}
 	p.ricochetLive()
 	p.networkLive()
-	p.Live[0x3907] = p.Mem[0x1078] & 7 // the speaker's live volume: the advisory volume
+	p.startUp()
 	return p
+}
+
+// Identify makes it another panel: what Connect's panel identification answers, and where that
+// firmware keeps its variables. Call it before the service connects.
+func (p *Panel) Identify(id string) {
+	p.Identity = id
+	clear(p.Live[TimersRAM-0x80 : TimersRAM+0x20])
+	p.startUp()
+}
+
+// Variables that moved between firmware versions, at their V6.06.03 addresses (as Ghidra shows
+// them). RAM gives where this panel keeps each.
+const (
+	OutputTestsRAM  = 0x38F7 // a bit per output test running
+	WalkTestModeRAM = 0x3905 // the walk test's chime mode, 0-2
+	VolumeRAM       = 0x3907 // the speaker's live volume
+	PinCounterRAM   = 0x394B // a counter that drives a processor pin (0xB964E); rests at 11
+	TimersRAM       = 0x394D // the control timers' state
+	PCOutputsRAM    = 0x394E
+	PanelOutputsRAM = 0x394F
+	DigiOutputsRAM  = 0x3950
+)
+
+// RAM is where this panel keeps the variable V6.06.03 has at addr (one of the constants above):
+// V6.06.02, the default, has them 2 bytes higher, as the test panel does.
+func (p *Panel) RAM(addr int) int {
+	id := p.Identity
+	if id == "" {
+		id = Ident
+	}
+	if strings.Contains(id, "V6.06.03") {
+		return addr
+	}
+	return addr + 2
+}
+
+// startUp is what the firmware does with those variables when it starts: the speaker's volume is
+// the advisory volume, and config 0x1FE6-0x1FED says where the timers and outputs are (0xBD0EE).
+// The variables below them hold what the test panel's did (2026-12-22), so a read 2 bytes too low
+// gets a believable wrong answer, as it did there.
+func (p *Panel) startUp() {
+	p.Live[p.RAM(VolumeRAM)] = p.Mem[0x1078] & 7
+	p.Live[p.RAM(WalkTestModeRAM)] = 1
+	p.Live[p.RAM(PinCounterRAM)] = 0x0B
+	for i, a := range []int{TimersRAM, PCOutputsRAM, PanelOutputsRAM, DigiOutputsRAM} {
+		binary.LittleEndian.PutUint16(p.Mem[0x1FE6+2*i:], uint16(p.RAM(a)))
+	}
 }
 
 // SetPassword changes the UDL password (the tests use it to simulate a mismatch).
@@ -884,20 +931,20 @@ func (p *Panel) onUDL(conn net.Conn, body []byte) {
 		switch {
 		case rest[0] == udl.TestStop:
 			clear(p.PanelTests)
-			p.Live[0x38F7] &^= 0x0B
+			p.Live[p.RAM(OutputTestsRAM)] &^= 0x0B
 		case rest[0] == udl.TestBell && rest[1] == 1:
 			p.PanelTests[connect.FlagStrobe] = true
 		case rest[0] == udl.TestBell:
 			p.PanelTests[connect.FlagBellSAB] = true
 		case rest[0] == udl.TestSpeaker:
 			p.PanelTests[connect.FlagInternalAlarm] = true
-			p.Live[0x3907] = rest[1] & 7
+			p.Live[p.RAM(VolumeRAM)] = rest[1] & 7
 		case rest[0] == udl.TestPanelOutputs:
-			p.Live[0x38F7] |= 2
-			p.Live[0x394F] = rest[1] & 0x1F
+			p.Live[p.RAM(OutputTestsRAM)] |= 2
+			p.Live[p.RAM(PanelOutputsRAM)] = rest[1] & 0x1F
 		case rest[0] == udl.TestDigiOutputs:
-			p.Live[0x38F7] |= 1
-			p.Live[0x3950] = rest[1]
+			p.Live[p.RAM(OutputTestsRAM)] |= 1
+			p.Live[p.RAM(DigiOutputsRAM)] = rest[1]
 		default:
 			reply(connect.NAK)
 			return

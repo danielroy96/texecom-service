@@ -80,12 +80,7 @@ var Elite64 = &Map{
 	LiveProtected: codeSlots(0x0C74, 0x82, 4, 0x2B),
 	// 9 bytes a zone from 0x54D0, so device 1 (zone 9) is at 0x5518 (firmware 0x0DE2BD).
 	WirelessDiagnostics: Table{Base: 0x5518, Stride: 9},
-	// Firmware: the timer engine 0xF07CC, the keypad's timer toggles 0xD25C0, UDL's live write
-	// reporting a change at 0xEBB28 (2026-12-13).
-	TimerControl: 0x394D,
-	// Firmware: UDL's T command 0xEBE28 and the output refresh 0xBD93D (2026-12-15).
-	PanelTests: &PanelTestsLive{Running: 0x38F7, Volume: 0x3907},
-	Network:    NetworkLive{Base: 0x0F00, KeypadOutputs: 0x168E, ExpanderOutputs: 0x1696, Confirmed: 0x1FCA},
+	Network:             NetworkLive{Base: 0x0F00, KeypadOutputs: 0x168E, ExpanderOutputs: 0x1696, Confirmed: 0x1FCA},
 	Ricochet: RicochetLive{Devices: Table{Base: 0x2224, Stride: 7}, Messages: Table{Base: 0x261C, Stride: 11}, Slots: 128, Receivers: 0x2C70,
 		ReceiverRecords: Table{Base: 0x23EC, Stride: ReceiverRecordSize}},
 	Resources: []Resource{

@@ -101,15 +101,12 @@ func sessions(base, n int) [][2]int { return codeSlots(base, 0x82, n, 0x2B) }
 
 // liveRAM is a model's live-memory addresses, from its firmware (V6.06.03): each Elite 64 address
 // was found in the model's image by the code around it (the same instructions, the address bytes
-// aside). The timer-control and test bytes match at five or more places each; the keypad screen
-// and lights at one place each, and on every model the lights sit 0x21 past the screen, as on the
+// aside). The keypad screen and lights match at one place each, and on every model the lights sit 0x21 past the screen, as on the
 // 64. The rest stay unknown and are dropped: the wired keypads' screens, the wired-device status
 // block (its 0x0F00 base isn't settled) and the Ricochet tables (their sizes vary by model). Where
 // typed codes show (LiveProtected) is set by the layout, as it must be known on every model.
 type liveRAM struct {
-	display, keypadLEDs       int
-	timerControl              int
-	testsRunning, testsVolume int
+	display, keypadLEDs int
 }
 
 // logsAt is the Elite 64's logs as a model's firmware keeps them: by key, each log's base and
@@ -163,14 +160,14 @@ func family32k(live *liveRAM, systemLog int, codes [][2]int) layout {
 	}
 }
 
-// Each model's live memory. The Elite 64's: screen 0x0C0A, lights 0x0C2B, timer control 0x394D,
-// tests running 0x38F7 and volume 0x3907.
+// Each model's live memory. The Elite 64's: screen 0x0C0A, lights 0x0C2B. The control timers' and
+// tests' bytes move between firmware versions too: see LiveControlFor.
 var (
-	live12  = &liveRAM{display: 0x0B64, keypadLEDs: 0x0B85, timerControl: 0x308F, testsRunning: 0x3039, testsVolume: 0x3049}
-	live24  = &liveRAM{display: 0x0B7C, keypadLEDs: 0x0B9D, timerControl: 0x3338, testsRunning: 0x32DF, testsVolume: 0x32EF}
-	live48  = &liveRAM{display: 0x0BEA, keypadLEDs: 0x0C0B, timerControl: 0x3645, testsRunning: 0x35EF, testsVolume: 0x35FF}
-	live88  = &liveRAM{display: 0x0CDE, keypadLEDs: 0x0CFF, timerControl: 0x3DA8, testsRunning: 0x3D47, testsVolume: 0x3D57}
-	live168 = &liveRAM{display: 0x0EA6, keypadLEDs: 0x0EC7, timerControl: 0x47E2, testsRunning: 0x4784, testsVolume: 0x4794}
+	live12  = &liveRAM{display: 0x0B64, keypadLEDs: 0x0B85}
+	live24  = &liveRAM{display: 0x0B7C, keypadLEDs: 0x0B9D}
+	live48  = &liveRAM{display: 0x0BEA, keypadLEDs: 0x0C0B}
+	live88  = &liveRAM{display: 0x0CDE, keypadLEDs: 0x0CFF}
+	live168 = &liveRAM{display: 0x0EA6, keypadLEDs: 0x0EC7}
 )
 
 // family64k is the Elite 88 and 168: 168-slot zone tables, zone text at 0x2000, zone groups at
@@ -356,8 +353,7 @@ func derive(base *Map, model, firmware string, c Caps, fam layout) *Map {
 	// the reader, or a write, at the wrong RAM. The dashboard's live status (wired-device and
 	// wireless diagnostics) just goes quiet; callers already treat a zero address or empty table as
 	// "not known".
-	m.Display, m.KeypadLEDs, m.TimerControl = 0, 0, 0
-	m.PanelTests = nil
+	m.Display, m.KeypadLEDs = 0, 0
 	m.WiredKeypads = nil
 	if fam.liveProtected == nil {
 		panic("memmap: " + model + " layout doesn't say where typed codes show in live memory")
@@ -365,8 +361,7 @@ func derive(base *Map, model, firmware string, c Caps, fam layout) *Map {
 	m.LiveProtected = slices.Clone(fam.liveProtected)
 	m.Network, m.Ricochet = NetworkLive{}, RicochetLive{}
 	if l := fam.live; l != nil {
-		m.Display, m.KeypadLEDs, m.TimerControl = l.display, l.keypadLEDs, l.timerControl
-		m.PanelTests = &PanelTestsLive{Running: l.testsRunning, Volume: l.testsVolume}
+		m.Display, m.KeypadLEDs = l.display, l.keypadLEDs
 	}
 	return &m
 }

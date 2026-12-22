@@ -221,7 +221,7 @@ func TestSystemTestAlarm(t *testing.T) {
 func TestSpeakerTestVolume(t *testing.T) {
 	fastTests(t)
 	r := start(t, false, "  tests: true")
-	volume := func() (v byte) { r.panel.Lock(func(p *fakepanel.Panel) { v = p.Live[0x3907] }); return }
+	volume := func() (v byte) { r.panel.Lock(func(p *fakepanel.Panel) { v = p.Live[0x3909] }); return }
 	_, info := r.get(t, "/v1/tests")
 	for _, x := range info["tests"].([]any) {
 		if x := x.(map[string]any); x["key"] == "speaker" && (x["volume"] != nil || x["default_volume"] != nil) {
@@ -232,12 +232,44 @@ func TestSpeakerTestVolume(t *testing.T) {
 	if code != 200 || runOf(t, out)["volume"] != nil {
 		t.Fatalf("start: %d %v", code, out)
 	}
-	r.panel.Lock(func(p *fakepanel.Panel) { p.Live[0x3907] = 0 })
+	r.panel.Lock(func(p *fakepanel.Panel) { p.Live[0x3909] = 0 })
 	if code, out := r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token); code != 200 || out["ok"] != true {
 		t.Fatalf("stop: %d %v", code, out)
 	}
 	if v := volume(); v != 5 {
 		t.Errorf("volume after: %d, want the advisory volume's 5", v)
+	}
+}
+
+// Where V6.06.03 keeps the speaker's volume is known from its firmware alone, so nothing is written
+// there: the test itself set the advisory volume. Where the tests show isn't known at all on the
+// Elite 48's V6.06.02, so none are offered.
+func TestPanelTestsByFirmware(t *testing.T) {
+	fastTests(t)
+	r := startPanel(t, func(p *fakepanel.Panel) { p.Identify("Elite 64     ENG->SW V6.06.03LS1") }, nil, false, "  tests: true")
+	for _, c := range []struct {
+		test string
+		body map[string]any
+	}{{"speaker", map[string]any{}}, {"digi_outputs", map[string]any{"outputs": []int{2}}}} {
+		if code, out := r.call(t, "POST", "/v1/tests/"+c.test+"/start", c.body, token); code != 200 {
+			t.Fatalf("%s: %d %v", c.test, code, out)
+		}
+		if code, out := r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token); code != 200 || out["ok"] != true {
+			t.Fatalf("stop %s: %d %v", c.test, code, out)
+		}
+	}
+	r.panel.Lock(func(p *fakepanel.Panel) {
+		if v := p.Live[0x3907]; v != 5 || len(p.LiveWrites) != 0 {
+			t.Errorf("volume %d, live writes %v", v, p.LiveWrites)
+		}
+	})
+
+	r = startPanel(t, func(p *fakepanel.Panel) { p.Identify("Elite 48     ENG->SW V6.06.02LS1") }, nil, false, "  tests: true")
+	if _, info := r.get(t, "/v1/tests"); len(info["tests"].([]any)) != 0 {
+		t.Errorf("Elite 48 V6.06.02 is offered %v", info["tests"])
+	}
+	if code, _ := r.call(t, "POST", "/v1/tests/speaker/start", map[string]any{}, token); code != 503 {
+		t.Errorf("Elite 48 V6.06.02 started a test: %d", code)
 	}
 }
 
@@ -272,22 +304,22 @@ func TestOutputTests(t *testing.T) {
 	if code != 200 || !slices.Equal(runOf(t, out)["outputs"].([]any), []any{2.0, 8.0}) {
 		t.Fatalf("start: %d %v", code, out)
 	}
-	if live(0x38F7) != 1 || live(0x3950) != 0x82 {
-		t.Errorf("running %#x, outputs %#x", live(0x38F7), live(0x3950))
+	if live(0x38F9) != 1 || live(0x3952) != 0x82 {
+		t.Errorf("running %#x, outputs %#x", live(0x38F9), live(0x3952))
 	}
 	if code, out := r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token); code != 200 || out["ok"] != true {
 		t.Fatalf("stop: %d %v", code, out)
 	}
-	if live(0x38F7) != 0 {
-		t.Errorf("still running: %#x", live(0x38F7))
+	if live(0x38F9) != 0 {
+		t.Errorf("still running: %#x", live(0x38F9))
 	}
 	var tests [][]byte
 	r.panel.Lock(func(p *fakepanel.Panel) { tests = slices.Clone(p.Tests) })
 	if !slices.EqualFunc(tests, [][]byte{{4, 0x82}, {0, 0}}, slices.Equal) {
 		t.Errorf("sent %v", tests)
 	}
-	if code, out := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"outputs": []int{2}}, token); code != 200 || live(0x394F) != 2 {
-		t.Fatalf("panel output 2: %d %v %#x", code, out, live(0x394F))
+	if code, out := r.call(t, "POST", "/v1/tests/panel_outputs/start", map[string]any{"outputs": []int{2}}, token); code != 200 || live(0x3951) != 2 {
+		t.Fatalf("panel output 2: %d %v %#x", code, out, live(0x3951))
 	}
 	r.call(t, "POST", "/v1/tests/stop", map[string]any{}, token)
 }
@@ -308,7 +340,7 @@ func TestLeftoverPanelTest(t *testing.T) {
 	rigDataDir = dir
 	t.Cleanup(func() { rigDataDir = "" })
 	// The test left the speaker quiet.
-	r := startPanel(t, func(p *fakepanel.Panel) { p.Live[0x3907] = 0 }, fastHistory, false, "  tests: true")
+	r := startPanel(t, func(p *fakepanel.Panel) { p.Live[0x3909] = 0 }, fastHistory, false, "  tests: true")
 	testutil.Eventually(t, 10*time.Second, "leftover stopped", func() bool {
 		_, info := r.get(t, "/v1/tests")
 		list, _ := info["runs"].([]any)
@@ -316,7 +348,7 @@ func TestLeftoverPanelTest(t *testing.T) {
 	})
 	var tests [][]byte
 	var vol byte
-	r.panel.Lock(func(p *fakepanel.Panel) { tests, vol = slices.Clone(p.Tests), p.Live[0x3907] })
+	r.panel.Lock(func(p *fakepanel.Panel) { tests, vol = slices.Clone(p.Tests), p.Live[0x3909] })
 	if !slices.EqualFunc(tests, [][]byte{{0, 0}}, slices.Equal) || vol != 5 {
 		t.Errorf("sent %v, volume %d", tests, vol)
 	}

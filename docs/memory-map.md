@@ -191,15 +191,8 @@ The panel's UDL `R` live reads of these two tables come back **2 bytes higher** 
 RAM addresses (the firmware's 0x2222 is UDL live 0x2224), while 0x04CC (below) reads at its own
 address. Checked 2026-12-09 by matching both tables' contents to the four devices.
 
-The firmware read is V6.06.03 and the panel runs V6.06.02, which probably explains it: some variables
-moved. Compared with Connect's replies on 2026-12-22 (12 of 12 reads equal; `memmap.LiveStateFor`), the
-area flags (0x1570), system flags (0x16AE) and keypad screen (0x0C0A) are at the firmware's own
-addresses, and the clock (firmware 0x3808: hour, minute, second, day, month, year) is at 0x380A.
-Connect's reply buffer (firmware 0x395E) is at 0x3960. So what the firmware keeps between those two is
-probably 2 bytes higher here as well: the control timers (0x394D), the PC control outputs (0x394E), the
-tests' running bits (0x38F7) and the speaker's volume (0x3907). The live bytes agree: the timer engine
-copies the timers to 0x3832 (0x3834 here), which reads 0, as 0x394F does, while 0x394D reads `0b`. The
-service still uses the firmware's addresses for the timers, tests and volume: **to be corrected**.
+The firmware read is V6.06.03 and the panel runs V6.06.02, and some variables moved between them: see
+"Live memory by firmware" (under Live state).
 
 | RAM address (UDL live) | Size | What | Status |
 | --- | --- | --- | --- |
@@ -600,7 +593,7 @@ its encryption flag weren't touched.
   - Com n Power On (flags 55–57, RAM 0x16B4 bits 7–9): cleared only at 0xD7AF9, in the port's
     module task (0xD755A), when a module there is working; 0xF5B84 doesn't touch it. So Com 3
     Power On needs a power cycle (or a working module on com port 3). The flags aren't saved:
-    0xBD0CA writes a constant to config 0x1FE0, it doesn't restore them.
+    0xBD0CA writes their RAM address to config 0x1FE0 (Logs and housekeeping), it doesn't restore them.
   - Connect 0xE0 isn't a way out: it restarts into the firmware loader (`connect-protocol.md`).
 
 ## Logs and housekeeping
@@ -611,6 +604,7 @@ its encryption flag weren't touched.
 | 0x1FC8 / 0x2FA0 | 8 × 500 | Mandatory log (EN 50131 events: arming, tampers, mains, code and setting changes) and its pointer | decoded |
 | 0x3F40 | 8 × 20 | Alarm log: zone, panel and expander tampers and alarms (the log routine writes entries of group 1, 3 and 11 here). Its pointer is the **byte at 0x1FDC**, the next slot to write (found in the firmware; on the panel 0x0F, and slot 14 holds the newest entry) | decoded |
 | 0x1FC6–0x1FDF | | Panel serial number (BCD) and bytes Wintex reads first | located |
+| 0x1FE0–0x1FFD | 2 × 15 | **Where the panel keeps its live state**: RAM addresses, low byte first, that the firmware writes at every start (0xBD0CA on), so a UDL reader can find them on any version. In order: system flags, area flags, clock, control timers, PC control outputs, panel outputs, digi outputs, digi channels, then 0x1C14, 0x1122 (zones' live words), the value at 0x1062, 0x0C08 (keypad frame), 0x10E4, 0x0F20 and 0x101A (panel message). 0x21BE goes to 0x1A72 the same way. Read on the test panel 2026-12-22: `ae 16 70 15 0a 38 4f 39 50 39 51 39 52 39 8c 16 14 1c 22 11 00 00 08 0c e4 10 20 0f 1a 10` | firmware, read on the panel |
 | 0x5FD9 | 16 | Same bytes as pytexalarm's Elite 24: firmware data | unknown |
 | 0x7800–0x7FEF | 2,032 | A byte ring of variable-length records: the firmware's routine at 0xB2482 appends from a RAM buffer, write pointer at 0x7FF0 (word), the other word at 0x7FF2 probably the read pointer; the defaults clear it to FF. One writer, called from the main loop, adds an `O` marker about every 18 hours, and this panel's ring is full of them (`FF FF 21 FD 54 4F` repeated): an internal diagnostic trace, nothing a user sets | firmware |
 | 0x169E, 0x169F | 1 each | Firmware upgrade markers: Connect command 0xE1 writes `55` to 0x169E, and 0xE2 mode 5 turns it to `AA` (this panel has `AA`); 0xE0 writes `55` to 0x169F and reboots (see `connect-protocol.md`) | firmware |
@@ -630,11 +624,44 @@ its encryption flag weren't touched.
 | Wireless signal, battery and last message | RAM 0x2222 and 0x261A (above; UDL live 2 bytes higher) | decoded from the firmware 2026-12-09, not read by the service yet |
 | Network device status (keypads and expanders) | Live 0x0F00–0x0FED, 0x168E, 0x1696 and config 0x1FCA, from the keypad's View RKP Status (firmware 0xD31CC) and View Exp. Status (0xD2D04). Slot s = network s/8+1, device s%8+1. 0x0F00+s / 0x0F10+s keypad / expander fitted (0 = "NOT FITTED"; `32` on the test panel's); 0x0F20+s / 0x0F30+s error counts; 0x0F42 / 0x0F44 keypads / expanders present (bit s; Confirm Devices, 0xD292C, copies them to config 0x1FCA / 0x1FCC, and confirmed but not present is the "RKP n,n LOST" / "EXP n,n LOST" fault); 0x0F48 / 0x0F4E tampers (bit s); 0x168E keypad outputs (bit s); expanders: 0x1696+s outputs (bit n−1), 0x0F5A+s volts (FF = not reported; raw × 5/256 × 4, or × 0.019140625 × 4.3 when bit s of 0x0FBC is clear, firmware 0xF37CA), 0x0F6A+s aux input (< 80 = low), 0x0FBE+s PSU (bit 7 fitted, bits 0–4 the screen's "A12FT", meanings unconfirmed), 0x0FCE+s PSU volts, 0x0FDE+s PSU current (raw × 5/256 × 64.649 × 10 mA). The test panel's (2026-12-11): keypad 1 and expander 1 fitted, present and confirmed, the expander with 4 errors, no volts and its aux input low | firmware, read live (2026-12-11); `GET /v1/diagnostics/devices` |
 | Activation counts | Not in the panel's memory as far as the firmware shows; the service counts zone activity from live events | — |
-| PC control outputs | Live 0x394E, bit n−1 = PC output n (1–8); an output of type PC control n follows it. Switched with Connect's 18 and 19, the keypad's PC output menu (firmware 0xD04B8) and SMS commands (docs/connect-protocol.md) | firmware, read live (2026-12-13: `00`); `GET /v1/outputs`, `POST /v1/outputs/pc/{n}` |
-| Control timers' state | Live 0x394D, bit n−1 = control timer n (1–4). The timer engine (firmware 0xF07CC) sets a bit at the timer's on time and clears it at the off time, raising rising and falling edges (0x3833, 0x3834) against its last copy (0x3832), so a change made from outside counts too. Outputs of type Control timer n follow it (output evaluator 0xE6667), users locked by timer n can't use their code while it's on (0xC1201, config 0x43E8), and Time Arm Areas (0x0E28, 0x0E38) arm and disarm on its edges. The keypad's timer menu (0xD25C0) toggles the bits; a UDL live write to 0x394D is reported as a timer change (0xEBB28), which is how Wintex switches them. Read 2026-12-13: `0b` (timers 1, 2 and 4 on), with no schedules set | firmware, read live; `GET /v1/outputs`, `POST /v1/timers/{n}` (the only live write the service makes) |
+| PC control outputs | Live 0x3950 (firmware 0x394E), bit n−1 = PC output n (1–8); an output of type PC control n follows it. Switched with Connect's 18 and 19, the keypad's PC output menu (firmware 0xD04B8) and SMS commands (docs/connect-protocol.md) | firmware; the address from the panel's own table, and read `00` with Connect's 18 also answering all off (2026-12-22); `GET /v1/outputs`, `POST /v1/outputs/pc/{n}` |
+| Control timers' state | Live 0x394F (firmware 0x394D; `memmap.LiveControlFor`), bit n−1 = control timer n (1–4). The timer engine (firmware 0xF07CC) sets a bit at the timer's on time and clears it at the off time, raising rising and falling edges (0x3833, 0x3834) against its last copy (0x3832), so a change made from outside counts too. Outputs of type Control timer n follow it (output evaluator 0xE6667), users locked by timer n can't use their code while it's on (0xC1201, config 0x43E8), and Time Arm Areas (0x0E28, 0x0E38) arm and disarm on its edges. The keypad's timer menu (0xD25C0) toggles the bits; a UDL live write to it is reported as a timer change (0xEBB28), which is how Wintex switches them. Read 2026-12-22: `00`, as with no schedules set. (Until then this said live 0x394D, which read `0b`: that's another variable, below) | the address from the panel's own table; no timer switched yet; `GET /v1/outputs`, `POST /v1/timers/{n}` |
 | Keypad LEDs | UDL `R` 0x0C2B, one byte. The virtual keypad's frame is 0x0C08–0x0C2C: its screen at 0x0C0A, then the speaker's sound mask (0x0C2A, a copy of 0x392D), the lights (0x0C2B) and the key Connect last pressed (0x0C2C, command 12). The keypad routine (firmware 0xE6F76) builds each wired keypad's lights from its areas and writes them to 0x0C2B too, so with one keypad fitted they're that keypad's. Bit 0 mains off (RAM 0x38D7: mains low for about a second; the keypad's own copy carries its output, 0x168E, instead); bit 1 armed (area flag 21; with RAM 0x17FE bit 7 a copy of bit 0); bit 2 ready (area flag 16), flashing while an area can only be force armed (flag 25); bit 4 attention: on for reset required (flag 36), flashing for service required or confirm devices (system flags 8 and 7) or a failed soak test (area flag 43); bit 5 zones omitted (flag 34, or RAM 0x1610). Flashing follows the seconds counter (RAM 0x380A bit 0). While RAM 0x3831 is zero only bit 0 is kept (and bit 1 with 0x1058 bit 2 and 0x17FE bit 7): the panel hiding its indications until a code is entered, probably (what sets 0x3831 isn't decoded). Seen on the panel (2026-12-13): unset, every zone clear, the byte had ready off and the hall keypad's ready light was off too | firmware (2026-12-13), read on the panel; `GET /v1/display` (`leds`) |
 | Panel message | RAM 0x101A, 32 bytes: the message Connect 14, Wintex and SMS write. The keypads' idle screens show it while its first byte isn't zero and their areas are unset or fully set; a code at a keypad zeroes it. No timeout | firmware (2026-12-13); `POST /v1/keypad/message` |
 | Reset Required | RAM 0x15B8 (area flag 36): set only by the engineer reset area options, so an engineer or anti-code reset is due. Connect's reset (9) clears it all the same, so the service never sends one while it's set | firmware (2026-12-13) |
+
+### Live memory by firmware
+
+The firmware addresses in this file are V6.06.03's. The test panel runs V6.06.02, which keeps
+everything from somewhere between 0x21BE and 0x2222 up to at least 0x395E **2 bytes higher**; below
+that nothing moved. So an address in that range goes by the exact firmware, never the V6.06 series
+(`memmap.LiveStateFor`, `memmap.LiveControlFor`), and live memory is written only where the address
+was confirmed on a panel with that firmware.
+
+Checked on the test panel, 2026-12-22, with reads only:
+
+| What | Firmware (V6.06.03) | Live (V6.06.02) | How it's known |
+| --- | --- | --- | --- |
+| Area flags, system flags, virtual keypad screen | 0x1570, 0x16AE, 0x0C0A | the same | equal to Connect's replies, 12 of 12; the first two are in the panel's own table (config 0x1FE0) |
+| Clock | 0x3808 | 0x380A | equal to Connect's, 12 of 12; the panel's own table |
+| Control timers | 0x394D | 0x394F | the panel's own table |
+| PC control, panel and digi outputs | 0x394E, 0x394F, 0x3950 | 0x3950, 0x3951, 0x3952 | the panel's own table |
+| Output tests running | 0x38F7 | 0x38F9 | both sides are 2 higher, close by: the counter at 0x38F4 (0xBDB65, runs up to 0x14) is at 0x38F6, seen at 0, 3, 9, 15 and 20, and the three text characters at 0x38FB are at 0x38FD (`32 20 20`). No test was running, so its bits were clear |
+| Speaker's live volume | 0x3907 | 0x3909 | reads 5, the advisory volume (config 0x1078); the byte before it reads `c6`, which only 0x3906 is ever set to (`86` with bit 6, 0xEF203 and 0xEF4D0); and the pulse width (0x3929, live 0x392B) is `14`, the volume table's entry for 5 |
+| Connect's reply buffer | 0x395E | 0x3960 | holds the last reply |
+
+The tests' bits and the volume haven't been seen to change with a test, nor a timer to switch, at
+these addresses.
+
+Until 2026-12-22 the service used the firmware's addresses for the timers, tests and volume here, so:
+
+- It showed timers 1, 2 and 4 on. Live 0x394D is the firmware's 0x394B, a counter that drives a
+  processor pin (0xB964E) and rests at `0b`.
+- An output test could never be seen running, so it would have been stopped as not started.
+- Each speaker test's stop wrote the advisory volume, 5, to live 0x3907. That's the firmware's 0x3905,
+  the walk test's chime mode (0 to 2, shown on its screen after a `*`): it read 0 before the first
+  one, on 2026-12-15. Every walk test starts by setting it to 1 (0xC3F42, the only place that starts
+  one), and nothing reads it outside a walk test (0xD26F0, 0xEE058), so the 5 does nothing.
 
 ## Firmware
 
@@ -722,7 +749,9 @@ copies) gave 99 field placements. Compared with the derived maps:
   (`memmap.Log.EntrySize`), and the fake panel answers the same way.
 - **Live memory moves on every model**, so the 64's RAM addresses were wrong on the 24 and 48,
   which used them (a timer write would have landed in the wrong RAM). Found by matching the code
-  around each 64 address in the other images:
+  around each 64 address in the other images. These are V6.06.03's; the timers and tests are used on
+  that exact firmware only, and never written, as no panel has confirmed them ("Live memory by
+  firmware", above):
 
   | Model | Screen | Lights | Timer control | Tests running, volume |
   | --- | --- | --- | --- | --- |
@@ -866,7 +895,7 @@ calls in the listing. What it showed:
     The ends of accept and error clear their bits in 0x392D and in the request byte 0x392C. The
     end of chime clears only 0x392D.
   - *Volume.* The width comes from the table at 0xA0250: 1, 2, 3, 6, 10, 20, 30, 130 for levels 1–8.
-    The panel speaker uses level 5 (RAM 0x3907 = 4) and level 8 in alarms; chimes use the level in
+    The panel speaker uses the level in RAM 0x3907 (the advisory volume; level 5 until that's read) and level 8 in alarms; chimes use the level in
     config 0x1079.
   - *Requests.* Each pass, the main loop sets the request byte 0x392C from the area flags (Connect
     11; flag n is the RAM word 0x1570 + 2n, a bit per area, in the order of `areaOutputTypes`):

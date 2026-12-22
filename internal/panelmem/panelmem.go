@@ -18,6 +18,7 @@ import (
 
 	"github.com/danielroy96/texecom-service/internal/connect"
 	"github.com/danielroy96/texecom-service/internal/link"
+	"github.com/danielroy96/texecom-service/internal/memmap"
 	"github.com/danielroy96/texecom-service/internal/udl"
 )
 
@@ -568,20 +569,17 @@ func (m *Memory) Seed(data []byte, at time.Time, skip [][2]int) {
 	m.put(0, data, at, skip)
 }
 
-// LiveWritable are the only live (RAM) addresses the service writes, with their length: control
-// timers' state at 0x394D (memmap.Map.TimerControl), as Wintex's remote control writes it, and
-// the speaker's live volume at 0x3907 (memmap.PanelTestsLive.Volume), put back to the advisory
-// volume after a speaker test. UDL's live write puts any bytes anywhere in the panel's RAM
-// (firmware 0xEBB1C), so nothing else is ever written there.
-var LiveWritable = map[int]int{0x394D: 1, 0x3907: 1}
-
-// ErrLiveWrite is a live write LiveWritable doesn't allow; nothing is sent.
+// ErrLiveWrite is a live write WriteLive doesn't allow; nothing is sent.
 var ErrLiveWrite = errors.New("live write refused")
 
-// WriteLive writes live memory, only where LiveWritable allows.
-func (m *Memory) WriteLive(ctx context.Context, addr int, data []byte) error {
-	if n, ok := LiveWritable[addr]; !ok || len(data) != n {
-		return fmt.Errorf("%w: %d bytes at %#06x", ErrLiveWrite, len(data), addr)
+// WriteLive writes live memory (RAM) on a panel of this model and firmware. UDL's live write puts
+// any bytes anywhere in the panel's RAM (firmware 0xEBB1C), and the addresses move between firmware
+// versions, so only two bytes are ever written, and only where they were confirmed on a panel with
+// this exact firmware (memmap.LiveControl.Writable): the control timers' state, as Wintex's remote
+// control writes it, and the speaker's live volume, put back to the advisory volume after a test.
+func (m *Memory) WriteLive(ctx context.Context, model, firmware string, addr int, data []byte) error {
+	if c, _ := memmap.LiveControlFor(model, firmware); !c.Writable(addr, len(data)) {
+		return fmt.Errorf("%w: %d bytes at %#06x on %q %s", ErrLiveWrite, len(data), addr, model, firmware)
 	}
 	l, err := m.acquire(ctx)
 	if err != nil {

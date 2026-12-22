@@ -46,7 +46,7 @@ func TestStateIsReadOverUDLWhenItsUp(t *testing.T) {
 			r := startPanel(t, setup, nil, false, "  tests: true")
 			r.get(t, "/v1/display") // finds out that Connect can read the screen
 			// The same model with another firmware has no checked addresses: Connect's answers.
-			c := startPanel(t, func(p *fakepanel.Panel) { setup(p); p.Identity = "Elite 64     ENG->SW V6.06.03LS1" }, nil, false, "  tests: true")
+			c := startPanel(t, func(p *fakepanel.Panel) { setup(p); p.Identify("Elite 64     ENG->SW V6.06.03LS1") }, nil, false, "  tests: true")
 			if err := r.mem.Ensure(t.Context()); err != nil {
 				t.Fatal(err)
 			}

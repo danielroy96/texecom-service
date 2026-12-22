@@ -170,6 +170,9 @@ func WriteRequest(r Region, addr int, data []byte) []byte {
 // what their programming says while its 0x38F7 bit is set. The keypad's System Tests also tests
 // digi channels 1-16 (RAM 0x168C-D, 0x38F7 bit 4), which report to the alarm receiving centre
 // through a digi; T has no sub-code for them.
+//
+// These RAM addresses are V6.06.03's: V6.06.02 has those from 0x38F7 on 2 bytes higher
+// (memmap.LiveControlFor).
 const (
 	TestStop         = 0
 	TestBell         = 1 // arg 0 the bell, arg 1 the strobe

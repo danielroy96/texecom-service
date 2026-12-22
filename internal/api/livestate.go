@@ -28,6 +28,23 @@ func (s *Server) liveRead(ctx context.Context, pick func(memmap.LiveState) int, 
 	return s.mem.ReadIfUp(ctx, link.Normal, udl.Live, pick(st), n)
 }
 
+// liveControl is where this panel keeps its control timers and tests in live memory, by its exact
+// firmware; ok is false when that isn't known (or the panel isn't, yet).
+func (s *Server) liveControl() (c memmap.LiveControl, ok bool) {
+	info, known := s.panel.Info()
+	if !known || s.mem == nil {
+		return memmap.LiveControl{}, false
+	}
+	return memmap.LiveControlFor(info.Model, info.Firmware)
+}
+
+// writeLive writes a byte of live memory; panelmem refuses any address that isn't confirmed for
+// this panel's firmware.
+func (s *Server) writeLive(ctx context.Context, addr int, b byte) error {
+	info, _ := s.panel.Info()
+	return s.mem.WriteLive(ctx, info.Model, info.Firmware, addr, []byte{b})
+}
+
 // areaFlagsShown reads the area flags for showing, never for deciding whether to do something.
 func (s *Server) areaFlagsShown(ctx context.Context) (connect.AreaFlags, error) {
 	b, ok := s.liveRead(ctx, func(st memmap.LiveState) int { return st.AreaFlags }, 2*connect.AreaFlagCount)

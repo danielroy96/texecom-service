@@ -131,12 +131,12 @@ func TestPCOutputsNeedControl(t *testing.T) {
 	}
 }
 
-// Control timers: their state from live 0x394D, what each drives, and switching one by hand
+// Control timers: their state from live 0x394F (V6.06.02's address), what each drives, and switching one by hand
 // with a UDL write to that byte alone, refused for a timer that arms an area.
 func TestControlTimers(t *testing.T) {
 	r := start(t, false, "  control: true")
 	r.panel.Lock(func(p *fakepanel.Panel) {
-		p.Live[0x394D] = 0b0010            // timer 2 on
+		p.Live[0x394F] = 0b0010            // timer 2 on
 		copy(p.Mem[0x11E0:], []byte{0, 5}) // digi output 5 follows control timer 1
 		p.Mem[0x43EA] = 0b0001             // user 2 is locked by timer 1
 		p.Mem[0x0E28] = 0b1000             // timer 4 arms area A
@@ -172,11 +172,42 @@ func TestControlTimers(t *testing.T) {
 	}
 	var writes []fakepanel.LiveWrite
 	r.panel.Lock(func(p *fakepanel.Panel) { writes = p.LiveWrites })
-	if len(writes) != 1 || writes[0].Addr != 0x394D || fmt.Sprintf("% x", writes[0].Data) != "03" {
+	if len(writes) != 1 || writes[0].Addr != 0x394F || fmt.Sprintf("% x", writes[0].Data) != "03" {
 		t.Errorf("live writes %v", writes)
 	}
 	if l := timers(); l[0].(map[string]any)["on"] != true {
 		t.Errorf("after turning timer 1 on: %v", l[0])
+	}
+}
+
+// Timers are read where the panel's exact firmware keeps them, and switched only where that was
+// confirmed on a panel: V6.06.03's address is known from its firmware alone, and nobody has looked
+// at the Elite 48 on V6.06.02.
+func TestControlTimersByFirmware(t *testing.T) {
+	for _, tc := range []struct {
+		id    string
+		shown bool
+	}{{"Elite 64     ENG->SW V6.06.03LS1", true}, {"Elite 48     ENG->SW V6.06.02LS1", false}, {"Elite 64     ENG->SW V6.05.01LS1", false}} {
+		r := startPanel(t, func(p *fakepanel.Panel) {
+			p.Identify(tc.id)
+			p.Live[p.RAM(fakepanel.TimersRAM)] = 0b0010 // timer 2 on
+		}, nil, false, "  control: true")
+		_, out := r.get(t, "/v1/outputs")
+		list, _ := out["control_timers"].([]any)
+		if tc.shown && (out["timers_error"] != nil || len(list) != 4 || list[1].(map[string]any)["on"] != true || list[0].(map[string]any)["on"] != false) {
+			t.Errorf("%s: %v, error %v", tc.id, list, out["timers_error"])
+		}
+		if !tc.shown && (out["timers_error"] == nil || len(list) != 0) {
+			t.Errorf("%s: %v, want none", tc.id, list)
+		}
+		if code, out := r.call(t, "POST", "/v1/timers/1", map[string]any{"on": true}, token); code != 403 {
+			t.Errorf("%s: switched a timer: %d %v", tc.id, code, out)
+		}
+		r.panel.Lock(func(p *fakepanel.Panel) {
+			if len(p.LiveWrites) != 0 {
+				t.Errorf("%s: live writes %v", tc.id, p.LiveWrites)
+			}
+		})
 	}
 }
 

@@ -17,7 +17,7 @@ import (
 // own timer toggles (firmware 0xD25C0).
 //
 // Control timers 1-4 turn on and off on their schedule (the control_timers settings); their state
-// is a byte of the panel's RAM (memmap.Map.TimerControl, 0x394D: bit n-1 = timer n). Outputs of the
+// is a byte of the panel's RAM (memmap.LiveControl.Timers: bit n-1 = timer n). Outputs of the
 // Control timer type follow it, users locked by a timer can't use their code while it's on, and a
 // timer in an area's Time Arm Areas arms (or disarms) the area when it changes. GET /v1/outputs
 // gives each timer's state and what it drives as "control_timers". Behind gateway.control:
@@ -25,9 +25,10 @@ import (
 //	POST /v1/timers/{n}  {"on": true, "by": "<who>"}
 //
 // writes the byte with that bit changed, over UDL, as Wintex does (the panel reports a UDL write to
-// 0x394D as a timer change, 0xEBB28), then reads it back. The timer runs on from there: its next
+// it as a timer change, firmware 0xEBB28), then reads it back. The timer runs on from there: its next
 // scheduled change still happens. A timer that arms or disarms an area is refused: that's arming
-// without a code. The service writes no other live memory (panelmem.LiveWritable).
+// without a code. Where the byte is depends on the exact firmware, so on one where it wasn't
+// confirmed on a panel every timer is refused (panelmem.WriteLive).
 
 type controlTimer struct {
 	Number int  `json:"number"`
@@ -49,10 +50,11 @@ type timerUser struct {
 // (nil if unread). A settings read that fails leaves its lists empty and is returned as cfgErr.
 func (s *Server) controlTimers(ctx context.Context, m *memmap.Map, outputs map[int]map[string]any,
 	read func(ctx context.Context, key string) (map[int]map[string]any, error)) (timers []controlTimer, cfgErr, err error) {
-	if m.TimerControl == 0 {
-		return nil, nil, errors.New("the memory map has no timer control")
+	live, ok := s.liveControl()
+	if !ok {
+		return nil, nil, errors.New("where a panel with this firmware keeps its timers' state isn't known")
 	}
-	b, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, m.TimerControl, 1)
+	b, err := s.mem.ReadRaw(ctx, link.Normal, udl.Live, live.Timers, 1)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -120,8 +122,12 @@ func (s *Server) setTimer(w http.ResponseWriter, r *http.Request) error {
 	}
 	res, ok := m.Resource("control_timers")
 	n, err := strconv.Atoi(r.PathValue("n"))
-	if !ok || m.TimerControl == 0 || err != nil || n < 1 || n > res.Count {
+	if !ok || err != nil || n < 1 || n > res.Count {
 		return httpError{http.StatusNotFound, "no such control timer", nil}
+	}
+	live, known := s.liveControl()
+	if !known || !live.Confirmed {
+		return httpError{http.StatusForbidden, "timers can't be switched from the app on this panel: where its firmware keeps them hasn't been checked. Switch it at a keypad", nil}
 	}
 	var body struct {
 		On *bool  `json:"on"`
@@ -153,7 +159,7 @@ func (s *Server) setTimer(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusConflict, "this timer arms or disarms areas; switch it at a keypad",
 			map[string]any{"code": CodeTimeArming, "arms": t.Arms, "disarms": t.Disarms}}
 	}
-	cur, err := s.mem.ReadRaw(ctx, link.High, udl.Live, m.TimerControl, 1)
+	cur, err := s.mem.ReadRaw(ctx, link.High, udl.Live, live.Timers, 1)
 	if err != nil {
 		return err
 	}
@@ -162,10 +168,10 @@ func (s *Server) setTimer(w http.ResponseWriter, r *http.Request) error {
 		want |= 1 << (n - 1)
 	}
 	if want != cur[0] {
-		if err := s.mem.WriteLive(ctx, m.TimerControl, []byte{want}); err != nil {
+		if err := s.writeLive(ctx, live.Timers, want); err != nil {
 			return httpError{http.StatusServiceUnavailable, "couldn't write to the panel: " + err.Error(), nil}
 		}
-		got, err := s.mem.ReadRaw(ctx, link.High, udl.Live, m.TimerControl, 1)
+		got, err := s.mem.ReadRaw(ctx, link.High, udl.Live, live.Timers, 1)
 		if err != nil || got[0]>>(n-1)&1 == 1 != on {
 			s.log.Warn("timer from the app: the panel didn't confirm it", "timer", n, "on", on, "by", by, "err", err)
 			return httpError{http.StatusConflict, "the panel took the write, but didn't show the timer changed",

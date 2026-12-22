@@ -342,27 +342,23 @@ func TestDerivedFirmwareAddrs(t *testing.T) {
 }
 
 // TestDerivedLiveAndLogs checks each model's live memory and logs, from its firmware: the Elite
-// 64's RAM addresses must never be used on another model (a timer write there would land in the
-// wrong RAM).
+// 64's RAM addresses must never be used on another model.
 func TestDerivedLiveAndLogs(t *testing.T) {
 	for _, tc := range []struct {
 		model                       string
-		display, timers, testsRun   int
+		display                     int
 		systemBase, systemN, alarmN int
 	}{
-		{"Elite 12", 0x0B64, 0x308F, 0x3039, 0x2000, 250, 20},
-		{"Elite 24", 0x0B7C, 0x3338, 0x32DF, 0x2000, 500, 20},
-		{"Elite 48", 0x0BEA, 0x3645, 0x35EF, 0x2000, 500, 20},
-		{"Elite 88", 0x0CDE, 0x3DA8, 0x3D47, 0x8000, 1000, 32},
-		{"Elite 168", 0x0EA6, 0x47E2, 0x4784, 0x8000, 2000, 32},
+		{"Elite 12", 0x0B64, 0x2000, 250, 20},
+		{"Elite 24", 0x0B7C, 0x2000, 500, 20},
+		{"Elite 48", 0x0BEA, 0x2000, 500, 20},
+		{"Elite 88", 0x0CDE, 0x8000, 1000, 32},
+		{"Elite 168", 0x0EA6, 0x8000, 2000, 32},
 	} {
 		m, _ := memmap.Resolve(tc.model, "V6.06.02")
-		if m.Display != tc.display || m.KeypadLEDs != tc.display+0x21 || m.TimerControl != tc.timers {
-			t.Errorf("%s display %#x, lights %#x, timers %#x; want %#x, %#x, %#x", tc.model,
-				m.Display, m.KeypadLEDs, m.TimerControl, tc.display, tc.display+0x21, tc.timers)
-		}
-		if m.PanelTests == nil || m.PanelTests.Running != tc.testsRun || m.PanelTests.Volume != tc.testsRun+0x10 {
-			t.Errorf("%s panel tests %+v, want running %#x", tc.model, m.PanelTests, tc.testsRun)
+		if m.Display != tc.display || m.KeypadLEDs != tc.display+0x21 {
+			t.Errorf("%s display %#x, lights %#x; want %#x, %#x", tc.model,
+				m.Display, m.KeypadLEDs, tc.display, tc.display+0x21)
 		}
 		if m.Network.Base != 0 || m.Ricochet.Slots != 0 || m.WiredKeypads != nil {
 			t.Errorf("%s keeps live memory its firmware didn't settle", tc.model)
@@ -375,7 +371,7 @@ func TestDerivedLiveAndLogs(t *testing.T) {
 		}
 	}
 	m640, _ := memmap.Resolve("Elite 640", "V6.06.02")
-	if m640.TimerControl != 0 || m640.Display != 0 || m640.PanelTests != nil {
+	if m640.Display != 0 || m640.KeypadLEDs != 0 {
 		t.Error("the Elite 640's live memory isn't known: it should be dropped")
 	}
 	for _, want := range []memmap.Log{
@@ -420,7 +416,7 @@ func TestTypedCodesProtected(t *testing.T) {
 			if want := tc.first + i*tc.step; r != [2]int{want, want + 8} {
 				t.Errorf("%s slot %d: %#x-%#x, want %#x", tc.model, i, r[0], r[1], want)
 			}
-			reads := [][2]int{{m.Display, m.Display + 32}, {m.KeypadLEDs, m.KeypadLEDs + 1}, {m.TimerControl, m.TimerControl + 1}}
+			reads := [][2]int{{m.Display, m.Display + 32}, {m.KeypadLEDs, m.KeypadLEDs + 1}}
 			for _, w := range m.WiredKeypads {
 				reads = append(reads, [2]int{w, w + 32})
 			}
