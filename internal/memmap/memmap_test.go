@@ -34,6 +34,32 @@ func decode(t *testing.T, mem []byte, res, key string, number int) any {
 	return f.Decode(mem[f.Addr(i) : f.Addr(i)+f.Size])
 }
 
+func TestOutputSummaryMatchesPicker(t *testing.T) {
+	_, fn := field(t, "outputs", "function")
+	for _, tc := range []struct {
+		group       byte
+		key, prefix string
+	}{
+		{3, "zone_group", ""},
+		{5, "timer", ""},
+		{6, "pc_output", ""},
+		{7, "door", "Door control: "},
+	} {
+		_, picker := field(t, "outputs", tc.key)
+		for _, choice := range picker.Options {
+			got := fn.Decode([]byte{byte(choice.Value), tc.group})
+			if want := tc.prefix + choice.Label; got != want {
+				t.Errorf("%s %d: got %v, want %s", tc.key, choice.Value, got, want)
+			}
+		}
+	}
+	for group, want := range map[byte]string{3: "Zone: Type 255", 7: "Door control: Type 255"} {
+		if got := fn.Decode([]byte{255, group}); got != want {
+			t.Errorf("group %d: got %v, want %s", group, got, want)
+		}
+	}
+}
+
 func TestDecodeFixture(t *testing.T) {
 	mem := fakepanel.Fixture("udl123")
 	for _, tc := range []struct {

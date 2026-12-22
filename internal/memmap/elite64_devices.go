@@ -177,10 +177,10 @@ func outputs() Resource {
 		// The type is the zone group, timer, PC output or door, counted from 0 (the output editor
 		// 0xD0B32 stores digit - 1; the output evaluator 0xE6667 tests bit type of 0x394D and 0x394E;
 		// doors are network devices as in the users' door control, 0x18B0).
-		typePicker("zone_group", "Zone group", 3, numbered("Zone group", 4), "The zone group whose zones turn the output on."),
+		typePicker("zone_group", "Zone group", 3, zoneGroupOptions, "The zone group whose zones turn the output on."),
 		typePicker("timer", "Control timer", 5, numbered("Control timer", 4), "On while this control timer is on."),
 		typePicker("pc_output", "PC control output", 6, numbered("PC control", 8), "On while this PC control output is on (switched from the app, Wintex, SMS or the keypad)."),
-		typePicker("door", "Door", 7, doors(), "Pulses when a user with door control for this keypad or expander's door enters their code there."),
+		typePicker("door", "Door", 7, doorControlOptions, "Pulses when a user with door control for this keypad or expander's door enters their code there."),
 		{Key: "areas", Label: "Areas", Kind: Bitmask, Addrs: at(2), Size: 1, Options: areas(4), Status: Verified,
 			When: &Condition{"group", 2}, Help: "The areas an Area-group output follows."},
 		{Key: "attributes", Label: "Output attributes", Kind: Bitmask, Addrs: attrs, Size: 1, Status: Verified,
@@ -207,6 +207,11 @@ func numbered(label string, n int) []Option {
 	}
 	return out
 }
+
+// The type byte indexes the same choices in the picker and in the saved
+// output description. Door numbers restart on the next network.
+var zoneGroupOptions = numbered("Zone group", 4)
+var doorControlOptions = doors()
 
 // doors are the keypads' and expanders' doors, network n device d stored as (n-1)*8 + d-1.
 func doors() []Option {
@@ -237,6 +242,16 @@ func outputFunction(b []byte) any {
 		return "Area: " + name(areaOutputTypes)
 	}
 	switch group { // the type is the bit, n-1 (the output evaluator 0xE6667: RAM 0x394D and 0x394E)
+	case 3:
+		if t < len(zoneGroupOptions) {
+			return zoneGroupOptions[t].Label
+		}
+		return "Zone: Type " + strconv.Itoa(t)
+	case 7:
+		if t < len(doorControlOptions) {
+			return "Door control: " + doorControlOptions[t].Label
+		}
+		return "Door control: Type " + strconv.Itoa(t)
 	case 5:
 		return "Control timer " + strconv.Itoa(t+1)
 	case 6:
